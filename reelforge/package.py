@@ -137,10 +137,14 @@ def build_app(*, onefile: bool = False) -> Path:
         raise PackageError(f"missing spec: {spec}")
     kill_stale_app()  # a leftover process makes the COLLECT step fail on Windows
     DIST.mkdir(exist_ok=True)
-    args = [_pyinstaller(), str(spec), "--noconfirm", "--distpath", str(DIST), "--workpath", str(BUILD)]
+    # PyInstaller rejects --onefile when a .spec is given ("makespec options not
+    # valid when a .spec file is given"), so the onefile variant is expressed in
+    # the spec through the REELFORGE_ONEFILE env var it reads at build time.
+    env = dict(os.environ)
     if onefile:
-        args.append("--onefile")
-    run(args, cwd=str(ROOT))
+        env["REELFORGE_ONEFILE"] = "1"
+    args = [_pyinstaller(), str(spec), "--noconfirm", "--distpath", str(DIST), "--workpath", str(BUILD)]
+    run(args, cwd=str(ROOT), env=env)
     exe_name = APP_NAME + (".exe" if os.name == "nt" else "")
     exe = DIST / exe_name if onefile else DIST / APP_NAME / exe_name
     if not exe.is_file():

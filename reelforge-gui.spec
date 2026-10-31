@@ -11,7 +11,7 @@ Differences from `reelforge.spec` (the CLI build):
   they are collected rather than excluded.
 * onefile is deliberately NOT the default: a onefile build unpacks itself to a
   temp dir on every launch (slow first paint) and breaks the ffmpeg-next-to-exe
-  layout the installer relies on. `--onefile` still works.
+  layout the installer relies on. `REELFORGE_ONEFILE=1` builds it anyway.
 
 Bundled on purpose: nothing model-shaped. Voxtral weights, HF caches, deepfilter
 models and YOLO weights stay downloads at first use — a 40 GB installer is not a
@@ -104,34 +104,40 @@ a = Analysis(
 
 pyz = PYZ(a.pure)
 
+# PyInstaller refuses --onefile on the command line when a spec is supplied, so
+# the single-file variant is selected here instead.
+_ONEFILE = os.environ.get("REELFORGE_ONEFILE") == "1"
+
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
+    # onefile folds the archive into the executable; onedir keeps them apart.
+    *([a.binaries, a.datas] if _ONEFILE else []),
     [],
     name="ReelForge",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=False,  # GUI app: no console window on Windows
-    onefile=False,
+    console=False,  # GUI app: no console window on Windows (use --ready-file)
+    onefile=_ONEFILE,
 )
 
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=False,
-    name="ReelForge",
-)
+coll = None
+if not _ONEFILE:
+    coll = COLLECT(
+        exe,
+        a.binaries,
+        a.datas,
+        strip=False,
+        upx=False,
+        name="ReelForge",
+    )
 
 # macOS needs a real .app bundle: a double-clickable icon with an Info.plist and
 # a Resources/ dir. Without BUNDLE the dmg would contain a folder of loose files
 # and Finder would show the bare Unix executable.
-if sys.platform == "darwin":
+if sys.platform == "darwin" and coll is not None:
     app = BUNDLE(
         coll,
         name="ReelForge.app",
