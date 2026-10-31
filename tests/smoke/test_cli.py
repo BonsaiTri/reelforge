@@ -70,9 +70,11 @@ def client(monkeypatch, tmp_path):
     from reelforge.web import server
 
     monkeypatch.setenv("REELFORGE_WORK", str(tmp_path / "work"))
-    # Never run a real pipeline: replace the executor target.
-    monkeypatch.setattr(server, "_run_job", lambda *a, **kw: None, raising=False)
-    return TestClient(server.create_app())
+    # Never run a real pipeline: replace the *actual* executor target. Patching
+    # a function that does not exist (`raising=False`) silently did nothing, so
+    # every POST here would have started a real job.
+    monkeypatch.setattr(server, "_worker", lambda job: None)
+    return TestClient(server.create_app(work_root=tmp_path / "web"))
 
 
 def test_index_lists_endpoints(client):
@@ -87,6 +89,44 @@ def test_post_run_requires_a_path(client):
 
 def test_unknown_job_is_404(client):
     assert client.get("/jobs/doesnotexist").status_code == 404
+
+
+def test_upload_creates_a_job_without_starting_a_worker(client, tmp_path):
+    """The stub must actually intercept: `POST /run` should return an id."""
+    r = client.post(
+        "/run",
+        files={"file": ("clip.mp4", b"\x00" * 2048, "video/mp4")},
+        data={"mode": "short"},
+    )
+    assert r.status_code == 200, r.text
+    payload = r.json()
+    assert payload["id"] and len(payload["id"]) >= 12
+    assert client.get(f"/jobs/{payload['id']}").status_code == 200
+
+
+def test_two_uploads_never_share_a_job_directory(client):
+    ids = set()
+    for i in range(3):
+        r = client.post(
+            "/run",
+            files={"file": (f"c{i}.mp4", b"\x00" * 1024, "video/mp4")},
+            data={"mode": "short"},
+        )
+        assert r.status_code == 200, r.text
+        ids.add(r.json()["work_dir"])
+    assert len(ids) == 3, "job directories collided"
+
+
+def test_rejected_extension_does_not_create_a_job(client, tmp_path):
+    r = client.post(
+        "/run",
+        files={"file": ("evil.exe", b"MZ", "application/octet-stream")},
+        data={"mode": "short"},
+    )
+    assert r.status_code == 400
+    web_root = tmp_path / "web"
+    leftovers = [p for p in web_root.iterdir()] if web_root.exists() else []
+    assert leftovers == [], f"a rejected upload left a job dir behind: {leftovers}"
 
 
 def test_loopback_allowlist():
@@ -138,6 +178,22 @@ def test_assets_search_finds_a_tagged_file(tmp_path, monkeypatch, capsys):
 
     assert cli.main(["assets", "search", "explosion"]) == 0
     assert "impact.wav" in capsys.readouterr().out
+
+
+def test_assets_list_prints_assets_not_characters(tmp_path, monkeypatch, capsys):
+    """`describe()` returns one string; iterating it printed single letters."""
+    root = tmp_path / "assets"
+    (root / "sfx").mkdir(parents=True)
+    (root / "sfx" / "boom.wav").write_bytes(b"RIFF" + b"\0" * 2000)
+    monkeypatch.setenv("REELFORGE_ASSET_DIR", str(root))
+    monkeypatch.setenv("REELFORGE_WORK", str(tmp_path / "work"))
+
+    from reelforge import cli
+
+    assert cli.main(["assets", "list"]) == 0
+    out = capsys.readouterr().out
+    assert "boom.wav" in out
+    assert "[sfx" in out, f"expected the formatted row, got: {out!r}"
 
 
 def test_assets_search_miss_exits_one(tmp_path, monkeypatch, capsys):

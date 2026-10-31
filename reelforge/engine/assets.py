@@ -33,6 +33,7 @@ import os
 import re
 import shutil
 import subprocess
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -293,30 +294,47 @@ def fetch(
     Refuses unless BOTH `allow_remote=True` (explicit caller intent) and
     `REELFORGE_ASSET_FETCH=1` (operator opt-in) are present.
     """
+    # Validate the input before probing capabilities: a bogus URL should be
+    # reported as a bogus URL, not as "yt-dlp is missing".
+    if not _is_fetchable_url(url):
+        raise AssetError(f"refusing to fetch {url!r}: only http(s) URLs are allowed")
     if not allow_remote:
-        raise AssetError("remote fetch refused: pass allow_remote=True (explicit opt-in)")
+        raise AssetError("remote fetch is opt-in: pass allow_remote=True")
     if not _config.asset_fetch_enabled():
         raise AssetError(
-            "remote fetch refused: set REELFORGE_ASSET_FETCH=1 to allow downloads"
+            "refusing to fetch: set REELFORGE_ASSET_FETCH=1 to allow downloads"
         )
     if runner is None:
         ok, reason = fetch_allowed()
-        if not ok:  # pragma: no cover - depends on the host toolchain
-            raise AssetError(f"remote fetch refused: {reason}")
+        if not ok:  # pragma: no cover - depends on the host tool
+            raise AssetError(f"refusing to fetch: {reason}")
+
     root = _config.asset_dir()
     if root is None:
         raise AssetError("REELFORGE_ASSET_DIR is not set — nowhere to store the download")
-    target = Path(dest).expanduser() if dest else root / "downloads"
+    if dest:
+        target = Path(dest).expanduser().resolve()
+    else:
+        target = (root / "downloads").resolve()
+    # `dest` comes from CLI/API callers, so keep the write inside the library
+    # even when it is spelled with `../`.
+    if root.resolve() not in target.parents and target != root.resolve():
+        raise AssetError(f"refusing to write outside REELFORGE_ASSET_DIR: {target}")
     target.mkdir(parents=True, exist_ok=True)
 
     if runner is not None:  # injected in tests
         produced = runner(url, target)
     else:  # pragma: no cover - requires yt-dlp + network
+        # `--` terminates option parsing: a URL that starts with "-" (or a
+        # crafted "url" carrying extra flags) cannot become a yt-dlp argument.
         cmd = [
             "yt-dlp",
             "--no-playlist",
+            "--no-exec",
+            "--no-config-locations",
             "-o", str(target / "%(title).80s.%(ext)s"),
             "--print", "after_move:filepath",
+            "--",
             url,
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -329,6 +347,8 @@ def fetch(
         produced = Path(paths[-1])
 
     produced = Path(produced)
+    if root.resolve() not in produced.resolve().parents:
+        raise AssetError(f"download escaped the asset library: {produced}")
     provenance = produced.with_suffix(".source.json")
     provenance.write_text(
         json.dumps({"url": url, "fetched_at": _now(), "tags": list(tags)}, indent=1) + "\n",
@@ -343,6 +363,16 @@ def _now() -> str:
     from datetime import datetime, timezone
 
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _is_fetchable_url(url: str) -> bool:
+    """Only plain http(s) URLs may be handed to a downloader."""
+    if not isinstance(url, str) or not url or len(url) > 2048:
+        return False
+    if any(ch in url for ch in ("\x00", "\n", "\r")):
+        return False
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme in ("http", "https") and bool(parts.netloc)
 
 
 def describe(assets: Iterable[Asset]) -> str:

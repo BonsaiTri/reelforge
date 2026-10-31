@@ -274,8 +274,19 @@ def _build_tracks(
     title: str = "",
 ):
     """Layout captions (+ chapters for longform) into the EDL cache dir."""
+    # The transcript is an input: the key used to be EDL + style + resolution
+    # only, so re-transcribing (new ASR model, fixed audio) served the *old*
+    # caption file for an unchanged cut.
     wd = cache.dir_for(
-        "edl-subtitles", {"edl": edl.to_json(), "style": style.__dict__, "res": (out_w, out_h)}
+        "edl-subtitles",
+        {
+            "edl": edl.to_json(),
+            "style": style.__dict__,
+            "res": (out_w, out_h),
+            "words": [
+                [w.text, round(w.start, 3), round(w.end, 3)] for w in transcript.words
+            ],
+        },
     )
     cues = cap.build_cues(transcript.words, style, (out_w, out_h))
     placed = cap.remap(cues, [(c.start, c.end) for c in edl.clips])
@@ -303,7 +314,7 @@ def _render(
     cancel: CancelController,
     vf_for_clip=None,
     overlay_graph: str | None = None,
-    overlay_cwd=None,
+    overlay_inputs=None,
     overlay_key: str = "",
 ) -> dict:
     log(f"render {len(edl.clips)} clip(s) -> {out.name}{' (preview)' if preview else ''}")
@@ -327,7 +338,7 @@ def _render(
         progress=progress,
         vf_for_clip=vf_for_clip,
         overlay_graph=overlay_graph,
-        overlay_cwd=overlay_cwd,
+        overlay_inputs=overlay_inputs,
         overlay_key=overlay_key,
     )
     log(f"render {time.monotonic() - t0:.1f}s -> {out.name} {stats.get('size', [])}")
@@ -377,7 +388,7 @@ def _finish(
 
     tracks = []
     overlay_graph = None
-    overlay_cwd = None
+    overlay_inputs: list = []
     overlay_key = ""
     if not no_captions:
         tracks = _build_tracks(cache, edl, style, out_w, out_h, transcript=transcript, title=source.stem)
@@ -389,16 +400,17 @@ def _finish(
             hf_plan = hf.plan(placed, cache=cache, style=style.name,
                               width=out_w, height=out_h, log=log)
             if hf_plan.ok:
-                overlay_graph = hf.compose_filter(hf_plan)
-                overlay_cwd = hf.overlay_dir(hf_plan)
-                overlay_key = str(len(hf_plan.overlays))
+                overlay_graph = hf.compose_filter(hf_plan, first_input=1)
+                overlay_inputs = hf.overlay_inputs(hf_plan)
+                overlay_key = hf.overlay_key(hf_plan)
                 tracks = []  # overlays replace libass burn-in, not add to it
                 job.stage_done("hyperframes")
                 log(f"hyperframes {len(hf_plan.overlays)} overlay(s)")
             else:
                 log(f"hyperframes unavailable ({hf_plan.status}: {hf_plan.reason}) — using ASS")
     job.detail("subtitles", {"engine": "hyperframes" if overlay_graph else "ass",
-                             "tracks": [str(t) for t in tracks], "overlays": overlay_key})
+                             "tracks": [str(t) for t in tracks],
+                             "overlays": len(overlay_inputs), "overlay_key": overlay_key})
 
     vf_for_clip = None
     if auto_reframe and media is not None:
@@ -422,7 +434,7 @@ def _finish(
     _render(
         source, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf, preview=False, log=log,
         cancel=cancel, vf_for_clip=vf_for_clip, overlay_graph=overlay_graph,
-        overlay_cwd=overlay_cwd, overlay_key=overlay_key,
+        overlay_inputs=overlay_inputs, overlay_key=overlay_key,
     )
     job.stage_done("render")
     job.complete()

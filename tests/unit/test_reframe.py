@@ -190,9 +190,55 @@ def test_plan_caches_track_and_reuses_it(tmp_path, monkeypatch):
     assert second.samples == first.samples
     d = cache.dir_for(
         "reframe",
-        {"src": cache.digest_file(video), "out": [1080, 1920], "stride": 15, "h": rf.DETECTION_HEIGHT, "v": 1},
+        {"src": cache.fingerprint(video), "out": [1080, 1920], "stride": 15,
+         "h": rf.DETECTION_HEIGHT, "v": 2},
     )
     assert json.loads((Path(d) / "track.json").read_text())["status"] == "ok"
+
+
+def test_a_failed_detection_is_not_cached_forever(tmp_path, monkeypatch):
+    """A transient GPU/weights failure used to poison every later render."""
+    from reelforge.engine.cache import Cache
+
+    monkeypatch.setattr(rf, "detector_available", lambda: (True, ""))
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"\x00" * 128)
+    cache = Cache(tmp_path / "cache")
+
+    def boom(*a, **k):
+        raise RuntimeError("CUDA out of memory")
+
+    monkeypatch.setattr(rf, "detect", boom)
+    first = rf.plan(video, src_w=1920, src_h=1080, out_w=1080, out_h=1920, cache=cache)
+    assert first.status == rf.STATUS_NO_SUBJECT
+
+    monkeypatch.setattr(
+        rf, "detect",
+        lambda *a, **k: [rf.CropSample(0.0, 900.0, 540.0, 0.9)],
+    )
+    second = rf.plan(video, src_w=1920, src_h=1080, out_w=1080, out_h=1920, cache=cache)
+    assert second.ok, "the retry was served the cached failure"
+
+
+def test_a_corrupt_track_file_is_a_miss(tmp_path, monkeypatch):
+    from reelforge.engine.cache import Cache
+
+    monkeypatch.setattr(rf, "detector_available", lambda: (True, ""))
+    monkeypatch.setattr(rf, "detect", lambda *a, **k: [rf.CropSample(0.0, 900.0, 540.0, 0.9)])
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"\x00" * 128)
+    cache = Cache(tmp_path / "cache")
+    rf.plan(video, src_w=1920, src_h=1080, out_w=1080, out_h=1920, cache=cache)
+
+    d = cache.dir_for(
+        "reframe",
+        {"src": cache.fingerprint(video), "out": [1080, 1920], "stride": 15,
+         "h": rf.DETECTION_HEIGHT, "v": 2},
+    )
+    (Path(d) / "track.json").write_text("{not json", encoding="utf-8")
+
+    track = rf.plan(video, src_w=1920, src_h=1080, out_w=1080, out_h=1920, cache=cache)
+    assert track.ok, "a corrupt cached track must be ignored, not raise"
 
 
 def test_track_serialises_for_the_manifest():

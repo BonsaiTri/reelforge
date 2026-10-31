@@ -390,20 +390,28 @@ def _write_subtitles(cache, ctx, edl, style, out_w, out_h, src_name):
 
 
 def _overlay(cache, transcript, edl, style, out_w, out_h, settings):
-    """HyperFrames overlays when requested and available; else empty (= ASS path)."""
+    """HyperFrames overlays when requested and available.
+
+    Returns `(graph, inputs, key)`; `graph is None` means "use the ASS path".
+    Overlays reach ffmpeg as real inputs (`-i`), never as `movie=` sources.
+    """
     from .engine import captions as cap
     from .engine import hyperframes as hf
 
     if settings.subtitle_engine != "hyperframes":
-        return None, None, ""
+        return None, [], ""
     cues = cap.build_cues(transcript.words, style, (out_w, out_h))
     placed = cap.remap(cues, [(c.start, c.end) for c in edl.clips])
     plan = hf.plan(placed, cache=cache, style=style.name, width=out_w, height=out_h)
     if not plan.ok:
         print(f"  hyperframes           fallback to ASS ({plan.status}: {plan.reason})")
-        return None, None, ""
+        return None, [], ""
     print(f"  hyperframes           {len(plan.overlays)} overlay(s)")
-    return hf.compose_filter(plan), hf.overlay_dir(plan), f"hf{len(plan.overlays)}"
+    return (
+        hf.compose_filter(plan, first_input=1),
+        hf.overlay_inputs(plan),
+        hf.overlay_key(plan),
+    )
 
 
 def _reframe_vf(cache, media, out_w, out_h, settings):
@@ -483,10 +491,10 @@ def cmd_edit(args) -> int:
             print(f"  {s.at:7.1f}s  {s.title}")
 
     tracks = []
-    overlay_graph, overlay_cwd, overlay_key = None, None, ""
+    overlay_graph, overlay_inputs, overlay_key = None, [], ""
     if not args.no_captions:
         t = _tick("subtitles")
-        overlay_graph, overlay_cwd, overlay_key = _overlay(
+        overlay_graph, overlay_inputs, overlay_key = _overlay(
             cache, ctx.transcript, edl, style, out_w, out_h, ctx.settings
         )
         if overlay_graph is None:
@@ -509,7 +517,7 @@ def cmd_edit(args) -> int:
         preview=True,
         vf_for_clip=vf_for_clip,
         overlay_graph=overlay_graph,
-        overlay_cwd=overlay_cwd,
+        overlay_inputs=overlay_inputs,
         overlay_key=overlay_key,
     )
     t(f"{stats['size'][0]}x{stats['size'][1]}, {stats['duration']:.1f}s")
@@ -552,7 +560,7 @@ def cmd_render(args) -> int:
         style_name = _preset(args) or "doc-clean"
 
     tracks = []
-    overlay_graph, overlay_cwd, overlay_key = None, None, ""
+    overlay_graph, overlay_inputs, overlay_key = None, [], ""
     settings = _settings(args)
     media = probe.load(src, cache)
     if not args.no_captions:
@@ -565,7 +573,7 @@ def cmd_render(args) -> int:
         stt.purge_vram()
         from .engine import captions as cap
 
-        overlay_graph, overlay_cwd, overlay_key = _overlay(
+        overlay_graph, overlay_inputs, overlay_key = _overlay(
             cache, transcript, edl, style, out_w, out_h, settings
         )
 
@@ -605,7 +613,7 @@ def cmd_render(args) -> int:
         progress=progress,
         vf_for_clip=vf_for_clip,
         overlay_graph=overlay_graph,
-        overlay_cwd=overlay_cwd,
+        overlay_inputs=overlay_inputs,
         overlay_key=overlay_key,
     )
     print(" " * 40, end="\r")
@@ -715,10 +723,12 @@ def cmd_assets(args) -> int:
 
     root = cfg_mod.asset_dir()
     if args.action == "path":
-        print(root)
+        print(root if root is not None else "(unset — export REELFORGE_ASSET_DIR)")
         return 0
-    if not root.is_dir():
-        print(f"asset library: {root} (empty — drop files there or set REELFORGE_ASSET_DIR)")
+    if root is None or not root.is_dir():
+        print(
+            f"asset library: {root or 'unset'} — drop files there or set REELFORGE_ASSET_DIR"
+        )
         return 0
 
     t = _tick("index")
@@ -727,8 +737,12 @@ def cmd_assets(args) -> int:
 
     if args.action == "list":
         print()
-        for a in as_mod.describe(index)[: args.limit]:
-            print(a)
+        # `describe()` returns one formatted string; iterating it yields
+        # *characters*. List the assets themselves.
+        for a in list(index)[: args.limit]:
+            print(f"  {a.kind:<5}  {a.name}  [{', '.join(a.tags[:6])}]")
+        if not index:
+            print("  (no assets indexed)")
         return 0
 
     hits = as_mod.search(" ".join(args.query), root=root, kind=args.kind, limit=args.limit)

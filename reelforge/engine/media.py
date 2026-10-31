@@ -190,9 +190,27 @@ def normalized_audio(media: "Media", cache: Cache) -> Path:
         engine_version=NORMALIZATION_VERSION,
     )
     out = d / "audio.wav"
-    if not Cache.hit(out, min_bytes=1000):
+    # A truncated WAV passes a size check but breaks every consumer that reads
+    # it as audio: validate the *format contract* instead of the byte count.
+    if not (cache.hit(out, min_bytes=1000) and is_normalized(out)):
         normalize_audio(media.path, out)
+        if not is_normalized(out):
+            raise ValueError(f"normalization did not produce 16 kHz mono PCM: {out}")
     return out
+
+
+def is_normalized(path: str | Path) -> bool:
+    """True when `path` is a 16 kHz, mono, 16-bit PCM WAV with audio in it."""
+    try:
+        info = wav_info(path)
+    except (OSError, EOFError, ValueError):
+        return False
+    return (
+        info["rate"] == NORMALIZED_SAMPLE_RATE
+        and info["channels"] == NORMALIZED_CHANNELS
+        and info["sample_width"] == 2
+        and info["frames"] > 0
+    )
 
 
 def wav_info(path: str | Path) -> dict:

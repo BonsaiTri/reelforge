@@ -367,25 +367,23 @@ def plan(
     cache=None,
 ) -> CropTrack:
     """Detect + smooth + cache a subject path. Never raises for a missing stack."""
+    d = None
     if cache is not None:
+        # Fingerprint, not a content hash: a 40 GB source must not be read just
+        # to ask whether a crop track is cached.
         d = cache.dir_for(
             "reframe",
-            {"src": cache.digest_file(Path(video)), "out": [out_w, out_h], "stride": stride, "h": detection_height, "v": 1},
+            {"src": cache.fingerprint(Path(video)), "out": [out_w, out_h],
+             "stride": stride, "h": detection_height, "v": 2},
         )
         hit = Path(d) / "track.json"
         if hit.is_file():
-            data = json.loads(hit.read_text(encoding="utf-8"))
-            return CropTrack(
-                samples=tuple(CropSample(**s) for s in data.get("samples", [])),
-                src_w=int(data["src"][0]),
-                src_h=int(data["src"][1]),
-                out_w=int(data["out"][0]),
-                out_h=int(data["out"][1]),
-                status=data.get("status", STATUS_OK),
-                reason=data.get("reason", ""),
-                stride=int(data.get("stride", stride)),
-                detector=data.get("detector", "yolo"),
-            )
+            track = _read_track(hit)
+            # Only a *successful* detection is worth remembering. A transient
+            # failure (GPU busy, weights half-downloaded) used to be cached
+            # forever, silently degrading every later render to a static crop.
+            if track is not None and track.status == STATUS_OK:
+                return track
 
     ok, reason = detector_available()
     if not ok:
@@ -405,13 +403,28 @@ def plan(
                       status=STATUS_OK if raw else STATUS_NO_SUBJECT,
                       reason="" if raw else "no person detected", stride=stride)
 
-    if cache is not None:
-        d = cache.dir_for(
-            "reframe",
-            {"src": cache.digest_file(Path(video)), "out": [out_w, out_h], "stride": stride, "h": detection_height, "v": 1},
-        )
+    if cache is not None and d is not None and track.status == STATUS_OK:
         cache.write_atomic_text(Path(d) / "track.json", json.dumps(track.as_dict(), indent=1) + "\n")
     return track
+
+
+def _read_track(path: Path) -> CropTrack | None:
+    """Read a cached track, treating a corrupt file as a miss."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return CropTrack(
+            samples=tuple(CropSample(**s) for s in data.get("samples", [])),
+            src_w=int(data["src"][0]),
+            src_h=int(data["src"][1]),
+            out_w=int(data["out"][0]),
+            out_h=int(data["out"][1]),
+            status=data.get("status", STATUS_OK),
+            reason=data.get("reason", ""),
+            stride=int(data.get("stride", DEFAULT_STRIDE)),
+            detector=data.get("detector", "yolo"),
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def yolo_weights_present(model_path: str | Path = "yolov8n.pt") -> bool:

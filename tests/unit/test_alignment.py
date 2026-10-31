@@ -52,23 +52,6 @@ def test_viterbi_rejects_impossible_targets():
 # --------------------------------------------------------------------------
 # vocabulary / precision helpers
 # --------------------------------------------------------------------------
-def test_target_ids_map_text_to_ctc_tokens():
-    vocab = {"a": 1, "b": 2, "'": 27}
-    # Spaces are dropped (the default CTC vocabulary has no space token).
-    assert aln._target_ids("ab a", vocab.get) == [1, 2, 1]
-    assert aln._target_ids("don't", vocab.get) == [27]
-
-
-def test_target_ids_drop_none_from_dict_get():
-    """`dict.get` returns None out-of-vocabulary; None must not enter the DP."""
-    assert aln._target_ids("azb", {"a": 1, "b": 2}.get) == [1, 2]
-
-
-def test_target_ids_drop_unknown_characters():
-    vocab = {" ": 0, "a": 1}
-    assert aln._target_ids("a#!a", vocab.get) == [1, 1]
-
-
 def test_precision_ms_measures_boundary_gaps():
     # boundaries: 0.00 0.10 0.13 0.20 0.25 0.30 -> gaps 100/30/70/50/50 ms
     words = [Word("a", 0.0, 0.10), Word("b", 0.13, 0.20), Word("c", 0.25, 0.30)]
@@ -148,15 +131,47 @@ def test_refine_words_survives_a_failing_aligner(tmp_path):
 
 
 def test_align_with_emissions_retimes_words():
-    # "ab" as arg-max frames: a=1, blank, b=2, then "cd": c=3, blank, d=4
+    # 8 frames at 20 ms: "ab" fires on frames 0/2, "cd" on frames 4/6.
     emissions = [1, 0, 2, 0, 3, 0, 4, 0]
-    words = [Word("ab", 0.0, 0.5), Word("cd", 0.5, 1.0)]
+    words = [Word("ab", 0.00, 0.08), Word("cd", 0.08, 0.16)]
     out, report = aln.align_with_emissions(words, emissions, 0.02)
     assert report.aligned is True
     assert report.frames == len(emissions)
-    # first word starts on its first emitted frame, second on frame 4
-    assert out[0].start == pytest.approx(0.0)
-    assert out[1].start == pytest.approx(0.08)
+    assert out[0].start == pytest.approx(0.00)   # frame 0
+    assert out[0].end == pytest.approx(0.06)     # after frame 2
+    assert out[1].start == pytest.approx(0.08)   # frame 4
+    assert all(w.provenance == "aligned" for w in out)
+
+
+def test_align_with_emissions_does_not_collapse_repeated_words():
+    """The bug this windowing fixes: aligning every word against the whole
+    recording matched the *first* occurrence of the text, so a repeated word
+    both landed at 0.0 s and words could come out out of order."""
+    # 60 frames (1.2 s): "go" fires at 0.0 s and again at 0.6 s, with filler
+    emissions = [0] * 60
+    emissions[0], emissions[1] = 1, 2      # "ab" first
+    emissions[30], emissions[31] = 1, 2    # "ab" again
+    words = [Word("ab", 0.00, 0.06), Word("ab", 0.60, 0.66)]
+    out, report = aln.align_with_emissions(words, emissions, 0.02)
+    assert report.aligned is True
+    assert out[0].start == pytest.approx(0.00, abs=1e-6)
+    assert out[1].start == pytest.approx(0.60, abs=1e-6), "second 'ab' must not move to 0.0"
+    assert out[0].start < out[1].start, "words must stay in order"
+
+
+def test_align_stays_local_so_long_recordings_are_cheap():
+    """A 20-minute recording must not cost 20 minutes of DP."""
+    frames = 60_000  # 1200 s at 20 ms
+    emissions = [0] * frames
+    for i in range(0, frames, 400):
+        emissions[i], emissions[i + 1] = 1, 2
+    words = [Word("ab", i * 0.02, i * 0.02 + 0.04) for i in range(0, frames - 2, 400)]
+    out, report = aln.align_with_emissions(words, emissions, 0.02)
+    assert report.aligned is True
+    # each word found its own onset, in order
+    starts = [w.start for w in out]
+    assert starts == sorted(starts)
+    assert starts[-1] > 1000.0
 
 
 def test_align_with_emissions_refuses_an_empty_transcript():

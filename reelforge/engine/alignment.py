@@ -177,7 +177,12 @@ class AlignmentReport:
         return {
             "aligned": self.aligned,
             "model": self.model,
-            "precision_ms": self.precision_ms,
+            # `json.dumps` writes float("inf") as bare `Infinity`, which is not
+            # valid JSON and breaks strict consumers (browsers, jq, FastAPI
+            # clients). "unknown" is the honest representation.
+            "precision_ms": (
+                self.precision_ms if math.isfinite(self.precision_ms) else None
+            ),
             "reason": self.reason,
             "frames": self.frames,
         }
@@ -260,20 +265,6 @@ class Wav2Vec2Aligner:
         return align_with_emissions(words, frame_ids, frame_seconds, model=self.model_id)
 
 
-def _target_ids(text: str, vocabulary: Callable[[str], int]) -> list[int]:
-    ids: list[int] = []
-    for ch in _clean(text):
-        try:
-            tid = vocabulary(ch)
-        except KeyError:
-            continue
-        # `dict.get` and friends return None for out-of-vocabulary characters;
-        # a None token id would poison the DP, so drop it here.
-        if isinstance(tid, int):
-            ids.append(tid)
-    return ids
-
-
 def align_with_emissions(
     words: Sequence[Word],
     frame_ids: Sequence[int],
@@ -281,12 +272,17 @@ def align_with_emissions(
     *,
     model: str = "injected",
     vocabulary: Callable[[str], int] | None = None,
+    pad: float = 0.35,
 ) -> tuple[list[Word], AlignmentReport]:
     """Core refinement step: map a character-level CTC path back onto words.
 
     `vocabulary` maps a character to its CTC token id (default: alphabetical
     ASCII heuristic for tests). Words whose characters cannot be matched keep
     their original timings — again: no invented precision.
+
+    Each word is aligned inside a window of `+-pad` seconds around its ASR
+    estimate, so the pass stays linear in the length of the recording and
+    cannot reorder words.
     """
     if not words:
         return list(words), AlignmentReport(False, model, 0.0, "no words")
@@ -322,13 +318,31 @@ def align_with_emissions(
             refined.append(w)
             continue
         targets = [tok(c) for c in chars]
-        span = frame_ids
+
+        # Search only the neighbourhood the ASR put this word in. Aligning each
+        # word against the *whole* recording is what the naive version did: the
+        # DP happily matched a word's first occurrence anywhere, so repeated
+        # words both landed at 0.0 s, later words could precede earlier ones,
+        # and the cost was O(words x frames x letters) — minutes of CPU on a
+        # long recording. The ASR timings are already roughly right; the
+        # refinement only needs a local window.
+        lo = max(0, int(round((w.start - pad) / frame_seconds)))
+        hi = min(len(frame_ids), int(round((w.end + pad) / frame_seconds)) + 1)
+        if hi - lo < len(targets):
+            hi = min(len(frame_ids), lo + max(len(targets), 2))
+        span = frame_ids[lo:hi]
+
         path = ctc_viterbi(span, targets)
         if path is None:
             refined.append(w)
             continue
-        start = path[0] * frame_seconds
-        end = (path[-1] + 1) * frame_seconds
+        start = (lo + path[0]) * frame_seconds
+        end = (lo + path[-1] + 1) * frame_seconds
+        # A "refined" word that ends before it starts, or that is absurdly
+        # long, is worse than the original estimate: keep what we had.
+        if not (start <= end) or (end - start) > max(2.0, 6.0 * (w.end - w.start)):
+            refined.append(w)
+            continue
         refined.append(replace(w, start=round(start, 4), end=round(end, 4), provenance="aligned"))
         matched += 1
 

@@ -77,11 +77,15 @@ def prepare(
     want_clean = needs_audio_clean(s, enabled=clean_audio)
     clean_report = clean_mod.clean_stage(
         audio, cache=cache, enabled=want_clean, log=log
-    )
-    clean_report = clean_report.as_dict()
+    ).as_dict()
     info["clean"] = clean_report
-    if clean_report.get("status") == clean_mod.STATUS_OK:
+    if clean_report.get("status") == clean_mod.STATUS_OK and clean_report.get("path"):
         audio = Path(clean_report["path"])
+        # the cleaner must return something ASR can actually read
+        if not audio.is_file() or audio.stat().st_size < 1000:
+            info["clean"] = {**clean_report, "status": clean_mod.STATUS_FAILED,
+                             "reason": "cleaner produced no usable audio"}
+            audio = stt.extract_audio(media, cache)
 
     # 3. transcription (quality/backend resolution + optional fine alignment)
     backend = transcriber
@@ -102,6 +106,7 @@ def prepare(
         quality=quality or s.asr_quality,
         align=prefer_fine,
         log=log,
+        audio_path=audio,  # denoised WAV when --clean-audio ran
     )
     info["transcribe"] = {
         "backend": tr.backend or getattr(backend, "name", "?"),

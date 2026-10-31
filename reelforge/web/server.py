@@ -196,9 +196,19 @@ def create_app(
             raise HTTPException(400, f"unsupported video extension: {file.filename!r}")
         _validate_form(mode, target, retain, crf)
 
-        job_id = uuid.uuid4().hex[:8]
-        job_dir = work_root / job_id
-        job_dir.mkdir(parents=True, exist_ok=True)
+        # `mkdir(exist_ok=True)` on a short random id could silently adopt an
+        # existing job directory and overwrite its input/manifest. Claim a fresh
+        # directory atomically instead.
+        for _ in range(8):
+            job_id = uuid.uuid4().hex[:12]
+            job_dir = work_root / job_id
+            try:
+                job_dir.mkdir(parents=True, exist_ok=False)
+                break
+            except FileExistsError:  # pragma: no cover - astronomically rare
+                continue
+        else:  # pragma: no cover
+            raise HTTPException(500, "could not allocate a job directory")
         src = job_dir / f"input{Path(file.filename or 'video.mp4').suffix.lower()}"
 
         # stream upload with a hard size limit
@@ -289,9 +299,6 @@ def create_app(
     return app
 
 
-app = create_app()
-
-
 def main(host: str | None = None, port: int | None = None) -> int:
     """Run the job API. Loopback only: the API is unauthenticated and can read
     and write local files through `source_path`, so binding it to a public
@@ -305,7 +312,10 @@ def main(host: str | None = None, port: int | None = None) -> int:
             "and must stay on loopback (127.0.0.1 / localhost / ::1)"
         )
     port = int(port or os.environ.get("REELFORGE_WEB_PORT", "8787"))
-    uvicorn.run(app, host=host, port=port)
+    # Built here, not at import: `create_app()` owns a ThreadPoolExecutor, and a
+    # module-level instance leaked that pool (never shut down) for every process
+    # that merely imported the module — including the test suite.
+    uvicorn.run(create_app(), host=host, port=port)
     return 0
 
 

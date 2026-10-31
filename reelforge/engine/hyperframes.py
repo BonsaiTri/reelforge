@@ -15,6 +15,7 @@ caller treats both engines identically: a list of video filters.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -206,7 +207,9 @@ def render_segment(
     """Render one segment to a transparent WebM, cached by content key."""
     key = segment.key(style=style, width=width, height=height)
     d = cache.dir_for("hyperframes", {"segment": key, "style": style, "wh": [width, height], "v": 1})
-    out = d / f"segment_{segment.index:03d}_{key}.webm"
+    # Name by content key only: the index made two identical segments write two
+    # identical files, so dedupe never happened and the render compiled twice.
+    out = d / f"{key}.webm"
     if Cache.hit(out, min_bytes=512):
         return out
 
@@ -276,35 +279,61 @@ def plan(
     return Plan(engine=ENGINE_NAME, status=STATUS_OK, segments=segs, overlays=tuple(overlays))
 
 
-def compose_filter(plan_: Plan) -> str | None:
+def compose_filter(plan_: Plan, *, first_input: int = 1) -> str | None:
     """Overlay every rendered segment onto the rendered clip.
 
     Returns a `;`-separated filter graph: the first chain consumes `[base]`
-    and the last chain emits `[base]` again, so the caller appends its own
-    encoder options and ffmpeg maps `[base]`.
+    and the last chain emits `[outv]`.
 
-    ffmpeg runs with ``cwd`` set to the overlays' directory (see
-    `render.render_edl`): absolute paths inside a filter graph are a quoting
-    minefield, relative filenames are not.
+    The overlays are passed as *real ffmpeg inputs* (`-i seg.webm`), not as
+    `movie=` sources inside the graph. Two reasons, both measured:
+
+    * `movie=<path>` needs filter-graph escaping, and an absolute Windows path
+      (`C:/…`) is parsed as the option separator — "Failed to av_open_input
+      'C'". Passing `-i` sidesteps escaping entirely.
+    * `movie=…:loop=0` means *infinite* (AVOption range 0…INT_MAX), so the
+      graph never reaches EOF and ffmpeg never writes a frame. A real input
+      simply ends, and `eof_action=pass` makes the overlay a passthrough after
+      that.
     """
     if not plan_.ok:
         return None
     parts: list[str] = []
     prev = "base"
-    for i, (overlay, seg) in enumerate(zip(plan_.overlays, plan_.segments)):
-        nxt = "base" if i == len(plan_.segments) - 1 else f"v{i}"
+    last = len(plan_.segments) - 1
+    for i, seg in enumerate(plan_.segments):
+        nxt = "outv" if i == last else f"v{i}"
+        src = f"[{first_input + i}:v]"
         parts.append(
-            f"movie={overlay.name}:loop=0,setpts=PTS-STARTPTS+{seg.start:.3f}/TB,format=rgba[ov{i}];"
-            f"[{prev}][ov{i}]overlay=0:0:format=auto:"
+            f"{src}setpts=PTS-STARTPTS+{seg.start:.3f}/TB,format=rgba[ov{i}];"
+            f"[{prev}][ov{i}]overlay=0:0:eof_action=pass:format=auto:"
             f"enable='between(t,{seg.start:.3f},{seg.end:.3f})'[{nxt}]"
         )
         prev = nxt
     return ";".join(parts)
 
 
-def overlay_dir(plan_: Plan) -> Path | None:
-    """Directory ffmpeg must run in so the relative `movie=` names resolve."""
-    return plan_.overlays[0].parent if plan_.ok else None
+def overlay_inputs(plan_: Plan) -> list[Path]:
+    """Overlay files to pass to ffmpeg with `-i`, in `compose_filter` order."""
+    return list(plan_.overlays) if plan_.ok else []
+
+
+def overlay_key(plan_: Plan) -> str:
+    """Cache key component for a plan: the overlay *contents*, not their count.
+
+    A new caption text with the same number of segments previously reused the
+    old burned-in video.
+    """
+    if not plan_.ok:
+        return ""
+    h = hashlib.sha256()
+    for overlay, seg in zip(plan_.overlays, plan_.segments):
+        st = Path(overlay).stat()
+        h.update(
+            f"{seg.start:.3f}|{seg.end:.3f}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8")
+        )
+    return h.hexdigest()[:16]
+
 
 
 def probe_runtime() -> dict:

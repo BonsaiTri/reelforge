@@ -59,13 +59,30 @@ def ffprobe_bin() -> str:
     return _find("ffprobe")
 
 
+#: Renders are long; a hung filtergraph must not hang the job forever.
+DEFAULT_TIMEOUT = 3600.0
+#: Probing should never take minutes.
+PROBE_TIMEOUT = 60.0
+
+
 @lru_cache(maxsize=None)
 def filters() -> frozenset[str]:
-    proc = subprocess.run(
-        [ffmpeg_bin(), "-hide_banner", "-filters"],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        proc = subprocess.run(
+            [ffmpeg_bin(), "-hide_banner", "-filters"],
+            capture_output=True,
+            text=True,
+            timeout=PROBE_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        # Returning an empty set here would make has_filter("ass") False and
+        # send the user off to install ffmpeg-full for the wrong reason.
+        raise FFError(f"could not list ffmpeg filters: {exc}") from exc
+    if proc.returncode != 0:
+        raise FFError(
+            "`ffmpeg -filters` failed (exit "
+            f"{proc.returncode}): {(proc.stderr or '').strip().splitlines()[-1:] }"
+        )
     names: set[str] = set()
     for line in proc.stdout.splitlines():
         m = re.match(r"^\s*[TSC.]{2}\s+(\S+)\s", line)
@@ -78,9 +95,29 @@ def has_filter(name: str) -> bool:
     return name in filters()
 
 
-def run(cmd, *, cwd: str | Path | None = None) -> subprocess.CompletedProcess[str]:
+def run(
+    cmd,
+    *,
+    cwd: str | Path | None = None,
+    timeout: float | None = DEFAULT_TIMEOUT,
+) -> subprocess.CompletedProcess[str]:
     argv = [str(c) for c in cmd]
-    proc = subprocess.run(argv, cwd=str(cwd) if cwd else None, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=str(cwd) if cwd else None,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # A hung ffmpeg (bad filtergraph, or a `movie=` source that never ends)
+        # used to block the pipeline indefinitely. Fail loudly instead.
+        joined = " ".join(argv[:6])
+        raise FFError(
+            f"command timed out after {timeout:.0f}s: {joined} ... "
+            "(nested movie/overlay filters can deadlock; check the graph)"
+        ) from exc
     if proc.returncode != 0:
         tail = (proc.stderr or "").strip().splitlines()[-18:]
         raise FFError(
@@ -95,12 +132,14 @@ def ffmpeg(
     *,
     cwd: str | Path | None = None,
     loglevel: str = "error",
+    timeout: float | None = DEFAULT_TIMEOUT,
 ) -> subprocess.CompletedProcess[str]:
     """Run ffmpeg with sane defaults. `cwd` matters: burning a .ass needs a
     relative path because ffmpeg filter-graph escaping of absolute paths is hell."""
     return run(
         [ffmpeg_bin(), "-hide_banner", "-nostdin", "-y", "-loglevel", loglevel, *args],
         cwd=cwd,
+        timeout=timeout,
     )
 
 
@@ -115,6 +154,7 @@ def ffprobe(path: str | Path) -> dict:
             "-show_format",
             "-show_streams",
             str(path),
-        ]
+        ],
+        timeout=PROBE_TIMEOUT,
     )
     return json.loads(proc.stdout or "{}")

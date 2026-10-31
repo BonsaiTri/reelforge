@@ -136,7 +136,11 @@ def cut_clip(
             "-i", source,
             "-vf", vf,
             "-c:v", "libx264", "-crf", str(crf), "-preset", preset,
-            "-pix_fmt", "yuv420p", "-r", "30",
+            # No `-r 30`: forcing 30 fps on 60 fps gameplay halves temporal
+            # detail and on 24 fps film duplicates frames. Parts are cut with
+            # the source's own timing, and concat requires them to agree —
+            # which they do, because they all come from the same source.
+            "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
             "-movflags", "+faststart",
             out,
@@ -171,7 +175,7 @@ def render_edl(
     progress=None,
     vf_for_clip=None,
     overlay_graph: str | None = None,
-    overlay_cwd: str | Path | None = None,
+    overlay_inputs: list[str | Path] | None = None,
     overlay_key: str = "",
 ) -> dict:
     """Cut every clip, join them, then burn captions + normalise loudness once.
@@ -182,7 +186,10 @@ def render_edl(
 
     `overlay_graph` is a pre-built `;`-separated ffmpeg filter graph (see
     `hyperframes.compose_filter`) whose first chain consumes `[base]` and whose
-    last chain emits `[base]`; it runs in the same pass as caption burn-in.
+    last chain emits `[outv]`, applied in the same pass as caption burn-in.
+    `overlay_inputs` are the transparent WebMs it references, passed as real
+    `-i` inputs (input 1 onwards): absolute paths inside a filter graph are
+    unescapable on Windows, and `movie=` with a loop option never terminates.
     """
     source = Path(source).expanduser().resolve()
     out = Path(out).expanduser().resolve()
@@ -203,22 +210,35 @@ def render_edl(
         crf = 30
         preset = "ultrafast"
 
-    # `vf_for_clip` is a callable (auto-reframe), so its *result* for the first
-    # clip is fingerprinted: a re-planned crop track with the same shape must
-    # not serve parts cut with the old crop.
+    # Both render branches burn captions; check once, with the actionable
+    # message, instead of letting a raw ffmpeg error through the overlay path.
+    if ass_list:
+        _check_libass()
+
+    # `vf_for_clip` is a callable (auto-reframe), so the filter chain of *every*
+    # clip is fingerprinted. Hashing only clip 0 meant a re-planned track that
+    # changed clips 1..n still served the old parts.
     vf_key = ""
     if vf_for_clip and edl.clips:
-        try:
-            vf_key = hashlib.sha256(
-                vf_for_clip(0, edl.clips[0], vf).encode("utf-8")
-            ).hexdigest()[:16]
-        except Exception:  # a broken track must not abort the render
-            vf_key = "unstable"
+        h = hashlib.sha256()
+        for i, clip in enumerate(edl.clips):
+            try:
+                chain = vf_for_clip(i, clip, vf)
+            except Exception as exc:
+                # A constant "unstable" here collapsed *every* variant of the
+                # plan into one cache entry, so a re-planned crop track served
+                # the previous render. A failure is itself a distinct state and
+                # must be part of the key.
+                chain = f"<error {type(exc).__name__}>"
+            h.update(f"{i}|{clip.start:.3f}|{clip.end:.3f}|--{chain}\n".encode("utf-8"))
+        vf_key = h.hexdigest()[:16]
 
     d = cache.dir_for(
         "render",
         {
-            "src": Path(source).stat().st_size,
+            # size alone collides: a different source of the same byte count
+            # (or an in-place edit) would serve stale part files.
+            "src": cache.fingerprint(source),
             "clips": [(c.start, c.end) for c in edl.clips],
             "aspect": aspect,
             "w": out_w,
@@ -228,7 +248,7 @@ def render_edl(
             "lufs": target_lufs,
             "overlay": overlay_key,
             "vf": vf_key,
-            "v": 4,
+            "v": 6,
         },
     )
 
@@ -248,11 +268,25 @@ def render_edl(
         concat(parts, joined)
 
     if overlay_graph:
-        # one filter_complex: burn captions into [base], then overlay the
-        # HyperFrames segments onto it.
-        chain = f"[0:v]{_ass_vf(*[_ass_filter(a) for a in ass_list])}[base]" if ass_list else "[0:v]null[base]"
-        args: list = ["-i", joined, "-filter_complex", chain + ";" + overlay_graph,
-                      "-map", "[base]"]
+        # One filter_complex: burn captions into [base], then overlay the
+        # HyperFrames segments onto it. Overlays are inputs 1..N (absolute,
+        # so cwd does not matter for them), but the ASS filter needs the
+        # subtitle's *own* directory as cwd — burning `ass=filename=x.ass`
+        # from anywhere else fails with `ass_read_file: fopen failed`.
+        overlay_files = [str(Path(p).expanduser().resolve()) for p in (overlay_inputs or [])]
+        chain = (
+            f"[0:v]{_ass_vf(*[_ass_filter(a) for a in ass_list])}[base]"
+            if ass_list
+            else "[0:v]null[base]"
+        )
+        args: list = ["-i", joined]
+        for f in overlay_files:
+            args += ["-i", f]
+        args += ["-filter_complex", chain + ";" + overlay_graph,
+                 # video comes from the graph; audio is passed through from the
+                 # joined clip. Mapping only the graph silently dropped the
+                 # whole audio track (and made -af/-c:a dead options).
+                 "-map", "[outv]", "-map", "0:a?"]
         if target_lufs is not None:
             args += ["-af", f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11"]
         args += [
@@ -262,11 +296,10 @@ def render_edl(
             "-movflags", "+faststart",
             out,
         ]
-        ff.ffmpeg(args, cwd=overlay_cwd or d, loglevel="warning")
+        ff.ffmpeg(args, cwd=ass_list[0].parent if ass_list else d, loglevel="warning")
     else:
         args = ["-i", joined]
         if ass_list:
-            _check_libass()
             args += ["-vf", _ass_vf(*[_ass_filter(a) for a in ass_list])]
         if target_lufs is not None:
             args += ["-af", f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11"]

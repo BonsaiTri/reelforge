@@ -147,7 +147,10 @@ def test_short_output_is_treated_as_failure(monkeypatch, tmp_path):
 
 
 # --- filter graphs -------------------------------------------------------
-def test_compose_filter_keys_each_overlay_in_its_window():
+def test_compose_filter_consumes_overlays_as_inputs_not_movie_sources():
+    """`movie=` cannot work here: it needs a relative path (the filter parser
+    splits absolute Windows paths on the colon) and `loop=0` means *loop
+    forever*, which hangs ffmpeg. Overlays must be plain `-i` inputs."""
     segs = (hf.Segment(0, 0.0, 1.0, "a"), hf.Segment(1, 2.0, 2.5, "b"))
     plan = hf.Plan(
         engine=hf.ENGINE_NAME,
@@ -157,22 +160,49 @@ def test_compose_filter_keys_each_overlay_in_its_window():
     )
     graph = hf.compose_filter(plan)
     assert graph is not None
-    assert "[base][ov0]" in graph
-    assert "[v0][ov1]" in graph
-    assert graph.rstrip().endswith("[base]")
+    assert "movie=" not in graph, "movie= is unescapable on Windows and loop=0 hangs"
+    assert "loop=0" not in graph
+    # overlay i arrives as input stream i+1
+    assert graph.startswith("[1:v]setpts=PTS-STARTPTS+0.000/TB,format=rgba[ov0]")
+    assert "[2:v]setpts=PTS-STARTPTS+2.000/TB" in graph
+    assert "[base][ov0]" in graph and "[v0][ov1]" in graph
+    assert graph.rstrip().endswith("[outv]")
     assert "enable='between(t,2.000,2.500)'" in graph
-    assert "movie=0.webm" in graph and "movie=1.webm" in graph, "relative names, not absolute paths"
+    assert "eof_action=pass" in graph, "a short overlay must not truncate the base"
+
+
+def test_compose_filter_first_input_offset_is_configurable():
+    """When ASS is burned too, input 0 is split and overlays start at 1;
+    a caller passing only overlays can start at 0."""
+    plan = hf.Plan(engine=hf.ENGINE_NAME, status=hf.STATUS_OK,
+                   segments=(hf.Segment(0, 0, 1, "a"),), overlays=(Path("/x/0.webm"),))
+    assert hf.compose_filter(plan, first_input=3).startswith("[3:v]")
+
+
+def test_overlay_inputs_are_the_rendered_files_in_order():
+    plan = hf.Plan(engine=hf.ENGINE_NAME, status=hf.STATUS_OK,
+                   segments=(hf.Segment(0, 0, 1, "a"), hf.Segment(1, 2, 3, "b")),
+                   overlays=(Path("/x/0.webm"), Path("/x/1.webm")))
+    assert hf.overlay_inputs(plan) == [Path("/x/0.webm"), Path("/x/1.webm")]
+    assert hf.overlay_inputs(hf.Plan(engine="ass", status=hf.STATUS_NO_NODE)) == []
+
+
+def test_overlay_key_tracks_content_not_count(tmp_path):
+    """Re-planning with different caption text used to reuse the old video."""
+    a, b = tmp_path / "0.webm", tmp_path / "1.webm"
+    a.write_bytes(b"A" * 100)
+    b.write_bytes(b"B" * 100)
+    segs = (hf.Segment(0, 0, 1, "a"),)
+    plan1 = hf.Plan(engine=hf.ENGINE_NAME, status=hf.STATUS_OK, segments=segs, overlays=(a,))
+    k1 = hf.overlay_key(plan1)
+    b.write_bytes(b"B" * 200)  # same count, different content
+    plan2 = hf.Plan(engine=hf.ENGINE_NAME, status=hf.STATUS_OK, segments=segs, overlays=(b,))
+    assert hf.overlay_key(plan2) != k1
+    assert hf.overlay_key(hf.Plan(engine="ass", status=hf.STATUS_NO_NODE)) == ""
 
 
 def test_compose_filter_returns_none_when_nothing_rendered():
     assert hf.compose_filter(hf.Plan(engine="ass", status=hf.STATUS_NO_NODE)) is None
-
-
-def test_overlay_dir_is_the_dir_ffmpeg_must_run_in():
-    plan = hf.Plan(engine=hf.ENGINE_NAME, status=hf.STATUS_OK,
-                   segments=(hf.Segment(0, 0, 1, "a"),), overlays=(Path("/x/y/0.webm"),))
-    assert hf.overlay_dir(plan) == Path("/x/y")
-    assert hf.overlay_dir(hf.Plan(engine="ass", status=hf.STATUS_NO_NODE)) is None
 
 
 def test_plan_serialises_for_the_manifest():

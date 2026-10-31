@@ -607,6 +607,21 @@ def _normalise_whisperx(raw: dict) -> tuple[list[Word], list[dict]]:
     return repair_words(words), segments
 
 
+def _cached_transcript(path: Path) -> Transcript | None:
+    """Read a cached transcript, treating a corrupt file as a cache miss.
+
+    A half-written or schema-drifted JSON used to raise straight out of the
+    pipeline on the second run — the one situation a cache is supposed to
+    make *faster*, not broken.
+    """
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        tr = _from_payload(payload, path)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return tr if tr.words else None
+
+
 def transcribe_stage(
     *,
     media,
@@ -618,6 +633,7 @@ def transcribe_stage(
     align: bool = False,
     aligner=None,
     log=None,
+    audio_path: "str | Path | None" = None,
 ) -> Transcript:
     """Pipeline entry: normalization + cached transcription (+ alignment).
 
@@ -626,7 +642,11 @@ def transcribe_stage(
     cache metadata. A cache hit returns without loading any model.
     """
     log = log or get_logger("transcribe")
-    audio = extract_audio(media, cache)
+    # `audio_path` lets the caller pass a *processed* WAV (denoised) instead of
+    # the raw normalization. Re-extracting here silently ignored --clean-audio:
+    # the cleaner produced a file, the manifest recorded it, and ASR still read
+    # the noisy one.
+    audio = Path(audio_path).expanduser() if audio_path else extract_audio(media, cache)
     model_id = model or (getattr(backend, "model_id", None) or _config.DEFAULT_ASR_MODEL)
     s = _config.FeatureSettings.from_env()
     q = (quality or getattr(backend, "quality", None) or s.asr_quality or "balanced").lower()
@@ -643,8 +663,12 @@ def transcribe_stage(
     )
     out = d / "transcript.json"
     if cache.stage_complete(d, {"transcript.json": out}, min_bytes={"transcript.json": 20}):
-        log("cache hit")
-        return _from_payload(json.loads(out.read_text(encoding="utf-8")), out)
+        cached = _cached_transcript(out)
+        if cached is not None:
+            log("cache hit")
+            return cached
+        log("cache entry unreadable — re-transcribing")
+        out.unlink(missing_ok=True)
 
     tr = backend.transcribe(audio, language=language)
     words = list(tr.words)

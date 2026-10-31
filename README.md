@@ -177,7 +177,28 @@ reelforge run take.mp4 --subtitle-engine hyperframes --asr-quality high
 ```
 
 Overlays are cached per segment key (text + words + style + resolution), so
-re-rendering an edited timeline reuses every unchanged segment.
+re-rendering an edited timeline reuses every unchanged segment — identical
+segments share one file.
+
+The overlays are handed to FFmpeg as ordinary `-i` inputs and composited with
+`overlay` + `enable='between(t,…)'`. They are deliberately *not* `movie=`
+sources: a `movie=` path cannot be escaped reliably on Windows (the filter
+parser splits on the drive colon), and its `loop` option only counts up, so
+`loop=0` means "loop forever" and hangs the render. The composite maps
+`[outv]` for video *and* `0:a?` for audio — mapping the graph alone silently
+deleted the audio track.
+
+### Documented failure modes
+
+Both caption engines degrade instead of failing, and both say why in the
+manifest (`details.subtitles`, `details.asr`):
+
+| Situation | What happens |
+| --- | --- |
+| `ffmpeg` has no libass (`ass` filter missing) | error naming the missing filter + how to install a full build |
+| Node or Chrome missing for `hyperframes` | `no-node`/`no-chrome`, falls back to ASS |
+| cleaner/diarizer/detector unavailable | stage reports `no-cleaner`/`no-detector`, pipeline continues |
+| ASR or LLM unreachable | `error: …` on stderr, exit code 1 (no traceback unless `REELFORGE_TRACEBACK=1`) |
 
 ### Speaker labels (`--diarize`)
 
@@ -201,9 +222,12 @@ reelforge run phone-call.mp4 --clean-audio
 ```
 
 DeepFilterNet runs over the *normalized* 16 kHz mono WAV, before ASR and before
-signal analysis. Cleaning raw audio instead would leave the analysis and the
-transcript looking at different signals. Noise-suppressed audio improves both
-word confidence and the loudness-based moment scoring.
+signal analysis, and **the cleaned WAV is what ASR then reads** (the transcript
+cache key includes the cleaned file). Cleaning raw audio instead would leave
+the analysis and the transcript looking at different signals; cleaning but then
+transcribing the noisy file would make the flag decorative. If the cleaner
+produces nothing usable, ReelForge falls back to the raw WAV and records
+`failed` rather than feeding ASR a missing file.
 
 ### Auto-reframe (`--auto-reframe`)
 
@@ -217,6 +241,11 @@ YOLO detects people every 15th frame at 540p (cheap; motion is slow relative to
 quantised to 0.25 s so the emitted FFmpeg crop expression stays small. Each
 clip gets its own time-varying `crop=...` chain — the static centre crop is the
 fallback when no detector is installed, and the manifest records which one ran.
+
+Only *successful* tracks are cached. A detector that failed transiently (GPU
+busy, weights half-downloaded) used to be cached forever, silently degrading
+every later render to a static crop; a corrupt cached track is now a cache
+miss, not a crash.
 
 ### LLM discovery (no configuration)
 
@@ -237,6 +266,11 @@ EDLs.
 
 Point `REELFORGE_ASSET_DIR` at a folder of SFX, memes and B-roll; the index is
 built from folder names, filename tokens and optional `.tags` sidecars:
+
+Remote fetching is opt-in twice over (`allow_remote=True` *and*
+`REELFORGE_ASSET_FETCH=1`), only plain `http(s)` URLs are accepted, `yt-dlp`
+gets the URL after `--` (so a crafted "url" cannot become a flag), and the
+write target must resolve inside `REELFORGE_ASSET_DIR`.
 
 ```bash
 reelforge assets path

@@ -146,6 +146,17 @@ def clean_audio(
     return CleanReport(STATUS_OK, out, seconds=float(wav_info(out).get("seconds", 0.0)))
 
 
+def _is_readable_wav(path: Path) -> bool:
+    """A truncated or zero-frame WAV is a cache miss, not a clean result."""
+    import wave
+
+    try:
+        with wave.open(str(path), "rb") as w:
+            return w.getnframes() > 0
+    except (OSError, EOFError, wave.Error):
+        return False
+
+
 def clean_stage(
     audio: str | Path,
     *,
@@ -163,9 +174,18 @@ def clean_stage(
     if not enabled:
         return CleanReport(STATUS_DISABLED, audio, reason="--clean-audio not set")
 
-    d = cache.dir_for("cleanaudio", {"src": cache.digest_file(audio), "engine": "deepfilternet", "v": 1})
+    d = cache.dir_for(
+        "cleanaudio",
+        {
+            "src": cache.fingerprint(audio),
+            # the engine is part of the key: switching denoisers used to serve
+            # the previous cleaner's output
+            "engine": "deepfilternet",  # DeepFilterNet only
+            "v": 2,
+        },
+    )
     out = d / "clean.wav"
-    if out.is_file() and out.stat().st_size > 1000:
+    if out.is_file() and out.stat().st_size > 1000 and _is_readable_wav(out):
         if log:
             log("cache hit")
         return CleanReport(STATUS_OK, out, reason="cached")

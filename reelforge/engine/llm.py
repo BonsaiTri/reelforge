@@ -68,8 +68,16 @@ class LLM:
         self.providers = providers or []
         self.timeout = timeout
         self.work_dir = Path(work_dir).expanduser() if work_dir else None
-        self._discover_enabled = (not self._explicit) if discover is None else False
+        # `discover=None` -> discover unless providers were injected;
+        # `discover=True` -> always discover (used when a caller wants the
+        # local endpoints even though it also passed a provider list);
+        # `discover=False` -> never touch the network here.
+        if discover is None:
+            self._discover_enabled = not self._explicit
+        else:
+            self._discover_enabled = bool(discover)
         self._discovered = False
+        self._alive: list[Provider] | None = None
         self._model_cache: dict[str, str] = {}
         self._dead: set[str] = set()
 
@@ -84,7 +92,7 @@ class LLM:
         Resolution order (plan rev-18 §3.1): explicit CLI/env > local probe
         (llama.cpp -> Ollama -> vLLM -> LM Studio) > cloud API fallbacks.
         """
-        if self._discovered or self._explicit:
+        if self._discovered or not self._discover_enabled:
             return
         self._discovered = True
         self.providers = discover_providers(self.work_dir)
@@ -93,7 +101,9 @@ class LLM:
         """Drop the cached endpoint (connection error on the active one)."""
         self._discovered = False
         self.providers = []
+        self._alive = None
         self._dead.clear()
+        self._model_cache.clear()
         clear_discovery_cache(self.work_dir)
 
     def _post(self, provider: Provider, path: str, payload: dict, timeout: float) -> dict:
@@ -130,19 +140,33 @@ class LLM:
         return mid
 
     def available(self) -> list[Provider]:
+        """Providers that answered since the last connection error.
+
+        Liveness is remembered: probing every provider before *every* chat call
+        added seconds of dead air per attempt for nothing (a provider that
+        answered a minute ago is still the right one), and a dead endpoint is
+        re-tried only after `invalidate_discovery()`.
+        """
         log = _get_logger("llm")
         self._ensure_providers()
-        alive = []
-        for p in self.providers:
-            if p.name in self._dead:
-                continue
-            try:
-                self._get(p, "/models", timeout=4.0)
-                alive.append(p)
-            except (urllib.error.URLError, OSError, ValueError, LLMError) as exc:
-                self._dead.add(p.name)
-                log.warn(f"provider {p.name} unavailable: {exc}")
-        return alive
+        if self._alive is None:
+            alive: list[Provider] = []
+            for p in self.providers:
+                if p.name in self._dead:
+                    continue
+                try:
+                    self._get(p, "/models", timeout=4.0)
+                    alive.append(p)
+                except (urllib.error.URLError, OSError, ValueError, LLMError) as exc:
+                    self._dead.add(p.name)
+                    log.warn(f"provider {p.name} unavailable: {exc}")
+            self._alive = alive
+        return [p for p in self._alive if p.name not in self._dead]
+
+    def mark_dead(self, provider: Provider) -> None:
+        """The active endpoint just failed: drop it and re-resolve next time."""
+        self._dead.add(provider.name)
+        self._alive = None
 
     # -- chat ------------------------------------------------------------
     def chat(
@@ -157,8 +181,9 @@ class LLM:
         provider = attempt_provider or (self.available() or [None])[0]
         if provider is None:
             raise LLMError(
-                "no LLM reachable. Start the hermes gateway, or set an endpoint in "
-                f"{_config.USER_CONFIG_PATH}"
+                "no LLM reachable. Start llama.cpp (:8080), Ollama (:11434), "
+                "vLLM (:8000) or LM Studio (:1234), set REELFORGE_LLM_URL, or "
+                "export OPENAI_API_KEY / OPENROUTER_API_KEY."
             )
         model = self.model_for(provider)
 
@@ -173,7 +198,16 @@ class LLM:
         payload["chat_template_kwargs"] = {"enable_thinking": False}
 
         t0 = time.perf_counter()
-        data = self._post(provider, "/chat/completions", payload, provider.timeout or self.timeout)
+        try:
+            data = self._post(
+                provider, "/chat/completions", payload, provider.timeout or self.timeout
+            )
+        except (urllib.error.URLError, OSError) as exc:
+            # The endpoint we cached is gone (server restarted, laptop slept).
+            # Mark it dead so the retry loop picks another one instead of
+            # retrying the same dead port three times.
+            self.mark_dead(provider)
+            raise LLMError(f"{provider.name} unreachable: {exc}") from exc
         elapsed = time.perf_counter() - t0
 
         choice = (data.get("choices") or [{}])[0]
