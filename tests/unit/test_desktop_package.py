@@ -309,3 +309,52 @@ def test_app_exe_error_mentions_both_layouts(monkeypatch, tmp_path):
     with pytest.raises(package.PackageError) as exc:
         package.app_exe()
     assert ".app" in str(exc.value)
+
+
+def test_alert_never_raises_headless(monkeypatch, capsys):
+    """A packaged app with no console must not die trying to report an error."""
+    from reelforge import desktop
+
+    monkeypatch.setattr(desktop, "_say", lambda m: print("SAID:" + m))
+    # A modal MessageBox would block the whole test run forever (it did once).
+    monkeypatch.setenv("REELFORGE_NO_DIALOGS", "1")
+    desktop._alert("ReelForge", "boom")  # no display, no user32, no zenity
+    # It falls through to _say at worst; it must never raise or block.
+
+
+def test_frozen_fallback_reports_instead_of_hanging(monkeypatch, tmp_path):
+    """Without a window and without a console, hanging is worse than failing."""
+    pytest.importorskip("fastapi")
+    from reelforge import desktop
+
+    monkeypatch.setattr(desktop, "open_window", lambda *a, **k: False)
+    monkeypatch.setattr(desktop, "_frozen", lambda: True)
+    monkeypatch.setenv("REELFORGE_WORK", str(tmp_path / "work"))
+    alerted = {}
+    monkeypatch.setattr(desktop, "_alert", lambda title, msg: alerted.update(m=msg))
+
+    assert desktop.main([]) == 1
+    assert "WebView2" in alerted["m"]
+
+
+def test_source_fallback_keeps_serving(monkeypatch, tmp_path):
+    """From source, no window means a browser tab and a server that stays up."""
+    pytest.importorskip("fastapi")
+    from reelforge import desktop
+
+    monkeypatch.setattr(desktop, "open_window", lambda *a, **k: False)
+    monkeypatch.setattr(desktop, "_frozen", lambda: False)
+    monkeypatch.setenv("REELFORGE_WORK", str(tmp_path / "work"))
+    opened: list[str] = []
+    monkeypatch.setattr(desktop.webbrowser, "open", lambda url: opened.append(url))
+
+    class Stop(Exception):
+        pass
+
+    def fake_sleep(_):
+        raise Stop
+
+    monkeypatch.setattr(desktop.time, "sleep", fake_sleep)
+    with pytest.raises(Stop):
+        desktop.main([])
+    assert opened and opened[0].startswith("http://127.0.0.1:")

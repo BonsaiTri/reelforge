@@ -154,6 +154,60 @@ def ui_available() -> bool:
     return INDEX_HTML.is_file()
 
 
+def _alert(title: str, message: str) -> None:
+    """Best-effort message box for a windowed build, which has no console.
+
+    A packaged app with `console=False` cannot print anything the user will
+    ever see, and a crash there is indistinguishable from "nothing happened".
+    """
+    if os.environ.get("REELFORGE_NO_DIALOGS"):
+        # Tests and CI must never block on a modal dialog.
+        _say(f"{title}: {message}")
+        return
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            # MB_SETFOREGROUND|MB_TOPMOST so the box is not hidden behind other
+            # windows; the call itself blocks until the user dismisses it.
+            ctypes.windll.user32.MessageBoxW(None, message, title, 0x10 | 0x10000 | 0x4000)
+            return
+        except Exception:  # noqa: BLE001 - no user32 (Wine), headless CI
+            pass
+    elif sys.platform == "darwin":
+        try:
+            import subprocess
+
+            script = (
+                f'display dialog {message!r} with title {title!r} '
+                'buttons {"OK"} default button "OK" with icon caution'
+            )
+            subprocess.run(["osascript", "-e", script], timeout=60, check=False)
+            return
+        except Exception:  # noqa: BLE001 - no osascript, no display
+            pass
+    for tool, argv in (
+        ("zenity", ["zenity", "--error", f"--title={title}", f"--text={message}"]),
+        ("kdialog", ["kdialog", "--title", title, "--error", message]),
+        ("xmessage", ["xmessage", "-center", f"{title}: {message}"]),
+    ):
+        import shutil
+
+        if shutil.which(tool):
+            try:
+                import subprocess
+
+                subprocess.run(argv, timeout=300, check=False)
+                return
+            except Exception:  # noqa: BLE001
+                continue
+    _say(f"{title}: {message}")
+
+
+def _frozen() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
 # --------------------------------------------------------------------------
 # entry point
 # --------------------------------------------------------------------------
@@ -231,6 +285,19 @@ def main(argv: list[str] | None = None) -> int:
         if not args.browser:
             displayed = open_window(server.url)
         if not displayed:
+            if _frozen() and not args.browser:
+                # A packaged app that cannot open a window must not become an
+                # invisible server the user can only kill from Task Manager.
+                server.stop()
+                _alert(
+                    "ReelForge",
+                    "ReelForge could not open its window.\n\n"
+                    "On Windows this usually means the Microsoft Edge WebView2 "
+                    "runtime is missing - install it from "
+                    "https://developer.microsoft.com/microsoft-edge/webview2/\n\n"
+                    "You can also start it with --browser to use your default browser.",
+                )
+                return 1
             webbrowser.open(server.url)
             _say("(opened in your browser - close it and press Ctrl+C to quit)")
             while True:
