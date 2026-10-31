@@ -421,12 +421,30 @@ def host_target() -> str:
 
 
 def app_exe() -> Path:
-    """Path to the built executable for the current platform."""
+    """Path to the built executable for the current platform.
+
+    macOS is the odd one: the spec's BUNDLE step turns the onedir tree into
+    `dist/ReelForge.app`, so the runnable binary lives at
+    `Contents/MacOS/ReelForge` and there is no `dist/ReelForge/ReelForge`.
+    """
     name = APP_NAME + (".exe" if os.name == "nt" else "")
-    exe = DIST / APP_NAME / name
-    if not exe.is_file():
-        raise PackageError(f"no built app at {exe} (run `python -m reelforge.package app`)")
-    return exe
+    candidates = [DIST / APP_NAME / name]
+    if sys.platform == "darwin":
+        # Inside a .app the binary never carries the extension, regardless of
+        # what the build host calls it.
+        candidates.insert(0, DIST / f"{APP_NAME}.app" / "Contents" / "MacOS" / APP_NAME)
+    for exe in candidates:
+        if exe.is_file():
+            return exe
+    shown = " or ".join(str(c) for c in candidates)
+    raise PackageError(f"no built app at {shown} (run `python -m reelforge.package app`)")
+
+
+def app_dir(exe: Path) -> Path:
+    """The directory an installer should package for this executable."""
+    if sys.platform == "darwin" and exe.parents[2].name == f"{APP_NAME}.app":
+        return exe.parents[2]
+    return exe.parent
 
 
 def sha256(path: Path) -> str:
@@ -484,13 +502,13 @@ def main(argv: list[str] | None = None) -> int:
         # build, losing the Windows installer it had already produced.
         wanted = {host_target()} if target == "all" else {target}
         if "windows" in wanted:
-            win = make_windows_installer(exe.parent)
+            win = make_windows_installer(app_dir(exe))
             artifacts.append(win)
             log(f"installer built: {win} ({win.stat().st_size / 1048576:.1f} MB)")
         if "macos" in wanted:
-            artifacts.append(make_macos_dmg(exe.parent))
+            artifacts.append(make_macos_dmg(app_dir(exe)))
         if "linux" in wanted:
-            artifacts.extend(make_linux_bundles(exe.parent))
+            artifacts.extend(make_linux_bundles(app_dir(exe)))
 
         if target == "onefile":
             exe = build_app(onefile=True)

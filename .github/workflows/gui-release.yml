@@ -139,6 +139,7 @@ jobs:
           name: ${{ matrix.artifact }}
           path: |
             dist/ReelForge
+            dist/ReelForge.app
             dist/ReelForge-*
             dist/SHA256SUMS.txt
           retention-days: 30

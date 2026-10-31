@@ -278,3 +278,34 @@ def test_all_is_scoped_to_this_host(monkeypatch, tmp_path):
         "linux": "make_linux_bundles",
     }[package.host_target()]
     assert calls == [expected]
+
+
+def test_app_exe_finds_the_macos_bundle(monkeypatch, tmp_path):
+    """PyInstaller's BUNDLE step moves the binary to .app/Contents/MacOS."""
+    monkeypatch.setattr(package, "DIST", tmp_path)
+    name = "ReelForge.exe" if __import__("os").name == "nt" else "ReelForge"
+    offdir = tmp_path / "ReelForge" / name
+    offdir.parent.mkdir(parents=True)
+    offdir.write_text("x", encoding="utf-8")
+
+    # On this (non-macOS) host the onedir layout wins and .app is ignored.
+    assert package.app_exe() == offdir
+    assert package.app_dir(offdir) == offdir.parent
+
+    # The macOS branch is exercised by faking the platform.
+    mac = tmp_path / "ReelForge.app" / "Contents" / "MacOS" / "ReelForge"
+    mac.parent.mkdir(parents=True)
+    mac.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(package.sys, "platform", "darwin")
+    assert package.app_exe() == mac
+    assert package.app_dir(mac) == tmp_path / "ReelForge.app"
+    # An onedir tree on macOS still resolves to its parent dir.
+    assert package.app_dir(offdir) == offdir.parent
+
+
+def test_app_exe_error_mentions_both_layouts(monkeypatch, tmp_path):
+    monkeypatch.setattr(package, "DIST", tmp_path)
+    monkeypatch.setattr(package.sys, "platform", "darwin")
+    with pytest.raises(package.PackageError) as exc:
+        package.app_exe()
+    assert ".app" in str(exc.value)
