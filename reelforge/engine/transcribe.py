@@ -15,6 +15,7 @@ addressed cache; importing this module never loads a model.
 from __future__ import annotations
 
 import json
+import os
 import re
 import wave
 from dataclasses import replace
@@ -508,6 +509,19 @@ def _transcribe_backend_names() -> tuple[str, ...]:
     return _config.ASR_BACKENDS
 
 
+def _first_usable_backend() -> str:
+    """voxtral if torch is importable, else faster-whisper, else whisperx, else
+    voxtral anyway (so the error message tells the user what to install)."""
+    import importlib.util
+
+    if importlib.util.find_spec("torch") is not None:
+        return "voxtral"
+    for name in ("faster_whisper", "whisperx"):
+        if importlib.util.find_spec(name) is not None:
+            return "faster-whisper" if name == "faster_whisper" else "whisperx"
+    return "voxtral"
+
+
 def make_backend_for_quality(
     model: str | None = None,
     *,
@@ -522,8 +536,18 @@ def make_backend_for_quality(
     Voxtral backend is used and the reason is reported, never a hard crash.
     """
     s = _config.FeatureSettings.from_env()
-    name = (backend_name or s.asr_backend or "voxtral").lower()
+    name = (backend_name or s.asr_backend or "auto").lower()
     q = (quality or s.asr_quality or "balanced").lower()
+
+    if name in {"", "auto"}:
+        # Nothing chosen: pick the first backend that can actually run here.
+        # Voxtral is the default only when torch is present, otherwise a
+        # torch-less install (the desktop bundle ships CTranslate2, not torch)
+        # would fail every job with "needs PyTorch" while a working
+        # faster-whisper sat next to it unused.
+        name = _first_usable_backend()
+        if name != "voxtral" and log:
+            log(f"asr backend auto-selected: {name}")
 
     if name in {"faster-whisper", "whisperx"}:
         module = "faster_whisper" if name == "faster-whisper" else "whisperx"
@@ -557,19 +581,33 @@ class _WhisperCTranslateBackend:
 
     def transcribe(self, audio_path: Path, *, language: str | None = None) -> Transcript:
         if self._model is None:
+            # `device="cpu"` is explicit on purpose. CTranslate2 defaults to
+            # "auto", which on a machine with any CUDA-capable driver picks the
+            # GPU and then dies with
+            #   RuntimeError: Library cublas64_12.dll is not found or cannot be loaded
+            # because the CUDA libs are not bundled. int8 on CPU is the
+            # documented sweet spot; a GPU is opt-in via REELFORGE_ASR_DEVICE.
+            device = os.environ.get("REELFORGE_ASR_DEVICE", "cpu").strip() or "cpu"
+            compute = os.environ.get("REELFORGE_ASR_COMPUTE", "int8").strip() or "int8"
             if self.name == "whisperx":
                 import whisperx
 
-                self._model = whisperx.load_model(self.model_id, compute_type="int8")
+                self._model = whisperx.load_model(self.model_id, device=device, compute_type=compute)
             else:
                 from faster_whisper import WhisperModel
 
-                self._model = WhisperModel(self.model_id, compute_type="int8")
+                self._model = WhisperModel(self.model_id, device=device, compute_type=compute)
         if self.name == "whisperx":
             raw = self._model.transcribe(str(audio_path), language=language)
             words, segments = _normalise_whisperx(raw)
         else:
-            segs, info = self._model.transcribe(str(audio_path), language=language, word_timestamps=True)
+            # The pipeline already decoded and normalized to 16 kHz mono PCM;
+            # handing the path over again re-decodes it through PyAV, which is
+            # both a wasted pass and an extra native-code dependency to break.
+            audio = _as_pcm(audio_path)
+            segs, info = self._model.transcribe(
+                audio, language=language, word_timestamps=True
+            )
             words, segments = _normalise_faster_whisper(list(segs), info)
         return Transcript(
             language=language or "en",
@@ -580,6 +618,23 @@ class _WhisperCTranslateBackend:
             backend=self.name,
             model=self.model_id,
         )
+
+
+def _as_pcm(audio_path: Path):
+    """16 kHz mono float32 samples, or the path if the file is not raw PCM WAV.
+
+    faster-whisper accepts either; passing the array skips a full decode.
+    """
+    try:
+        import soundfile as sf
+
+        data, rate = sf.read(str(audio_path), dtype="float32", always_2d=True)
+    except Exception:  # noqa: BLE001 - any decode problem: let faster-whisper try
+        return str(audio_path)
+    if rate != 16000:
+        return str(audio_path)
+    mono = data.mean(axis=1) if data.shape[1] > 1 else data[:, 0]
+    return np.ascontiguousarray(mono, dtype=np.float32)
 
 
 def _normalise_faster_whisper(segs: list, info) -> tuple[list[Word], list[dict]]:

@@ -1,0 +1,246 @@
+"""The one-click GUI: a local web app wrapped in a native window.
+
+ReelForge already ships a FastAPI job API (`reelforge.web.server`). The desktop
+app is that API plus a single-page UI, served on loopback, opened in a native
+webview window when one is available and in the default browser otherwise.
+
+Design constraints that shaped this module:
+
+* No framework, no build step, no `node_modules`. The whole UI is one HTML
+  document with inline CSS/JS that is packaged as a data file, so the desktop
+  binary is still `import reelforge` + stdlib + the web extras.
+* Loopback only. The API is unauthenticated and can read/write local files, so
+  binding it anywhere else is refused (same rule as `reelforge serve`).
+* Free port, real readiness check. Opening a window before `uvicorn` is
+  listening produces a blank page, and hard-coding 8787 fails whenever that
+  port is taken.
+* Clean shutdown. A webview window closed by the user must stop the server and
+  exit, and Ctrl+C in a terminal must not leave a thread pool behind.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import socket
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import webbrowser
+from pathlib import Path
+
+UI_DIR = Path(__file__).parent / "web" / "ui"
+INDEX_HTML = UI_DIR / "index.html"
+
+
+def _say(msg: str) -> None:
+    """Print when there is a console; stay silent when there is not.
+
+    A windowed build (`console=False`) has `sys.stdout is None`, and a bare
+    `print()` there raises `AttributeError` inside a GUI app that has nowhere to
+    show the traceback — it would look like an instant crash.
+    """
+    stream = sys.stdout
+    if stream is not None:
+        try:
+            print(msg, file=stream, flush=True)
+        except (OSError, ValueError):  # closed pipe (nohup, IDE, packaged)
+            pass
+
+
+class DesktopError(RuntimeError):
+    """The desktop shell could not start (no UI asset, port, or window)."""
+
+
+# --------------------------------------------------------------------------
+# server lifecycle
+# --------------------------------------------------------------------------
+def pick_port(host: str = "127.0.0.1") -> int:
+    """An ephemeral loopback port that is free *right now*.
+
+    A fixed port (8787) breaks the second instance and every machine where
+    something else already listens; the UI does not care which port it is on
+    because the page is served from the same origin.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind((host, 0))
+        return int(s.getsockname()[1])
+
+
+def wait_until_ready(url: str, *, timeout: float = 20.0, interval: float = 0.05) -> None:
+    """Block until `GET url` answers, or raise `DesktopError`.
+
+    `uvicorn.run()` has no "I am listening" callback; polling a cheap endpoint
+    is the honest way to avoid opening a window onto a dead port.
+    """
+    deadline = time.monotonic() + timeout
+    last: str = "no attempt"
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=1.0) as resp:
+                if resp.status == 200:
+                    return
+                last = f"HTTP {resp.status}"
+        except (urllib.error.URLError, OSError) as exc:
+            last = str(exc)
+        time.sleep(interval)
+    raise DesktopError(f"the local server never became ready at {url} ({last})")
+
+
+class LocalServer:
+    """`uvicorn` in a daemon thread, with an explicit stop."""
+
+    def __init__(self, app, host: str = "127.0.0.1", port: int | None = None) -> None:
+        import uvicorn
+
+        self.host = host
+        self.port = port or pick_port(host)
+        self.url = f"http://{host}:{self.port}/"
+        config = uvicorn.Config(
+            app,
+            host=host,
+            port=self.port,
+            log_level=os.environ.get("REELFORGE_LOG_LEVEL", "warning"),
+            access_log=False,
+        )
+        self._server = uvicorn.Server(config)
+        self._thread = threading.Thread(
+            target=self._server.run, name="reelforge-desktop", daemon=True
+        )
+
+    def start(self, *, timeout: float = 30.0) -> "LocalServer":
+        self._thread.start()
+        wait_until_ready(self.url, timeout=timeout)
+        return self
+
+    def stop(self) -> None:
+        self._server.should_exit = True
+        self._thread.join(timeout=10.0)
+
+    def __enter__(self) -> "LocalServer":
+        return self.start()
+
+    def __exit__(self, *exc) -> None:
+        self.stop()
+
+
+# --------------------------------------------------------------------------
+# window
+# --------------------------------------------------------------------------
+def open_window(url: str, *, title: str = "ReelForge") -> bool:
+    """Show `url` in a native window; return False when no webview exists.
+
+    pywebview is an optional dependency (`pip install reelforge[desktop]`).
+    Falling back to a browser tab is deliberate: the app is fully usable there,
+    and a missing GUI toolkit must never be the difference between "works" and
+    "crashes on launch".
+    """
+    try:
+        import webview  # type: ignore
+    except ImportError:
+        return False
+    try:
+        webview.create_window(title, url, width=1180, height=820, min_size=(900, 640))
+        webview.start()
+    except Exception as exc:  # noqa: BLE001 - no display, no GTK, etc.
+        _say(f"[reelforge] native window unavailable: {exc}")
+        return False
+    return True
+
+
+def ui_available() -> bool:
+    return INDEX_HTML.is_file()
+
+
+# --------------------------------------------------------------------------
+# entry point
+# --------------------------------------------------------------------------
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="reelforge-desktop",
+        description="ReelForge desktop app (local web UI in a native window).",
+    )
+    parser.add_argument("--host", default="127.0.0.1", help="loopback host (default 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=None, help="port (default: any free one)")
+    parser.add_argument("--browser", action="store_true", help="always use the default browser")
+    parser.add_argument("--no-window", action="store_true", help="serve only; print the URL")
+    parser.add_argument(
+        "--exit-when-ready",
+        action="store_true",
+        help="start, print the URL, then stop (used by the installer's self-test)",
+    )
+    parser.add_argument(
+        "--ready-file",
+        default=None,
+        help="also write the URL to this file (windowed builds have no stdout)",
+    )
+    args = parser.parse_args(argv)
+
+    # Absolute, not relative: PyInstaller runs this file as `__main__`, where
+    # a relative import raises `ImportError: attempted relative import with no
+    # known parent package`.
+    from reelforge.web import server as web
+
+    if not web.is_loopback(args.host):
+        _say(
+            "error: the desktop app is unauthenticated and must stay on loopback "
+            f"({args.host!r} refused)"
+        )
+        return 2
+    if not ui_available():
+        _say(f"error: UI assets missing ({INDEX_HTML})")
+        return 1
+
+    app = web.create_app()
+    server = LocalServer(app, args.host, args.port)
+    try:
+        server.start()
+    except DesktopError as exc:
+        _say(f"error: {exc}")
+        return 1
+
+    _say(f"ReelForge is running at {server.url}")
+    # The self-test in `reelforge.package` cannot see stdout of a windowed
+    # build, so the URL also lands in a file it passes in and polls.
+    ready = args.ready_file or os.environ.get("REELFORGE_READY_FILE")
+    if ready:
+        try:
+            Path(ready).write_text(server.url, encoding="utf-8")
+        except OSError as exc:
+            _say(f"warning: could not write ready file {ready}: {exc}")
+    if args.exit_when_ready:
+        server.stop()
+        return 0
+    if args.no_window:
+        # Serve without a window and stay up: this is what the packaging
+        # endpoint check drives. Exiting here (the earlier behaviour) made the
+        # check race a server that was already gone.
+        try:
+            while True:
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.stop()
+        return 0
+
+    try:
+        displayed = False
+        if not args.browser:
+            displayed = open_window(server.url)
+        if not displayed:
+            webbrowser.open(server.url)
+            _say("(opened in your browser - close it and press Ctrl+C to quit)")
+            while True:
+                time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.stop()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

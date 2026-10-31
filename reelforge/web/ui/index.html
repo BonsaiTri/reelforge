@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ReelForge</title>
+<style>
+  :root {
+    --bg: #0e1116;
+    --panel: #161b22;
+    --panel-2: #1c232c;
+    --line: #2a323d;
+    --text: #e6edf3;
+    --dim: #8b98a8;
+    --accent: #ff5f45;
+    --accent-2: #ffb03a;
+    --ok: #37d67a;
+    --warn: #f2b544;
+    --bad: #ef4b5b;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 -apple-system, "Segoe UI", Inter, Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  a { color: var(--accent-2); }
+
+  header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 14px 20px; border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #171d25, #12161c);
+    -webkit-app-region: drag;
+  }
+  .logo { width: 26px; height: 26px; border-radius: 7px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    display: grid; place-items: center; font-weight: 800; color: #15181d; }
+  header h1 { font-size: 15px; margin: 0; letter-spacing: .2px; }
+  header .spacer { flex: 1; }
+  .pill { font-size: 12px; padding: 3px 9px; border-radius: 999px;
+    border: 1px solid var(--line); color: var(--dim); background: #12161c; }
+  .pill.ok { color: var(--ok); border-color: #1d4534; background: #10241b; }
+  .pill.warn { color: var(--warn); border-color: #4a3a16; background: #241d10; }
+  .pill.bad { color: var(--bad); border-color: #4a1d25; background: #241216; }
+
+  main { display: grid; grid-template-columns: 340px 1fr; gap: 0; height: calc(100vh - 55px); }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; height: auto; } }
+
+  aside { border-right: 1px solid var(--line); padding: 16px; overflow: auto; background: #11151b; }
+  section.stage { padding: 20px; overflow: auto; }
+
+  .field { margin-bottom: 12px; }
+  label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 5px;
+    text-transform: uppercase; letter-spacing: .6px; }
+  select, input[type=text], input[type=number], textarea {
+    width: 100%; background: var(--panel-2); border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px 10px; outline: none;
+  }
+  select:focus, input:focus, textarea:focus { border-color: #3d4a5c; }
+  textarea { resize: vertical; min-height: 62px; }
+  .row { display: flex; gap: 10px; }
+  .row > * { flex: 1; min-width: 0; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text);
+    padding: 6px 0; }
+  .check input { accent-color: var(--accent); width: 15px; height: 15px; }
+
+  #drop {
+    border: 1.5px dashed #33404f; border-radius: var(--radius); padding: 22px 14px;
+    text-align: center; color: var(--dim); cursor: pointer; margin-bottom: 14px;
+    background: #12171e; transition: .15s;
+  }
+  #drop.hot { border-color: var(--accent); color: var(--text); background: #1a1512; }
+  #drop strong { color: var(--text); display: block; margin-bottom: 3px; }
+  #file-name { font-size: 12px; color: var(--accent-2); margin-top: 6px; word-break: break-all; }
+
+  .btn { border: 0; border-radius: 8px; padding: 10px 14px; cursor: pointer;
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--line); }
+  .btn:hover { background: #232b36; }
+  .btn.primary { background: linear-gradient(135deg, var(--accent), #ff7d4d); color: #14171c;
+    font-weight: 700; border: 0; }
+  .btn.primary:disabled { filter: grayscale(.7) brightness(.6); cursor: not-allowed; }
+  .btn.ghost { background: transparent; }
+  .btn.sm { padding: 6px 10px; font-size: 12px; }
+
+  .bar { height: 6px; background: #1c232c; border-radius: 999px; overflow: hidden; margin: 10px 0; }
+  .bar > i { display: block; height: 100%; width: 0;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .4s; }
+
+  .log { background: #0b0e13; border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 10px 12px; height: 260px; overflow: auto;
+    font: 12px/1.55 ui-monospace, "Cascadia Mono", Consolas, monospace; color: #9fb0c3; }
+  .log .err { color: var(--bad); }
+  .log .done { color: var(--ok); }
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 14px 16px; margin-bottom: 14px; }
+  .card h2 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .7px;
+    color: var(--dim); font-weight: 600; }
+  .kv { display: grid; grid-template-columns: 120px 1fr; gap: 4px 10px; font-size: 13px; }
+  .kv dt { color: var(--dim); }
+  .kv dd { margin: 0; word-break: break-all; }
+
+  .checks { display: grid; gap: 6px; font-size: 12.5px; }
+  .checks div { display: flex; gap: 8px; align-items: baseline; }
+  .checks .st { width: 46px; flex: none; font-weight: 700; font-size: 11px; }
+  .st.ok { color: var(--ok); } .st.missing { color: var(--bad); } .st.degraded { color: var(--warn); }
+  .checks .hint { color: var(--dim); font-size: 11.5px; }
+
+  video { width: 100%; border-radius: var(--radius); background: #000; max-height: 46vh; }
+  .muted { color: var(--dim); font-size: 12.5px; }
+  .jobs { display: grid; gap: 8px; }
+  .job { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid var(--line); background: #12171e; cursor: pointer; font-size: 12.5px; }
+  .job:hover { border-color: #3d4a5c; }
+  .job .id { color: var(--dim); font-family: ui-monospace, monospace; }
+  .job .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hidden { display: none !important; }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+    background: #241216; border: 1px solid #4a1d25; color: #ffb3bd; padding: 10px 16px;
+    border-radius: 8px; font-size: 13px; max-width: 80vw; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">R</div>
+  <h1>ReelForge</h1>
+  <span class="pill" id="ver">local</span>
+  <div class="spacer"></div>
+  <span class="pill" id="env">checking environment…</span>
+</header>
+
+<main>
+  <aside>
+    <div id="drop">
+      <strong>Drop a video here</strong>
+      or click to choose a file
+      <div id="file-name"></div>
+    </div>
+    <input type="file" id="file" accept="video/*" class="hidden" />
+
+    <div class="row">
+      <div class="field">
+        <label for="mode">Mode</label>
+        <select id="mode">
+          <option value="short">short</option>
+          <option value="longform">longform</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="aspect">Aspect</label>
+        <select id="aspect"></select>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="field">
+        <label for="target">Target length (s)</label>
+        <input type="number" id="target" min="2" max="3600" placeholder="auto" />
+      </div>
+      <div class="field">
+        <label for="retain">Retain (longform)</label>
+        <input type="number" id="retain" min="0.05" max="1" step="0.05" placeholder="1.0" />
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="preset">Caption preset</label>
+      <select id="preset"></select>
+    </div>
+    <div class="field">
+      <label for="profile">Profile</label>
+      <select id="profile"></select>
+    </div>
+    <div class="field">
+      <label for="note">Director note (optional)</label>
+      <textarea id="note" placeholder="e.g. keep the boss fight, drop the intro"></textarea>
+    </div>
+
+    <div class="field">
+      <label>Features</label>
+      <label class="check"><input type="checkbox" id="no_captions" /> no captions</label>
+      <label class="check"><input type="checkbox" id="auto_reframe" /> auto-reframe (9:16 crop)</label>
+      <label class="check"><input type="checkbox" id="clean_audio" /> clean audio (DeepFilterNet)</label>
+      <label class="check"><input type="checkbox" id="diarize" /> diarize speakers</label>
+      <label class="check"><input type="checkbox" id="dry_run" /> plan only (no render)</label>
+    </div>
+
+    <div class="row">
+      <div class="field">
+        <label for="subtitle_engine">Subtitle engine</label>
+        <select id="subtitle_engine"></select>
+      </div>
+      <div class="field">
+        <label for="asr_backend">ASR backend</label>
+        <select id="asr_backend"></select>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="field">
+        <label for="crf">CRF</label>
+        <input type="number" id="crf" min="0" max="51" placeholder="18" />
+      </div>
+      <div class="field">
+        <label for="asr_quality">ASR quality</label>
+        <select id="asr_quality">
+          <option value="balanced">balanced</option>
+          <option value="high">high</option>
+          <option value="fast">fast</option>
+        </select>
+      </div>
+    </div>
+
+    <button class="btn primary" id="go" style="width:100%">Forge it</button>
+    <div class="muted" style="margin-top:8px" id="hint">
+      Everything runs locally. Uploads stay on this machine.
+    </div>
+  </aside>
+
+  <section class="stage">
+    <div class="card" id="envcard">
+      <h2>Environment</h2>
+      <div class="checks" id="checks"><div class="muted">Checking…</div></div>
+    </div>
+
+    <div class="card hidden" id="jobcard">
+      <h2>Job <span id="jobid" class="muted"></span></h2>
+      <div class="row" style="align-items:center">
+        <div>
+          <div id="status" class="muted">queued</div>
+          <div class="bar"><i id="prog"></i></div>
+        </div>
+        <div style="flex:0 0 auto; display:flex; gap:8px">
+          <button class="btn sm" id="cancel">Cancel</button>
+          <a class="btn sm hidden" id="dl-video" download>Video</a>
+          <a class="btn sm hidden" id="dl-edl" download>EDL</a>
+        </div>
+      </div>
+      <video id="player" class="hidden" controls></video>
+      <div class="log" id="log"></div>
+    </div>
+
+    <div class="card">
+      <h2>This session</h2>
+      <div class="jobs" id="jobs"><div class="muted">No jobs yet.</div></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const api = (path) => path;
+let selected = null;
+let currentJob = null;
+let timer = null;
+
+function toast(msg) {
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 6000);
+}
+
+function fillSelect(el, values, keepEmpty) {
+  el.innerHTML = "";
+  if (keepEmpty) el.appendChild(new Option(keepEmpty, ""));
+  for (const v of values) el.appendChild(new Option(v, v));
+}
+
+async function loadOptions() {
+  try {
+    const o = await (await fetch(api("/api/options"))).json();
+    fillSelect($("mode"), o.modes);
+    fillSelect($("aspect"), o.aspects);
+    fillSelect($("preset"), o.presets);
+    fillSelect($("profile"), o.profiles);
+    fillSelect($("subtitle_engine"), o.subtitle_engines);
+    fillSelect($("asr_backend"), o.asr_backends);
+    // third arg of fillSelect is a placeholder label, not a default value
+    if (o.default_asr_backend) $("asr_backend").value = o.default_asr_backend;
+    for (const key of ["auto_reframe", "clean_audio", "diarize"]) {
+      if (o.features && o.features[key]) $(key).checked = true;
+    }
+    $("aspect").value = "source";
+    $("mode").value = "short";
+  } catch (e) {
+    toast("could not read /api/options: " + e);
+  }
+}
+
+async function loadDoctor() {
+  const box = $("checks");
+  try {
+    const d = await (await fetch(api("/api/doctor"))).json();
+    const badge = $("env");
+    badge.className = "pill " + (d.ready ? "ok" : "bad");
+    badge.textContent = d.ready ? "ready" : "missing: " + d.blocking.join(", ");
+    box.innerHTML = "";
+    for (const c of d.checks) {
+      const row = document.createElement("div");
+      const st = document.createElement("span");
+      st.className = "st " + c.status;
+      st.textContent = c.status === "ok" ? "OK" : c.status === "missing" ? "MISS" : "WARN";
+      const name = document.createElement("span");
+      name.innerHTML = "";
+      name.textContent = c.label + " — " + c.detail;
+      row.append(st, name);
+      if (c.hint) {
+        const h = document.createElement("span");
+        h.className = "hint";
+        h.textContent = " → " + c.hint;
+        row.append(h);
+      }
+      box.append(row);
+    }
+  } catch (e) {
+    box.textContent = "environment check failed: " + e;
+  }
+}
+
+// ---- file selection -----------------------------------------------------
+const drop = $("drop"), fileInput = $("file");
+drop.onclick = () => fileInput.click();
+drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("hot"); };
+drop.ondragleave = () => drop.classList.remove("hot");
+drop.ondrop = (e) => {
+  e.preventDefault();
+  drop.classList.remove("hot");
+  if (e.dataTransfer.files.length) setFile(e.dataTransfer.files[0]);
+};
+fileInput.onchange = () => { if (fileInput.files.length) setFile(fileInput.files[0]); };
+function setFile(f) {
+  selected = f;
+  $("file-name").textContent = f.name + " · " + (f.size / 1048576).toFixed(1) + " MB";
+}
+
+// ---- submit -------------------------------------------------------------
+$("go").onclick = async () => {
+  if (!selected) { toast("choose a video first"); return; }
+  const fd = new FormData();
+  fd.append("file", selected);
+  for (const id of ["mode", "preset", "profile", "target", "retain", "aspect", "note",
+                    "crf", "subtitle_engine", "asr_backend", "asr_quality"]) {
+    const v = $(id).value.trim();
+    if (v) fd.append(id, v);
+  }
+  for (const id of ["no_captions", "auto_reframe", "clean_audio", "diarize", "dry_run"]) {
+    fd.append(id, $(id).checked ? "1" : "0");
+  }
+  $("go").disabled = true;
+  try {
+    const res = await fetch(api("/run"), { method: "POST", body: fd });
+    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+    const job = await res.json();
+    watch(job.id);
+  } catch (e) {
+    toast("could not start: " + e.message);
+  } finally {
+    $("go").disabled = false;
+  }
+};
+
+$("cancel").onclick = async () => {
+  if (!currentJob) return;
+  try { await fetch(api("/jobs/" + currentJob + "/cancel"), { method: "POST" }); }
+  catch (e) { toast("cancel failed: " + e); }
+};
+
+// ---- polling ------------------------------------------------------------
+function watch(id) {
+  currentJob = id;
+  $("jobcard").classList.remove("hidden");
+  $("jobid").textContent = id;
+  $("player").classList.add("hidden");
+  $("dl-video").classList.add("hidden");
+  $("dl-edl").classList.add("hidden");
+  $("log").innerHTML = "";
+  if (timer) clearInterval(timer);
+  timer = setInterval(() => poll(id), 900);
+  poll(id);
+}
+
+async function poll(id) {
+  let j;
+  try { j = await (await fetch(api("/jobs/" + id))).json(); }
+  catch { return; }
+  $("status").textContent =
+    (j.stage ? j.stage + " · " : "") + j.status + (j.elapsed ? " · " + j.elapsed + "s" : "");
+  $("prog").style.width = Math.round((j.progress || 0) * 100) + "%";
+
+  const log = $("log");
+  const atBottom = log.scrollTop + $("log").clientHeight >= $("log").scrollHeight - 24;
+  $("log").innerHTML = "";
+  for (const line of j.log || []) {
+    const d = document.createElement("div");
+    d.textContent = line;
+    if (/error|failed|traceback/i.test(line)) d.className = "err";
+    log.append(d);
+  }
+  if (j.error) {
+    const d = document.createElement("div");
+    d.className = "err";
+    d.textContent = j.error;
+    log.append(d);
+  }
+  if (atBottom) log.scrollTop = log.scrollHeight;
+
+  if (j.status === "completed") {
+    clearInterval(timer);
+    $("prog").style.width = "100%";
+    const v = $("dl-video");
+    v.href = api("/preview/" + id);
+    v.classList.remove("hidden");
+    const e = $("dl-edl");
+    e.href = api("/edl/" + id);
+    e.classList.remove("hidden");
+    const p = $("player");
+    p.src = api("/preview/" + id) + "?t=" + Date.now();
+    p.classList.remove("hidden");
+    refreshJobs();
+  } else if (j.status === "failed" || j.status === "cancelled") {
+    clearInterval(timer);
+    refreshJobs();
+  }
+}
+
+async function refreshJobs() {
+  try {
+    const { jobs } = await (await fetch(api("/jobs"))).json();
+    const box = $("jobs");
+    if (!jobs.length) { box.innerHTML = '<div class="muted">No jobs yet.</div>'; return; }
+    box.innerHTML = "";
+    for (const j of jobs) {
+      const row = document.createElement("div");
+      row.className = "job";
+      const st = document.createElement("span");
+      st.className = "st " + (j.status === "completed" ? "ok" :
+                              j.status === "failed" ? "missing" : "degraded");
+      st.textContent = j.status.slice(0, 4).toUpperCase();
+      const nm = document.createElement("span");
+      nm.className = "nm";
+      const src = (j.args && j.args.mode) || "";
+      nm.textContent = (j.id) + "  " + src + "  " + (j.stage || "");
+      const id = document.createElement("span");
+      id.className = "id";
+      id.textContent = (j.elapsed || 0) + "s";
+      row.append(st, nm, id);
+      row.onclick = () => watch(j.id);
+      box.append(row);
+    }
+  } catch { /* server gone */ }
+}
+
+// ---- boot ---------------------------------------------------------------
+loadOptions();
+loadDoctor();
+refreshJobs();
+fetch(api("/health")).then(r => r.json()).then(d => {
+  $("ver").textContent = d.app + " · local";
+}).catch(() => {});
+</script>
+</body>
+</html>

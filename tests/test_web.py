@@ -130,3 +130,72 @@ def test_upload_size_limit(tmp_path, monkeypatch):
     big = b"\x00" * (1024 * 1024 + 1)
     r = client.post("/run", files={"file": ("big.mp4", big, "video/mp4")}, data={"mode": "short"})
     assert r.status_code == 413
+
+
+# --------------------------------------------------------------------------
+# GUI shell: health, options, doctor, the page itself, job listing
+# --------------------------------------------------------------------------
+def test_health(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    r = client.get("/health")
+    assert r.status_code == 200
+    assert r.json() == {"status": "ok", "app": "reelforge"}
+
+
+def test_options_are_real_defaults(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    o = client.get("/api/options").json()
+    for key in ("modes", "aspects", "presets", "profiles", "subtitle_engines", "asr_backends"):
+        assert o[key], f"{key} is empty"
+    assert o["modes"] == ["short", "longform"]
+    assert "gaming-hud" in o["presets"]
+    assert "auto" in o["asr_backends"]
+    # every advertised preset must actually load, or the GUI offers a 500
+    from reelforge.engine import captions
+
+    for name in o["presets"]:
+        captions.Style.load(name)
+
+
+def test_doctor_endpoint(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    d = client.get("/api/doctor").json()
+    assert "checks" in d and "ready" in d
+    assert any(c["key"] == "ffmpeg" for c in d["checks"])
+
+
+def test_root_serves_the_gui(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "text/html" in r.headers["content-type"]
+    for needle in ("Drop a video here", "/api/doctor", "Forge it"):
+        assert needle in r.text
+
+
+def test_jobs_listing_newest_first(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    ids = []
+    for _ in range(2):
+        r = client.post("/run", files={"file": ("clip.mp4", b"x", "video/mp4")}, data={"mode": "short"})
+        ids.append(r.json()["id"])
+        _wait_terminal(client, ids[-1])
+    listed = client.get("/jobs").json()["jobs"]
+    ours = [j["id"] for j in listed if j["id"] in ids]
+    # Both jobs are present, and ordering by start time is monotonic.
+    assert set(ours) == set(ids)
+    # snapshot() exposes elapsed, not the raw start stamp, so ordering is
+    # checked structurally: our newest job must come before our oldest.
+    assert listed.index(next(j for j in listed if j["id"] == ids[-1])) <= listed.index(
+        next(j for j in listed if j["id"] == ids[0])
+    )
+
+
+def test_progress_and_elapsed_are_reported(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    r = client.post("/run", files={"file": ("clip.mp4", b"x", "video/mp4")}, data={"mode": "short"})
+    job_id = r.json()["id"]
+    snap = _wait_terminal(client, job_id)
+    assert snap["progress"] == 1.0
+    assert snap["elapsed"] >= 0.0
+    assert "args" in snap

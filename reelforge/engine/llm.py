@@ -194,8 +194,15 @@ class LLM:
             "max_tokens": max_tokens,
             "stream": False,
         }
-        # Ask Qwen3-class servers to skip the think block when they support it.
+        # Ask reasoning models to skip the think block. Two spellings because
+        # there is no standard: `chat_template_kwargs.enable_thinking=false` is
+        # honoured by vLLM/SGLang and llama.cpp, while Ollama reads a top-level
+        # `think`. Without both, Qwen3-class models spend the whole output
+        # budget on chain-of-thought and never emit the JSON. Unknown fields are
+        # ignored by every OpenAI-compatible server.
         payload["chat_template_kwargs"] = {"enable_thinking": False}
+        payload["think"] = False
+        payload["reasoning_effort"] = "low"
 
         t0 = time.perf_counter()
         try:
@@ -240,11 +247,25 @@ class LLM:
         temperature: float = 0.1,
         max_tokens: int = 4096,
     ):
-        """Chat, then extract + validate JSON. On failure, tell the model why."""
+        """Chat, then extract + validate JSON. On failure, tell the model why.
+
+        Reasoning models (Qwen3, DeepSeek-R1) can burn the entire output budget
+        on chain-of-thought and return no content at all. That is a budget
+        problem, not a bad answer, so the budget is doubled and retried once
+        before any of the JSON-repair machinery is involved — telling the user
+        to "increase max_tokens" would make them edit code to use the app.
+        """
         last_error = ""
         convo = list(messages)
         for i in range(attempts):
-            res = self.chat(convo, temperature=temperature, max_tokens=max_tokens)
+            try:
+                res = self.chat(convo, temperature=temperature, max_tokens=max_tokens)
+            except LLMError as exc:
+                if "whole budget thinking" in str(exc) and max_tokens < 32768:
+                    max_tokens = min(max_tokens * 2, 32768)
+                    _log(f"model only reasoned (no content); retrying with max_tokens={max_tokens}")
+                    continue
+                raise
             try:
                 obj = extract_json(res.text)
             except ValueError as exc:

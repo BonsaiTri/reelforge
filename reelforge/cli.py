@@ -48,8 +48,9 @@ def _add_features(p: argparse.ArgumentParser, *, audio: bool = True) -> None:
                    help="caption/style preset: gaming-hud | doc-clean | shorts-punchy, or a path")
     p.add_argument("--asr-quality", default="balanced", choices=("high", "balanced", "fast"),
                    help="Voxtral precision: high=float32, balanced=int8, fast=float16")
-    p.add_argument("--asr-backend", default=None, choices=("voxtral", "faster-whisper", "whisperx"),
-                   help="transcription backend (default voxtral)")
+    p.add_argument("--asr-backend", default=None,
+                   choices=("auto", "voxtral", "faster-whisper", "whisperx"),
+                   help="transcription backend (default auto: first one that can run)")
     p.add_argument("--subtitle-engine", default="ass", choices=("ass", "hyperframes"),
                    help="ass (libass, default) or hyperframes (Node + Chrome WebM overlays)")
     p.add_argument("--alignment", default="auto", choices=("auto", "fine", "coarse"),
@@ -104,7 +105,8 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--model", default=DEFAULT_ASR_MODEL)
     st.add_argument("--lang", default=None)
     st.add_argument("--json", action="store_true")
-    st.add_argument("--asr-backend", default=None, choices=("voxtral", "faster-whisper", "whisperx"))
+    st.add_argument("--asr-backend", default=None,
+                    choices=("auto", "voxtral", "faster-whisper", "whisperx"))
     st.add_argument("--asr-quality", default="balanced", choices=("high", "balanced", "fast"))
     st.add_argument("--alignment", default="auto", choices=("auto", "fine", "coarse"))
     st.set_defaults(func="cmd_transcribe")
@@ -122,6 +124,7 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--no-karaoke", action="store_true", help="static text, no per-word highlight")
     sc.add_argument("--uppercase", dest="uppercase", action="store_true", default=None)
     sc.add_argument("--no-uppercase", dest="uppercase", action="store_false")
+
     sc.add_argument("--no-burn", action="store_true", help="only write .ass/.srt")
     sc.add_argument("--x264-preset", default="medium")
     sc.add_argument("--list-cues", action="store_true")
@@ -132,39 +135,25 @@ def build_parser() -> argparse.ArgumentParser:
     analysis = argparse.ArgumentParser(add_help=False)
     _add_analysis(analysis)
 
-    se = sub.add_parser(
-        "edit", help="auto-edit: plan an EDL and render a preview",
-        parents=[analysis],
-        description="short = hook-driven highlight; recap = chronological digest "
-                    "with chapters; longform = keep most of the source, cut dead air.",
-    )
-    se.add_argument("--format", default="short", choices=FORMATS)
-    se.add_argument("--target", type=float, default=None, help="target runtime in seconds")
-    se.add_argument("-o", "--preview", default=None, help="preview mp4 path")
-    se.add_argument("--edl", default=None, help="where to write the EDL json")
-    se.add_argument("--aspect", default=None, choices=ASPECTS)
-    se.add_argument("--note", default="", help="extra instruction for the editor LLM")
-    se.add_argument("--llm-concurrency", type=int, default=2, help="parallel block planning calls")
-    se.add_argument(
-        "--trim-silence", default="auto", choices=("auto", "on", "off"),
-        help="remove dead air inside kept spans (auto: only when speech > 55%%)",
-    )
-    _add_features(se)
-    _add_render_opts(se)
-    se.set_defaults(func="cmd_edit")
-
-    sh = sub.add_parser("highlight", help="alias for `edit --format short`", parents=[analysis])
-    sh.add_argument("--format", default="short", choices=FORMATS, help=argparse.SUPPRESS)
-    sh.add_argument("--target", type=float, default=60.0)
-    sh.add_argument("-o", "--preview", default=None)
-    sh.add_argument("--edl", default=None)
-    sh.add_argument("--aspect", default=None, choices=ASPECTS)
-    sh.add_argument("--note", default="")
-    sh.add_argument("--llm-concurrency", type=int, default=2)
-    sh.add_argument("--trim-silence", default="auto", choices=("auto", "on", "off"))
-    _add_features(sh)
-    _add_render_opts(sh)
-    sh.set_defaults(func="cmd_edit")
+    # `highlight` is exactly `edit --format short`; building both from one list
+    # keeps their flags from drifting apart (they had already diverged once).
+    for name, hlp in (
+        ("edit", "auto-edit: plan an EDL and render a preview"),
+        ("highlight", "alias for `edit --format short`"),
+    ):
+        se = sub.add_parser(name, parents=[analysis], help=hlp)
+        se.add_argument("--format", default="short", choices=FORMATS, help=argparse.SUPPRESS)
+        se.add_argument("--target", type=float, default=None, help="target runtime in seconds")
+        se.add_argument("-o", "--preview", default=None, help="preview mp4 path")
+        se.add_argument("--edl", default=None, help="where to write the EDL json")
+        se.add_argument("--aspect", default=None, choices=ASPECTS)
+        se.add_argument("--note", default="", help="extra instruction for the editor LLM")
+        se.add_argument("--llm-concurrency", type=int, default=2, help="parallel block planning calls")
+        se.add_argument("--trim-silence", default="auto", choices=("auto", "on", "off"),
+                        help="remove dead air inside kept spans (auto: when speech > 55%%)")
+        _add_features(se)
+        _add_render_opts(se)
+        se.set_defaults(func="cmd_edit")
 
     sr = sub.add_parser("render", help="render (or re-render) an EDL at full quality")
     sr.add_argument("edl", help="EDL json from `reelforge edit` or `reelforge run`")
@@ -181,6 +170,10 @@ def build_parser() -> argparse.ArgumentParser:
     sca = sub.add_parser("candidates", help="show ranked clip windows (short form, no LLM)",
                          parents=[analysis])
     sca.set_defaults(func="cmd_candidates")
+
+    sd = sub.add_parser("doctor", help="what this install can do, and how to fix gaps")
+    sd.add_argument("--json", action="store_true")
+    sd.set_defaults(func="cmd_doctor")
 
     sv = sub.add_parser("serve", help="local web job API (127.0.0.1 only)")
     sv.add_argument("--host", default="127.0.0.1", help="must be a loopback address")

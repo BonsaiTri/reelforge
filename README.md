@@ -44,6 +44,8 @@ Everything is optional, and each extra is only imported when its stage runs:
 | `clean` | `--clean-audio` (denoise) | DeepFilterNet over the normalized 16 kHz WAV |
 | `reframe` | `--auto-reframe` (subject tracking) | ultralytics YOLO; pulls torch + CUDA wheels |
 | `web` | `reelforge serve` job API | fastapi + uvicorn |
+| `desktop` | desktop app (`reelforge-desktop`) | pywebview + the web extra + faster-whisper |
+| `package` | building the installers | PyInstaller |
 | `dev` | tests | pytest + httpx |
 
 ```bash
@@ -294,6 +296,17 @@ Caches and per-run manifests live under `work/jobs/job-NNN/`, so an
 interrupted run resumes from the first incomplete stage instead of
 starting over.
 
+## Is this install working?
+
+```bash
+reelforge doctor        # what works here, and the command that fixes the rest
+reelforge doctor --json # same data, for bug reports
+```
+
+`doctor` never fails a job — it reports. `MISS` means a feature is unavailable,
+`WARN` means it falls back to something cheaper (e.g. ASR timestamps instead of
+30 ms forced alignment).
+
 ## Repository layout
 
 ```
@@ -320,14 +333,20 @@ reelforge/            Python package
 │   ├── stages.py     normalize → clean → ASR → align → diarize
 │   └── …             signals, scenes, candidates, director, render, captions
 ├── presets/          caption style presets
+├── doctor.py         environment report (`reelforge doctor`, GUI card)
+├── desktop.py        native window + loopback server supervisor
+├── package.py        PyInstaller bundle + platform installers
 └── web/              optional FastAPI job API (loopback only)
+    └── ui/index.html single-page GUI (no build step, all assets inline)
 examples/csgo-p1/     reference EDL fixtures (short + longform)
 tests/
 ├── unit/             engines, offline, no media
 ├── integration/      full pipeline on synthetic clips (stub ASR/LLM)
 └── smoke/            CLI + web API + packaging gates
-scripts/              build helpers
-.github/workflows/    ci.yml (3 OS test matrix) + build.yml (packaged binaries)
+packaging/            PyInstaller entry point + Inno Setup script
+scripts/              build helpers (incl. gui_smoke.py for CI)
+.github/workflows/    ci.yml (3 OS tests) + build.yml (CLI binaries)
+                      + gui-release.yml (desktop app + installers, all 3 OSes)
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map and data flow.
@@ -381,6 +400,71 @@ download is marked `integration` and skipped unless `REELFORGE_IT=1`.
   generated clip, and `run --dry-run` failing cleanly (exit 1, readable
   message) when the ASR extra is absent. FFmpeg is installed on the runner but
   deliberately not bundled.
+
+## Desktop app (GUI)
+
+```bash
+uv sync --extra desktop
+uv run reelforge-desktop           # native window
+uv run reelforge-desktop --browser # same UI in your default browser
+```
+
+The desktop app is a thin native window (WebView2 / WKWebView / GTK) around the
+same loopback job API that `reelforge serve` exposes — it is not a second
+implementation. It picks a free port on `127.0.0.1`, starts uvicorn in a thread,
+waits for `/health`, then opens the window. Nothing is ever sent off the machine.
+
+Drop a video in, choose mode/aspect/target/preset/profile, tick any feature
+flags, press **Forge it**. While a job runs you get live stage + progress, a
+cancel button, and when it finishes an inline player plus the `.mp4`, `.edl.json`
+and `manifest.json` downloads.
+
+The **environment card** is the first thing to look at if a job fails: it is
+`reelforge doctor` rendered as a checklist, and every `MISS` line names the exact
+command that fixes it (`pip install 'reelforge[align]'`). Captions need FFmpeg
+with libass; without it the card says so before you wait for a render.
+
+### One-click installers
+
+`python -m reelforge.package` builds the app and the platform installer:
+
+| Target | Produces | Needs |
+|--------|----------|-------|
+| `python -m reelforge.package app` | `dist/ReelForge/` (onedir bundle) | PyInstaller |
+| `python -m reelforge.package windows` | `dist/ReelForge-Setup-<ver>.exe` | [Inno Setup 6](https://jrsoftware.org/isdl.php) (`winget install JRSoftware.InnoSetup`) |
+| `python -m reelforge.package macos` | `dist/ReelForge-<ver>.dmg` (drag-to-Applications) | macOS + `hdiutil` |
+| `python -m reelforge.package linux` | `dist/reelforge_<ver>_amd64.deb` + `ReelForge-<ver>-linux-x86_64.tar.gz` | Linux + `dpkg-deb` |
+| `python -m reelforge.package all` | all of the above + `SHA256SUMS.txt` | the above |
+
+`ffmpeg`/`ffprobe` are staged into `dist/ReelForge/bin/` by
+`python -m reelforge.package ffmpeg`, so the installed app does **not** depend on
+a system FFmpeg — the engine looks next to the executable first, then
+`REELFORGE_FFMPEG`, then `PATH`. `--skip-ffmpeg` leaves them out for a smaller
+build.
+
+Every build self-tests before it is packaged: the bundle is started with
+`--no-window --exit-when-ready`, must print a live URL, and `GET /`,
+`/health`, `/api/options` and `/api/doctor` must all answer
+(`reelforge.package.verify_endpoints`). This is what catches a bundle that
+starts but opens a blank window because a data file was not collected.
+
+Building is **never** cross-compiled: each installer runs on its own OS. The
+`.github/workflows/gui-release.yml` workflow therefore builds and verifies all
+three on real runners — including a full edit through the packaged binary
+(`scripts/gui_smoke.py`) — and attaches the artifacts to the GitHub release on a
+`v*` tag.
+
+### Verified platforms
+
+| Artifact | Built | Verified |
+|----------|-------|----------|
+| `ReelForge-Setup-0.1.0.exe` (Windows) | Windows 11, Python 3.13 | native window opens, bundled FFmpeg resolved with an empty `PATH`, full edit + preview through the installed copy |
+| `.dmg` (macOS) | CI `macos-latest` | CI smoke test (same `scripts/gui_smoke.py`) |
+| `.deb` / tarball (Linux) | CI `ubuntu-latest` | CI smoke test (same `scripts/gui_smoke.py`) |
+
+The macOS and Linux installers cannot be produced or executed on a Windows
+development machine, so their verification happens in the workflow above rather
+than on a developer laptop; run the workflow before publishing a release.
 
 ## Optional: job API (web)
 

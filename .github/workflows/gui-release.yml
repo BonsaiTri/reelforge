@@ -1,0 +1,163 @@
+name: GUI release
+
+# Builds the desktop app (reelforge-desktop) and the one-click installers for
+# Windows, macOS and Linux, then *verifies the packaged binary* on each runner:
+# it must start, serve the UI, answer /health, /api/options and /api/doctor, and
+# complete a real (tiny) edit through the HTTP API.
+#
+# This is the only honest way to claim "works on macOS and Linux": those
+# artifacts cannot be produced or run on a Windows machine, so they are built
+# and smoke-tested in CI and the results are attached to the release.
+#
+# Manual run:  Actions -> GUI release -> Run workflow
+# Tag run:     git tag v0.1.0 && git push --tags
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  PYTHONIOENCODING: "utf-8"
+  PYTHONUTF8: "1"
+  # No model downloads during packaging or smoke tests.
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+
+jobs:
+  gui:
+    name: gui (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: reelforge-windows
+          - os: macos-latest
+            artifact: reelforge-macos
+          - os: ubuntu-latest
+            artifact: reelforge-linux
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+
+      # FFmpeg is staged into the bundle by `reelforge.package ffmpeg`, so the
+      # runner only needs it to *generate the smoke-test clip*.
+      - name: Install FFmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Install FFmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+
+      - name: Sync dependencies (web + desktop + packaging)
+        run: uv sync --extra web --extra desktop --extra package --extra dev
+
+      # ---- gates on the source tree, before anything is frozen -------------
+      - name: Unit tests
+        run: uv run pytest -q -x
+
+      - name: Doctor runs from source
+        run: uv run python -m reelforge doctor
+
+      # ---- the bundle -----------------------------------------------------
+      - name: Build app bundle
+        run: uv run python -m reelforge.package app --skip-ffmpeg
+
+      - name: Stage FFmpeg into the bundle
+        run: uv run python -m reelforge.package ffmpeg
+
+      # `package app` already runs both of these; they are repeated as explicit
+      # steps so a failure names the gate that broke.
+      - name: "Gate: packaged app starts and serves the UI"
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe=$(uv run python -c "from reelforge.package import app_exe; print(app_exe())")
+          uv run python - "$exe" <<'PY'
+          import sys
+          from pathlib import Path
+          from reelforge.package import self_test, verify_endpoints
+          exe = Path(sys.argv[1])
+          url = self_test(exe)
+          print("self-test:", url)
+          verify_endpoints(exe, timeout=180)
+          PY
+
+      - name: "Gate: packaged app completes a real edit over HTTP"
+        shell: bash
+        run: |
+          set -euo pipefail
+          ffmpeg -y -loglevel error -f lavfi -i "color=c=0x224466:s=640x360:r=25:d=6" \
+            -f lavfi -i "sine=frequency=440:duration=6" \
+            -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -shortest smoke.mp4
+          exe=$(uv run python -c "from reelforge.package import app_exe; print(app_exe())")
+          # `--no-window` serves without opening a window; the script drives the
+          # same multipart /run + poll + /preview flow the browser uses.
+          "$exe" --no-window --ready-file "$PWD/ready.url" > serve.log 2>&1 &
+          server_pid=$!
+          for _ in $(seq 1 60); do [ -s ready.url ] && break; sleep 1; done
+          cat ready.url
+          uv run python scripts/gui_smoke.py "$(cat ready.url)" smoke.mp4
+          kill "$server_pid" 2>/dev/null || true
+
+      # ---- installers -----------------------------------------------------
+      - name: Installer (Windows)
+        if: runner.os == 'Windows'
+        run: uv run python -m reelforge.package windows
+
+      - name: Installer (macOS)
+        if: runner.os == 'macOS'
+        run: uv run python -m reelforge.package macos
+
+      - name: Installer (Linux)
+        if: runner.os == 'Linux'
+        run: uv run python -m reelforge.package linux
+
+      - name: Verify the installer artifact exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          n=$(ls dist | grep -Ec 'ReelForge.*(Setup.*\.exe|\.dmg|\.deb|\.tar\.gz|AppImage)' || true)
+          echo "installer artifacts: $n"
+          ls -la dist
+          test "$n" -ge 1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            dist/ReelForge
+            dist/ReelForge-*
+            dist/SHA256SUMS.txt
+          retention-days: 30
+
+  release:
+    name: attach artifacts to the release
+    needs: gui
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/reelforge-windows/*.exe
+            artifacts/reelforge-macos/*.dmg
+            artifacts/reelforge-linux/*.deb
+            artifacts/reelforge-linux/*.tar.gz
+            artifacts/reelforge-*/*SHA256SUMS.txt
+          fail_on_unmatched_files: false

@@ -29,8 +29,13 @@ align = [
     "soundfile>=0.13",
 ]
 # Optional ASR backends: faster-whisper (CTranslate2) / WhisperX (also diarizes).
+# `av` is faster-whisper's decoder. av 16+ renamed an internal kwarg and
+# fails at runtime with
+#   TypeError: open() got an unexpected keyword argument 'metadata_errors'
+# so it is capped until faster-whisper catches up.
 whisper = [
     "faster-whisper>=1.0",
+    "av>=12,<16",
 ]
 diarize = [
     "whisperx>=3.3",
@@ -42,7 +47,7 @@ clean = [
 reframe = [
     "ultralytics>=8.2",
 ]
-# Web job API (Phase D). Not required for the CLI.
+# Web job API + desktop window (Phase D). Not required for the CLI.
 web = [
     "fastapi>=0.115",
     "uvicorn>=0.30",
@@ -53,16 +58,33 @@ dev = [
     "pytest>=8.0",
     "httpx>=0.27",
 ]
+# Native desktop window for the GUI. Without it the GUI opens in the browser.
+# faster-whisper is included on purpose: it is CPU-only (no torch), so the
+# one-click installer can transcribe out of the box instead of shipping a GUI
+# whose every job dies with "the Transformers backend needs PyTorch".
+desktop = [
+    "reelforge[web,whisper]",
+    "pywebview>=5.0",
+]
 # Everything optional, for local full-feature runs and the integration job.
 all = [
-    "reelforge[asr,align,web,whisper,diarize,clean,reframe]",
+    "reelforge[asr,align,web,desktop,whisper,diarize,clean,reframe]",
+]
+# Building the one-click installers (not a runtime dependency).
+package = [
+    "pyinstaller>=6.6",
 ]
 
 [project.scripts]
 reelforge = "reelforge.cli:main"
+reelforge-desktop = "reelforge.desktop:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["reelforge"]
+# The GUI is a data file, not a module: without this it is missing from the
+# wheel and the packaged app opens a blank page.
+[tool.hatch.build.targets.wheel.force-include]
+"reelforge/web/ui/index.html" = "reelforge/web/ui/index.html"
 
 [build-system]
 requires = ["hatchling>=1.33"]

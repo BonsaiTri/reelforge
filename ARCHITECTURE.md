@@ -148,12 +148,18 @@ reelforge/            Python package
 │                     reframe, assets, LLM, proxy, scenes, signals,
 │                     candidates, director, outline, trim, captions, cache
 │   └── stages.py     normalize → clean → ASR → align → diarize bundle
+├── doctor.py         environment report; single source for CLI + GUI card
+├── desktop.py        native window shell + loopback server supervisor
+├── package.py        PyInstaller bundle, FFmpeg staging, platform installers
 ├── web/              (Phase D) FastAPI job API
+│   └── ui/index.html single-page GUI (inline CSS/JS, no build step)
 └── presets/          caption style presets (gaming-hud, doc-clean, shorts-punchy)
 examples/csgo-p1/     reference EDL fixtures (short + longform)
 tests/                unit / integration / smoke / platform
-scripts/              build helpers (PowerShell + Makefile)
-.github/workflows/    CI (test + build)
+packaging/            PyInstaller entry point + Inno Setup script
+scripts/              build helpers (PowerShell + Makefile + gui_smoke.py)
+.github/workflows/    CI (3 OS tests), build.yml (CLI binaries),
+                      gui-release.yml (desktop app + installers, 3 OSes)
 ```
 
 ---
@@ -188,6 +194,59 @@ Deviations and findings from actually building it:
    2 seconds.
 
 ---
+
+## 8b. The GUI and the installers
+
+The GUI is deliberately **not** a second editor. `reelforge-desktop` is:
+
+```
+desktop.main()
+  ├─ pick_port("127.0.0.1")           ephemeral bind, then close
+  ├─ LocalServer(create_app()).start() uvicorn in a daemon thread
+  ├─ wait_until_ready(url)             poll GET / until 200 (uvicorn has no
+  │                                    "listening" callback)
+  └─ open_window(url)                 pywebview → WebView2 / WKWebView / GTK
+       └─ on failure or --browser: webbrowser.open
+```
+
+`reelforge/web/ui/index.html` is one file with inline CSS/JS and no build step,
+so there is no node toolchain in the bundle and no "forgot to run the frontend
+build" class of bug. It talks only to the endpoints that already existed
+(`/run`, `/jobs/{id}`, `/edl/{id}`, `/preview/{id}`, `/jobs/{id}/cancel`) plus
+three convenience reads added for it: `/health`, `/api/options` (real defaults
+from `config`/`format`/`captions`, so the dropdowns cannot drift from the CLI)
+and `/api/doctor` (the `doctor` module, rendered as the environment card).
+
+Packaging rules that came out of real failures:
+
+- **Data files must be listed twice.** `reelforge/presets/*.json` and
+  `web/ui/index.html` are loaded by path at runtime; PyInstaller cannot infer
+  them and the wheel needs `force-include`. Missing presets failed *every* job
+  in the packaged app with `style preset not found: gaming-hud (available: )`
+  while the source tree worked fine.
+- **The entry point must be a plain module.** Pointing the spec at
+  `reelforge/desktop.py` made PyInstaller run it as `__main__`, so
+  `from . import server` raised `attempted relative import with no known parent
+  package`. `packaging/entry_desktop.py` is a two-line launcher outside the
+  package.
+- **`SPECPATH` is a file, not a directory.** `os.path.abspath(SPECPATH)` shifts
+  every path one level up; the spec must use `os.path.dirname(...)`.
+- **Windowed builds have no stdout.** `console=False` sets `sys.stdout = None`,
+  so `print()` raises; `desktop._say()` is a no-op there and the packaging
+  self-test reads a `--ready-file` instead of parsing output.
+- **A previous run's process holds the bundle open on Windows.** Rebuilding
+  failed with `PermissionError: [WinError 5]` until `kill_stale_app()` ran
+  `taskkill /F /T` — the onedir bootloader spawns a child, so killing the parent
+  is not enough.
+- **Bundle FFmpeg or resolve it deterministically.** `engine.ffmpeg._find()`
+  now checks `<exe dir>/bin`, `<exe dir>`, `_internal/`, `$APPDIR/bin` before
+  `PATH`, and `doctor._binary()` uses the same order — otherwise the doctor card
+  reported the system FFmpeg while the renderer used the bundled one.
+- **Ship a backend that runs.** The desktop extra includes faster-whisper
+  (CTranslate2, no torch). Before that, a packaged run failed every time with
+  "the Transformers ASR backend needs PyTorch" while a working CPU backend sat
+  unused. `--asr-backend` now defaults to `auto`: voxtral when torch is
+  importable, else faster-whisper, else whisperx, else a clear error.
 
 ## 9. The director, as built
 

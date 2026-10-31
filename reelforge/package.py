@@ -1,0 +1,462 @@
+"""One-click packaging for the ReelForge desktop app.
+
+`python -m reelforge.package <target>` where target is one of:
+
+    app        PyInstaller onedir bundle (dist/ReelForge/)          all OS
+    onefile    single executable (dist/ReelForge.exe)               all OS
+    windows    app + Inno Setup installer -> dist/ReelForge-Setup-x.y.z.exe
+    macos      app + .app bundle + .dmg (via hdiutil)                macOS
+    linux      app + AppImage-style tarball and .deb                 Linux
+    ffmpeg     download a static FFmpeg so the installer is self-contained
+
+Why a module instead of three shell scripts: the same steps (stage the bundle,
+copy the GUI asset, verify the binary starts and answers /health, write the
+checksum) must run identically on all three platforms, and only the *wrapper*
+(Inno Setup, hdiutil, dpkg-deb, linuxdeploy) is platform specific.
+
+Every target ends with the same self-test: launch the packaged binary with
+`--exit-when-ready` and require it to print a URL and exit 0. A build that
+cannot start is not a build.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DIST = ROOT / "dist"
+BUILD = ROOT / "build"
+APP_NAME = "ReelForge"
+
+
+def _read_version() -> str:
+    text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    for line in text.splitlines():
+        if line.startswith("version"):
+            return line.split("=", 1)[1].strip().strip('"').strip("'")
+    return "0.0.0"
+
+
+VERSION = _read_version()
+
+# Static FFmpeg builds: Windows and Linux have portable archives; macOS has no
+# official static build, so the .app expects a system FFmpeg (Homebrew) and the
+# doctor explains it.
+FFMPEG_URLS = {
+    "win32": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+    "linux": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz",
+}
+
+
+class PackageError(RuntimeError):
+    pass
+
+
+def log(msg: str) -> None:
+    print(f"[package] {msg}", flush=True)
+
+
+def kill_tree(pid: int) -> None:
+    """Kill a process and its children.
+
+    A PyInstaller onedir app is a bootloader parent plus a child that owns the
+    real work; `terminate()` on the parent leaves the child holding
+    `ReelForge.exe` open, and the next build then fails on Windows with
+    `PermissionError: Access is denied` while replacing the bundle.
+    """
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            capture_output=True,
+        )
+    else:
+        try:
+            os.killpg(os.getpgid(pid), 15)
+        except OSError:
+            pass
+
+
+def kill_stale_app() -> None:
+    """Remove leftover ReelForge processes from an earlier build/test."""
+    name = APP_NAME + (".exe" if os.name == "nt" else "")
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/IM", name], capture_output=True)
+    else:
+        subprocess.run(["pkill", "-f", name], capture_output=True)
+
+
+def run(cmd: list[str], **kw) -> None:
+    log("$ " + " ".join(cmd))
+    proc = subprocess.run(cmd, **kw)
+    if proc.returncode != 0:
+        raise PackageError(f"command failed ({proc.returncode}): {' '.join(cmd)}")
+
+
+def _pyinstaller() -> str:
+    """PyInstaller from the *active* interpreter, never a global one.
+
+    `shutil.which("pyinstaller")` finds whatever is first on PATH, which on
+    Windows was a system-wide Python with none of the app's dependencies — the
+    build then produced a bundle with no fastapi and failed self-test.
+    """
+    local = Path(sys.executable).parent / ("pyinstaller.exe" if os.name == "nt" else "pyinstaller")
+    if local.is_file():
+        return str(local)
+    try:
+        import PyInstaller  # noqa: F401
+
+        return str(Path(sys.executable).parent / "pyinstaller")
+    except ImportError:
+        pass
+    exe = shutil.which("pyinstaller")
+    if exe:
+        return exe
+    raise PackageError(
+        "pyinstaller is not installed for THIS interpreter (uv pip install pyinstaller)"
+    )
+
+
+# --------------------------------------------------------------------------
+# PyInstaller
+# --------------------------------------------------------------------------
+def build_app(*, onefile: bool = False) -> Path:
+    """Build the bundle. Returns the executable path."""
+    spec = ROOT / "reelforge-gui.spec"
+    if not spec.is_file():
+        raise PackageError(f"missing spec: {spec}")
+    kill_stale_app()  # a leftover process makes the COLLECT step fail on Windows
+    DIST.mkdir(exist_ok=True)
+    args = [_pyinstaller(), str(spec), "--noconfirm", "--distpath", str(DIST), "--workpath", str(BUILD)]
+    if onefile:
+        args.append("--onefile")
+    run(args, cwd=str(ROOT))
+    exe_name = APP_NAME + (".exe" if os.name == "nt" else "")
+    exe = DIST / exe_name if onefile else DIST / APP_NAME / exe_name
+    if not exe.is_file():
+        raise PackageError(f"expected build output missing: {exe}")
+    return exe
+
+
+def self_test(exe: Path, *, timeout: float = 120.0) -> str:
+    """Start the packaged app, require it to report a live URL, then exit.
+
+    This is the check that catches the two failure modes a build can have:
+    the binary does not start at all, or it starts but the GUI assets were not
+    bundled (a blank window nobody notices until a user opens it).
+
+    The URL comes from `--ready-file` rather than stdout because the shipped
+    Windows build has `console=False`, so it has no stdout at all.
+    """
+    ready = BUILD / "self-test.url"
+    ready.unlink(missing_ok=True)
+    cmd = [str(exe), "--no-window", "--exit-when-ready", "--ready-file", str(ready)]
+    log("self-test: " + " ".join(cmd))
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    out = (proc.stdout or "") + (proc.stderr or "")
+    if proc.returncode != 0:
+        raise PackageError(f"packaged app exited {proc.returncode}:\n{out[-2000:]}")
+    url = ready.read_text(encoding="utf-8").strip() if ready.is_file() else ""
+    if "http://127.0.0.1:" not in url:
+        raise PackageError(
+            "packaged app did not report a URL"
+            + (f" (no ready file; it exited {proc.returncode})" if not out else f":\n{out[-2000:]}")
+        )
+    if "UI assets missing" in out:
+        raise PackageError("packaged app lost the GUI asset (index.html not bundled)")
+    log("self-test ok: " + url)
+    return url
+
+
+def verify_endpoints(exe: Path, *, timeout: float = 180.0) -> None:
+    """Start the app, hit /health, /, /api/options, /api/doctor, then stop it.
+
+    `--exit-when-ready` proves startup; this proves the pipeline behind the
+    window answers. Runs against the identical server the GUI uses.
+    """
+    import urllib.error
+    import urllib.request
+
+    ready = BUILD / "verify.url"
+    ready.unlink(missing_ok=True)
+    proc = subprocess.Popen(
+        [str(exe), "--no-window", "--ready-file", str(ready)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=(os.name != "nt"),
+    )
+    try:
+        url = None
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if ready.is_file():
+                candidate = ready.read_text(encoding="utf-8").strip()
+                if candidate.startswith("http"):
+                    url = candidate
+                    break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.2)
+        if not url:
+            raise PackageError("server never reported its URL")
+        url = url.rstrip("/")  # joined below; a trailing slash yields "//health"
+        for path, want in (
+            ("/health", b"ok"),
+            ("/api/options", b"modes"),
+            ("/api/doctor", b"checks"),
+            ("/", b"Drop a video here"),
+        ):
+            # urlopen raises HTTPError on a 404, which says nothing about which
+            # route was missing; name the path in the message instead.
+            try:
+                with urllib.request.urlopen(url + path, timeout=60) as resp:
+                    body = resp.read()
+            except urllib.error.HTTPError as exc:
+                raise PackageError(f"{path} returned HTTP {exc.code}") from exc
+            if want not in body:
+                raise PackageError(f"{path} did not return expected content: {body[:200]!r}")
+        log("endpoint check ok: /health, /api/options, /api/doctor, /")
+    finally:
+        kill_tree(proc.pid)
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:  # pragma: no cover
+            proc.kill()
+
+
+# --------------------------------------------------------------------------
+# FFmpeg bundling
+# --------------------------------------------------------------------------
+def fetch_ffmpeg(dest: Path | None = None) -> Path:
+    """Download a static FFmpeg into dist/ReelForge/bin so the installer needs
+    no separate FFmpeg install. Skipped (with a warning) on macOS, which has no
+    portable static build."""
+    key = "win32" if os.name == "nt" else sys.platform
+    url = FFMPEG_URLS.get(key)
+    if url is None:
+        log(f"no portable FFmpeg for {sys.platform}; the app will use the system build")
+        return Path()
+    target_bin = (dest or (DIST / APP_NAME / "bin"))
+    target_bin.mkdir(parents=True, exist_ok=True)
+    names = ["ffmpeg.exe", "ffprobe.exe"] if os.name == "nt" else ["ffmpeg", "ffprobe"]
+    if all((target_bin / n).is_file() for n in names):
+        log(f"FFmpeg already staged in {target_bin}")
+        return target_bin
+
+    cache = BUILD / "downloads"
+    cache.mkdir(parents=True, exist_ok=True)
+    archive = cache / url.rsplit("/", 1)[1]
+    if not archive.is_file():
+        log(f"downloading {url}")
+        urllib.request.urlretrieve(url, archive)  # noqa: S310 - fixed https URL
+    log(f"extracting {archive.name}")
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as zf:
+            for member in zf.namelist():
+                base = member.rsplit("/", 1)[-1]
+                if base in names:
+                    with zf.open(member) as src, open(target_bin / base, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+    else:
+        with tarfile.open(archive) as tf:
+            for member in tf.getmembers():
+                base = member.name.rsplit("/", 1)[-1]
+                if member.isfile() and base in names:
+                    with tf.extractfile(member) as src, open(target_bin / base, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+    for n in names:
+        f = target_bin / n
+        if not f.is_file():
+            raise PackageError(f"FFmpeg archive did not contain {n}")
+        f.chmod(0o755)
+    log(f"staged FFmpeg in {target_bin}")
+    return target_bin
+
+
+# --------------------------------------------------------------------------
+# platform wrappers
+# --------------------------------------------------------------------------
+def make_windows_installer(exe_dir: Path) -> Path:
+    iss = ROOT / "packaging" / "windows" / "reelforge.iss"
+    if not iss.is_file():
+        raise PackageError(f"missing Inno Setup script: {iss}")
+    iscc = shutil.which("iscc") or shutil.which("ISCC")
+    if not iscc:
+        cand = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Inno Setup 6" / "ISCC.exe"
+        iscc = str(cand) if cand.is_file() else None
+    if not iscc:
+        raise PackageError("Inno Setup not found (winget install JRSoftware.InnoSetup)")
+    run([iscc, f"/DAppVersion={VERSION}", f"/DSourceDir={exe_dir}", f"/DOutputDir={DIST}", str(iss)])
+    out = DIST / f"ReelForge-Setup-{VERSION}.exe"
+    if not out.is_file():
+        raise PackageError(f"Inno Setup did not produce {out}")
+    return out
+
+
+def make_macos_dmg(app_dir: Path) -> Path:
+    if sys.platform != "darwin":
+        raise PackageError("macOS packaging must run on macOS (needs hdiutil)")
+    # PyInstaller's BUNDLE step (in reelforge-gui.spec) emits a real
+    # `ReelForge.app`; shipping the raw onedir tree in a dmg gives users a
+    # folder of loose files with no Info.plist instead of a double-clickable app.
+    app = DIST / f"{APP_NAME}.app"
+    src = app if app.is_dir() else app_dir
+    if src is not app:
+        log(f"warning: {app.name} missing, packaging the raw bundle directory")
+    dmg = DIST / f"ReelForge-{VERSION}.dmg"
+    dmg.unlink(missing_ok=True)
+    staging = BUILD / "dmg"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+    target = staging / src.name
+    if src.is_dir() and src.suffix == ".app":
+        shutil.copytree(src, target, symlinks=True)
+    else:
+        shutil.copytree(src, target, symlinks=True)
+    # Drag-to-install affordance.
+    (staging / "Applications").symlink_to("/Applications", target_is_directory=True)
+    run(["hdiutil", "create", "-volname", f"{APP_NAME} {VERSION}", "-srcfolder", str(staging),
+         "-ov", "-format", "UDZO", str(dmg)])
+    return dmg
+
+
+def make_linux_bundles(app_dir: Path) -> list[Path]:
+    """A portable tarball plus a .deb, both built from the same onedir bundle."""
+    out: list[Path] = []
+    tarball = DIST / f"ReelForge-{VERSION}-linux-x86_64.tar.gz"
+    with tarfile.open(tarball, "w:gz") as tf:
+        tf.add(app_dir, arcname=APP_NAME)
+    out.append(tarball)
+
+    deb_root = BUILD / "deb"
+    if deb_root.exists():
+        shutil.rmtree(deb_root)
+    (deb_root / "usr" / "lib").mkdir(parents=True)
+    shutil.copytree(app_dir, deb_root / "usr" / "lib" / "reelforge")
+    (deb_root / "usr" / "bin").mkdir(parents=True, exist_ok=True)
+    launcher = deb_root / "usr" / "bin" / "reelforge-desktop"
+    launcher.write_text(
+        "#!/bin/sh\nexec /usr/lib/reelforge/ReelForge \"$@\"\n", encoding="utf-8"
+    )
+    launcher.chmod(0o755)
+    (deb_root / "DEBIAN").mkdir(parents=True, exist_ok=True)
+    size_kb = sum(f.stat().st_size for f in (deb_root / "usr").rglob("*") if f.is_file()) // 1024
+    (deb_root / "DEBIAN" / "control").write_text(
+        "\n".join(
+            [
+                "Package: reelforge",
+                f"Version: {VERSION}",
+                "Section: video",
+                "Priority: optional",
+                "Architecture: amd64",
+                f"Installed-Size: {size_kb}",
+                "Maintainer: ReelForge <noreply@example.com>",
+                "Description: Turn long videos into short-form or longform edits.",
+                " ReelForge is a local-first video editor: transcript-driven cutting,",
+                " caption burn-in, and a desktop GUI backed by a loopback-only API.",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    deb = DIST / f"reelforge_{VERSION}_amd64.deb"
+    run(["dpkg-deb", "--root-owner-group", "-Zxz", "--build", str(deb_root), str(deb)])
+    out.append(deb)
+    return out
+
+
+def app_exe() -> Path:
+    """Path to the built executable for the current platform."""
+    name = APP_NAME + (".exe" if os.name == "nt" else "")
+    exe = DIST / APP_NAME / name
+    if not exe.is_file():
+        raise PackageError(f"no built app at {exe} (run `python -m reelforge.package app`)")
+    return exe
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def write_checksums(paths: list[Path]) -> Path:
+    out = DIST / "SHA256SUMS.txt"
+    lines = [f"{sha256(p)}  {p.name}" for p in paths if p.is_file()]
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return out
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="reelforge.package", description=__doc__)
+    parser.add_argument(
+        "target",
+        choices=["app", "onefile", "windows", "macos", "linux", "ffmpeg", "all"],
+    )
+    parser.add_argument("--skip-ffmpeg", action="store_true", help="use the system FFmpeg")
+    parser.add_argument("--skip-test", action="store_true", help="do not start the built app")
+    args = parser.parse_args(argv)
+
+    try:
+        target = args.target
+        artifacts: list[Path] = []
+
+        if target == "ffmpeg":
+            fetch_ffmpeg()
+            return 0
+
+        if target in ("app", "windows", "macos", "linux"):
+            exe = build_app()
+            if not args.skip_test:
+                self_test(exe)
+                verify_endpoints(exe)
+            artifacts.append(exe)
+            if not args.skip_ffmpeg:
+                try:
+                    fetch_ffmpeg()
+                except (PackageError, OSError) as exc:
+                    log(f"FFmpeg staging skipped: {exc}")
+
+        if target in ("windows", "all"):
+            win = make_windows_installer(exe.parent)
+            artifacts.append(win)
+            if not args.skip_test:
+                log(f"installer built: {win} ({win.stat().st_size / 1048576:.1f} MB)")
+        if target in ("macos", "all"):
+            artifacts.append(make_macos_dmg(exe.parent))
+        if target in ("linux", "all"):
+            artifacts.extend(make_linux_bundles(exe.parent))
+
+        if target == "onefile":
+            exe = build_app(onefile=True)
+            if not args.skip_test:
+                self_test(exe)
+            artifacts.append(exe)
+
+        if target == "all":
+            write_checksums(artifacts)
+        log("done: " + ", ".join(p.name for p in artifacts if p.is_file()))
+        return 0
+    except PackageError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

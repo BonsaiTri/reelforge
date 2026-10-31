@@ -18,7 +18,10 @@ endif
 
 PY ?= $(shell command -v uv >/dev/null 2>&1 && echo "uv run python" || echo python3)
 
-.PHONY: build app app-onefile build-windows build-macos build-linux test clean
+# Which installer target matches this host.
+HOST_PKG := $(if $(filter windows,$(HOST)),windows,$(if $(filter darwin,$(HOST)),macos,linux))
+
+.PHONY: build app app-onefile desktop installer build-windows build-macos build-linux test clean doctor
 
 build:
 	uv build
@@ -30,6 +33,19 @@ app:
 app-onefile:
 	uv pip install pyinstaller
 	uv run pyinstaller reelforge.spec --noconfirm --onefile
+
+# The desktop app: PyInstaller bundle + bundled FFmpeg, then self-test.
+desktop:
+	uv sync --extra web --extra desktop --extra package
+	uv run python -m reelforge.package app
+	uv run python -m reelforge.package ffmpeg
+
+# The one-click installer for whatever OS you are on (no cross-compilation).
+installer: desktop
+	uv run python -m reelforge.package $(HOST_PKG)
+
+doctor:
+	uv run python -m reelforge doctor
 
 build-windows:
 ifeq ($(HOST),windows)

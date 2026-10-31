@@ -216,11 +216,16 @@ def _resolve_media(src: Media | str | Path) -> Media:
     return m
 
 
-def _backend_for(transcriber, model: str | None):
-    """Injected backend wins; otherwise build one from the model name."""
+def _backend_for(transcriber, model: str | None, backend_name: str | None = None):
+    """Injected backend wins; otherwise build one from the model name.
+
+    `backend_name` must be threaded through here: building the backend eagerly
+    with only the model name resolved to Voxtral, so `--asr-backend
+    faster-whisper` and the GUI's backend selector were silently ignored.
+    """
     if transcriber is not None:
         return transcriber
-    return stt.make_backend_for_quality(model)
+    return stt.make_backend_for_quality(model, backend_name=backend_name)
 
 
 def _transcribe(
@@ -231,6 +236,7 @@ def _transcribe(
     model: str | None = None,
     language: str | None = None,
     settings=None,
+    backend_name: str | None = None,
     quality: str | None = None,
     clean_audio: bool | None = None,
     diarize: bool | None = None,
@@ -249,6 +255,7 @@ def _transcribe(
         transcriber=backend,
         model=model,
         language=language,
+        backend_name=backend_name,
         quality=quality,
         clean_audio=clean_audio,
         diarize=diarize,
@@ -501,9 +508,10 @@ def run_short(
     with CancelController(cancel_event) as cancel:
         try:
             tr, prepared = _transcribe(
-                m, cache, backend=_backend_for(transcriber, model), model=model, language=language,
-                settings=settings, quality=asr_quality, clean_audio=clean_audio, diarize=diarize,
-                log=log
+                m, cache, backend=_backend_for(transcriber, model, asr_backend),
+                model=model, language=language,
+                settings=settings, backend_name=asr_backend, quality=asr_quality,
+                clean_audio=clean_audio, diarize=diarize, log=log
             )
             job.detail("asr", prepared.info)
             job.stage_done("transcribe")
@@ -632,9 +640,10 @@ def run_longform(
     with CancelController(cancel_event) as cancel:
         try:
             tr, prepared = _transcribe(
-                m, cache, backend=_backend_for(transcriber, model), model=model, language=language,
-                settings=settings, quality=asr_quality, clean_audio=clean_audio, diarize=diarize,
-                log=log
+                m, cache, backend=_backend_for(transcriber, model, asr_backend),
+                model=model, language=language,
+                settings=settings, backend_name=asr_backend, quality=asr_quality,
+                clean_audio=clean_audio, diarize=diarize, log=log
             )
             job.detail("asr", prepared.info)
             job.stage_done("transcribe")

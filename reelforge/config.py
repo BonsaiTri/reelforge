@@ -39,10 +39,29 @@ DEFAULT_LLM_PROVIDERS: tuple[dict, ...] = (
 # --------------------------------------------------------------------------
 # paths
 # --------------------------------------------------------------------------
+def user_data_dir() -> Path:
+    """Per-user writable directory for work dirs, caches and logs.
+
+    A packaged app is installed under Program Files / /usr/lib, where the
+    process usually cannot write, so `CWD/work` is wrong exactly where it
+    matters most.
+    """
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "ReelForge"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "ReelForge"
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "reelforge"
+
+
 def default_work_dir() -> Path:
-    """$REELFORGE_WORK, else CWD/work."""
+    """$REELFORGE_WORK, else <user data>/work for a frozen app, else CWD/work."""
     env = os.environ.get("REELFORGE_WORK")
-    return Path(env).expanduser() if env else Path.cwd() / "work"
+    if env:
+        return Path(env).expanduser()
+    if getattr(sys, "frozen", False) or os.environ.get("REELFORGE_HOME"):
+        return Path(os.environ.get("REELFORGE_HOME") or user_data_dir()) / "work"
+    return Path.cwd() / "work"
 
 
 def default_hf_cache() -> Path:
@@ -158,7 +177,8 @@ def asr_quiet() -> bool:
 # runtime feature settings (plan rev-18 §3.2)
 # --------------------------------------------------------------------------
 ASR_QUALITIES = ("high", "balanced", "fast")
-ASR_BACKENDS = ("voxtral", "faster-whisper", "whisperx")
+# "auto" lets the engine pick the first backend that can run here.
+ASR_BACKENDS = ("auto", "voxtral", "faster-whisper", "whisperx")
 SUBTITLE_ENGINES = ("ass", "hyperframes")
 ALIGNMENT_PRECISIONS = ("auto", "fine", "coarse")
 DIARIZATION_ENGINES = ("whisperx", "pyannote", "none")
@@ -175,7 +195,7 @@ def _env_bool(name: str, default: bool = False) -> bool:
 class FeatureSettings:
     """Everything the flag-gated extensions read, resolved once from env."""
 
-    asr_backend: str = "voxtral"
+    asr_backend: str = "auto"
     asr_quality: str = "balanced"
     subtitle_engine: str = "ass"
     alignment_precision: str = "auto"
@@ -188,12 +208,12 @@ class FeatureSettings:
     @classmethod
     def from_env(cls) -> "FeatureSettings":
         quality = (os.environ.get("REELFORGE_ASR_QUALITY") or "balanced").lower()
-        backend = (os.environ.get("REELFORGE_ASR_BACKEND") or "voxtral").lower()
+        backend = (os.environ.get("REELFORGE_ASR_BACKEND") or "auto").lower()
         engine = (os.environ.get("REELFORGE_SUBTITLE_ENGINE") or "ass").lower()
         precision = (os.environ.get("REELFORGE_ALIGNMENT_PRECISION") or "auto").lower()
         diar = (os.environ.get("REELFORGE_DIARIZATION_ENABLED") or "").strip().lower()
         return cls(
-            asr_backend=backend if backend in ASR_BACKENDS else "voxtral",
+            asr_backend=backend if backend in ASR_BACKENDS else "auto",
             asr_quality=quality if quality in ASR_QUALITIES else "balanced",
             subtitle_engine=engine if engine in SUBTITLE_ENGINES else "ass",
             alignment_precision=precision if precision in ALIGNMENT_PRECISIONS else "auto",

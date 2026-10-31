@@ -18,18 +18,19 @@ from __future__ import annotations
 import os
 import shutil
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 
 from .. import pipeline
-from ..config import default_work_dir
 from ..logging import on_progress
 from ..pipeline import Cancelled, PipelineError
 
 _CHUNK = 1 << 20
+_TRUE = {"1", "true", "True", "yes", "on"}
 _ALLOWED_EXT = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".ts", ".m2ts", ".mpg", ".mpeg"}
 
 
@@ -47,6 +48,12 @@ class WebJob:
     error: str | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
     args: dict = field(default_factory=dict)
+    progress: float = 0.0
+    started: float = field(default_factory=time.monotonic)
+
+    @property
+    def elapsed(self) -> float:
+        return time.monotonic() - self.started
 
     def snapshot(self) -> dict:
         return {
@@ -59,6 +66,10 @@ class WebJob:
             "output": str(self.output) if self.output else None,
             "edl": str(self.edl) if self.edl else None,
             "manifest": str(self.manifest) if self.manifest else None,
+            # The UI shows these instead of guessing from log text.
+            "progress": self.progress,
+            "elapsed": round(self.elapsed, 1),
+            "args": {k: v for k, v in self.args.items() if k != "work_dir"},
         }
 
 
@@ -70,6 +81,25 @@ _listener_registered = False
 
 
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1"}
+
+# Coarse, monotonic progress per stage. The pipeline reports stages, not
+# sub-percentages, so the UI shows a stage bar rather than a fake percentage.
+_STAGE_PROGRESS = {
+    "probe": 0.03,
+    "audio": 0.08,
+    "clean": 0.12,
+    "transcribe": 0.30,
+    "alignment": 0.38,
+    "diarize": 0.42,
+    "proxy": 0.48,
+    "signals": 0.55,
+    "scenes": 0.62,
+    "candidates": 0.68,
+    "plan": 0.74,
+    "edl": 0.78,
+    "subtitles": 0.84,
+    "render": 0.92,
+}
 
 
 def is_loopback(host: str | None) -> bool:
@@ -97,6 +127,9 @@ def _route_progress(stage: str, msg: str) -> None:
     if job is None:
         return
     job.stage = stage
+    fraction = _STAGE_PROGRESS.get(stage.split()[0].lower())
+    if fraction is not None:
+        job.progress = fraction
     job.log.append(f"[{stage}] {msg}")
     if len(job.log) > 500:
         del job.log[: len(job.log) - 500]
@@ -146,7 +179,15 @@ def _worker(job: WebJob) -> None:
         job.manifest = Path(pj.manifest_path) if getattr(pj, "manifest_path", None) else None
     else:  # render-only path returned a Path
         job.output = Path(result)
+    job.progress = 1.0
     job.status = "completed"
+
+
+def _user_data_dir() -> Path:
+    """Per-user writable directory for jobs, cache and logs."""
+    from ..config import user_data_dir
+
+    return user_data_dir()
 
 
 def create_app(
@@ -159,7 +200,18 @@ def create_app(
     from concurrent.futures import ThreadPoolExecutor
 
     global _executor
-    work_root = Path(work_root).expanduser() if work_root else default_work_dir() / "web"
+    if work_root is not None:
+        work_root = Path(work_root).expanduser()
+    else:
+        # `Path.cwd()/work` breaks badly for a double-clicked desktop app (cwd
+        # is `/` on macOS, the exe folder on Windows, often unwritable). Prefer
+        # an explicit env var, then the user's data dir.
+        env = os.environ.get("REELFORGE_WORK")
+        if env:
+            work_root = Path(env).expanduser()
+        else:
+            base = Path(os.environ.get("REELFORGE_HOME") or _user_data_dir())
+            work_root = base / "work"
     max_upload_mb = int(os.environ.get("REELFORGE_MAX_UPLOAD_MB", max_upload_mb or 2048))
     max_bytes = max_upload_mb * 1024 * 1024
     max_workers = int(os.environ.get("REELFORGE_WEB_WORKERS", max_workers or 2))
@@ -172,9 +224,58 @@ def create_app(
     app = FastAPI(title="ReelForge", version="1.2.0")
     app.state.work_root = work_root
 
+    @app.get("/health")
+    def health() -> dict:
+        """Cheap readiness probe: no filesystem scan, no model, no network."""
+        return {"status": "ok", "app": "reelforge"}
+
+    @app.get("/api/options")
+    def options() -> dict:
+        """Everything the UI needs to build its form, from the real defaults."""
+        from ..config import ASR_BACKENDS, FeatureSettings
+        from ..format import FORMATS
+
+        settings = FeatureSettings.from_env()
+        return {
+            "modes": ["short", "longform"],
+            "aspects": ["source", "16:9", "9:16", "1:1", "4:5", "4:3"],
+            "profiles": ["gaming", "talking", "generic", "vertical-short"],
+            "presets": ["gaming-hud", "doc-clean", "shorts-punchy"],
+            "subtitle_engines": ["ass", "hyperframes"],
+            "asr_backends": list(ASR_BACKENDS),
+            "default_asr_backend": FeatureSettings.from_env().asr_backend,
+            "asr_qualities": ["high", "balanced", "fast"],
+            "framings": sorted(FORMATS),
+            "features": {
+                "clean_audio": bool(settings.clean_audio),
+                "diarize": bool(settings.diarize),
+                "auto_reframe": bool(settings.auto_reframe),
+            },
+            "work_dir": str(work_root),
+        }
+
+    @app.get("/api/doctor")
+    def doctor() -> dict:
+        """Environment report: what this build can actually do.
+
+        The UI shows this before the first upload so a missing FFmpeg or a
+        missing ASR stack is an explained banner, not a mysterious 500 in the
+        middle of a job.
+        """
+        from .. import doctor as doctor_mod
+
+        return doctor_mod.report()
+
     @app.get("/")
-    def index() -> dict:
-        return {"name": "reelforge", "endpoints": ["/run", "/jobs/{id}", "/edl/{id}", "/preview/{id}"]}
+    def index():
+        from ..desktop import INDEX_HTML
+
+        if INDEX_HTML.is_file():
+            return HTMLResponse(INDEX_HTML.read_text(encoding="utf-8"))
+        return {
+            "name": "reelforge",
+            "endpoints": ["/run", "/jobs/{id}", "/edl/{id}", "/preview/{id}", "/api/doctor"],
+        }
 
     @app.post("/run")
     def run(
@@ -191,6 +292,12 @@ def create_app(
         no_captions: str | None = Form(None),
         crf: str | None = Form(None),
         dry_run: str | None = Form(None),
+        subtitle_engine: str | None = Form(None),
+        asr_backend: str | None = Form(None),
+        asr_quality: str | None = Form(None),
+        auto_reframe: str | None = Form(None),
+        clean_audio: str | None = Form(None),
+        diarize: str | None = Form(None),
     ) -> dict:
         if file.filename and Path(file.filename).suffix.lower() not in _ALLOWED_EXT:
             raise HTTPException(400, f"unsupported video extension: {file.filename!r}")
@@ -248,12 +355,28 @@ def create_app(
                 "dry_run": dry_run in ("1", "true", "True", "yes"),
                 "no_captions": no_captions in ("1", "true", "True", "yes"),
                 "crf": int(float(crf)) if crf is not None else None,
+                # Optional feature gates the GUI exposes as switches. Unset
+                # means "whatever the environment says", which is why they are
+                # dropped by the `v is not None` filter in _worker.
+                "subtitle_engine": subtitle_engine or None,
+                "asr_backend": asr_backend or None,
+                "asr_quality": asr_quality or None,
+                "auto_reframe": None if auto_reframe is None else auto_reframe in _TRUE,
+                "clean_audio": None if clean_audio is None else clean_audio in _TRUE,
+                "diarize": None if diarize is None else diarize in _TRUE,
             },
         )
         with _JOBS_LOCK:
             _JOBS[job_id] = job
         _executor.submit(_worker, job)
         return {"id": job_id, "status": job.status, "work_dir": str(job_dir)}
+
+    @app.get("/jobs")
+    def list_jobs() -> dict:
+        """Recent jobs, newest first — what the desktop app shows on open."""
+        with _JOBS_LOCK:
+            jobs = sorted(_JOBS.values(), key=lambda j: j.started, reverse=True)
+        return {"jobs": [j.snapshot() for j in jobs[:50]]}
 
     @app.get("/jobs/{job_id}")
     def get_job(job_id: str) -> dict:

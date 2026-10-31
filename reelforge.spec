@@ -28,7 +28,10 @@ def _installed(name: str) -> bool:
         return False
 
 
-_binaries, _datas, _hidden = [], [], []
+_binaries, _hidden = [], []
+# Runtime-loaded data: caption style presets. Without these a packaged CLI
+# build fails every run with "style preset not found".
+_datas = [(_ROOT + "/reelforge/presets", "reelforge/presets")]
 for _pkg in ("scenedetect", "cv2", "torch", "transformers", "mistral_common", "soundfile", "safetensors"):
     if _installed(_pkg):
         print(f"[reelforge.spec] collecting {_pkg}")

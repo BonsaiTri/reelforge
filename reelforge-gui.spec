@@ -1,0 +1,150 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""PyInstaller spec for the ReelForge desktop app.
+
+Differences from `reelforge.spec` (the CLI build):
+
+* entry point is `reelforge/desktop.py`, not `__main__.py`
+* the GUI HTML is a *data file* — PyInstaller cannot see it from the code, so it
+  is added explicitly. Missing it produces a window with a blank page, which is
+  the classic packaging bug this spec exists to prevent.
+* web extras (fastapi, uvicorn, multipart) and pywebview are required here, so
+  they are collected rather than excluded.
+* onefile is deliberately NOT the default: a onefile build unpacks itself to a
+  temp dir on every launch (slow first paint) and breaks the ffmpeg-next-to-exe
+  layout the installer relies on. `--onefile` still works.
+
+Bundled on purpose: nothing model-shaped. Voxtral weights, HF caches, deepfilter
+models and YOLO weights stay downloads at first use — a 40 GB installer is not a
+one-click install. FFmpeg, however, *is* staged by `reelforge.package`.
+"""
+
+import importlib.util
+import os
+import sys
+
+from PyInstaller.utils.hooks import collect_all, collect_submodules
+
+# `SPECPATH` is already the directory containing this spec file; abspath on it
+# returns the spec *file* path in some PyInstaller versions, which silently
+# shifted every bundled path one level up.
+_ROOT = os.path.abspath(SPECPATH)
+if os.path.isfile(_ROOT):
+    _ROOT = os.path.dirname(_ROOT)
+print(f"[reelforge-gui.spec] root={_ROOT}")
+
+
+def _installed(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+# Data files PyInstaller cannot infer. The preset JSONs are loaded at runtime
+# by `captions.Style.load`, so a bundle without them fails every job with
+# "style preset not found: gaming-hud (available: )" — which is exactly what
+# the packaged GUI did before this line was added.
+_datas = [
+    (os.path.join(_ROOT, "reelforge", "web", "ui", "index.html"), "reelforge/web/ui"),
+]
+_preset_dir = os.path.join(_ROOT, "reelforge", "presets")
+if os.path.isdir(_preset_dir):
+    _datas.append((_preset_dir, "reelforge/presets"))
+else:
+    raise SystemExit(f"[reelforge-gui.spec] missing presets dir: {_preset_dir}")
+_binaries = []
+_hidden = [
+    "reelforge.desktop",
+    "reelforge.web.server",
+    "uvicorn.logging",
+    "uvicorn.loops.auto",
+    "uvicorn.loops.asyncio",
+    "uvicorn.protocols.http.auto",
+    "uvicorn.protocols.http.h11_impl",
+    "uvicorn.protocols.websockets.auto",
+    "uvicorn.lifespan.on",
+]
+
+# pywebview picks a backend at runtime; only collect what is installed.
+for _pkg in ("webview", "clr", "pythonnet", "PyQt5", "PyQt6", "PySide2", "PySide6", "gi"):
+    if _installed(_pkg):
+        # Only pywebview itself needs full collection; GUI toolkits are pulled
+        # in by their own hooks and collecting them twice doubles the build.
+        if _pkg == "webview":
+            print(f"[reelforge-gui.spec] collecting {_pkg}")
+            _d, _b, _h = collect_all(_pkg)
+            _datas += _d
+            _binaries += _b
+            _hidden += _h
+        else:
+            _hidden += collect_submodules(_pkg)
+
+# Optional heavy extras (ASR, reframe) are *not* bundled: the app works without
+# them and the doctor screen explains what to install.
+
+a = Analysis(
+    # A launcher outside the package: see packaging/entry_desktop.py for why.
+    [os.path.join(_ROOT, "packaging", "entry_desktop.py")],
+    pathex=[_ROOT],
+    binaries=_binaries,
+    datas=_datas,
+    hiddenimports=_hidden,
+    hookspath=[],
+    runtime_hooks=[],
+    excludes=[
+        "matplotlib",
+        "IPython",
+        "torch_xla",
+        "tkinter.test",
+        "pytest",
+        "PyInstaller",
+    ],
+    noarchive=False,
+)
+
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.datas,
+    [],
+    name="ReelForge",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,  # GUI app: no console window on Windows
+    onefile=False,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="ReelForge",
+)
+
+# macOS needs a real .app bundle: a double-clickable icon with an Info.plist and
+# a Resources/ dir. Without BUNDLE the dmg would contain a folder of loose files
+# and Finder would show the bare Unix executable.
+if sys.platform == "darwin":
+    app = BUNDLE(
+        coll,
+        name="ReelForge.app",
+        icon=None,
+        bundle_identifier="app.reelforge.desktop",
+        info_plist={
+            "CFBundleName": "ReelForge",
+            "CFBundleDisplayName": "ReelForge",
+            "CFBundleShortVersionString": "0.1.0",
+            "NSHighResolutionCapable": True,
+            "LSMinimumSystemVersion": "11.0",
+            # The app talks to localhost only; no network server entitlements
+            # needed, but it does spawn ffmpeg, which sandboxing would block.
+            "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
+        },
+    )

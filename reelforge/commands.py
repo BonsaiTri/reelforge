@@ -717,6 +717,24 @@ def cmd_serve(args) -> int:
 # --------------------------------------------------------------------------
 # assets (Phase J) — local SFX/meme library
 # --------------------------------------------------------------------------
+def cmd_doctor(args) -> int:
+    """Print what this install can and cannot do, and how to fix the gaps.
+
+    `--json` exists for bug reports and for the desktop app, which renders the
+    same data as its environment card.
+    """
+    import json as _json
+
+    from . import doctor as doctor_mod
+
+    data = doctor_mod.report()
+    if getattr(args, "json", False):
+        print(_json.dumps(data, indent=1))
+    else:
+        print(doctor_mod.format_report(data))
+    return 0
+
+
 def cmd_assets(args) -> int:
     from . import config as cfg_mod
     from .engine import assets as as_mod

@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -20,6 +21,34 @@ _PREFERRED = (
     "/opt/homebrew/opt/ffmpeg-full/bin",
     "/usr/local/opt/ffmpeg-full/bin",
 )
+
+
+def bundled_dir() -> Path | None:
+    """Where a packaged build keeps its own FFmpeg, if it ships one.
+
+    A one-click installer must not depend on the user having FFmpeg already,
+    so the packaged app looks next to itself first: `<exe dir>/bin` (what the
+    Windows/Linux installers lay out) and `<exe dir>/_internal/ffmpeg` (where
+    PyInstaller puts bundled binaries). AppImages use `$APPDIR/bin`.
+    """
+    here = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve()
+    roots = [here.parent, here.parent / "_internal"]
+    appdir = os.environ.get("APPDIR")
+    if appdir:
+        roots.append(Path(appdir) / "bin")
+    for root in roots:
+        for sub in ("", "bin", "ffmpeg"):
+            cand = root / sub
+            if (cand / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")).is_file():
+                return cand
+    return None
+
+
+def _bundled_candidates(name: str) -> list[Path]:
+    d = bundled_dir()
+    if d is None:
+        return []
+    return [d / (name + (".exe" if os.name == "nt" else ""))]
 
 
 class FFError(RuntimeError):
@@ -36,6 +65,11 @@ def _find(name: str) -> str:
 
     for d in _PREFERRED:
         cand = Path(d) / name
+        if cand.is_file():
+            return str(cand)
+
+    # A packaged build ships its own FFmpeg next to the executable.
+    for cand in _bundled_candidates(name):
         if cand.is_file():
             return str(cand)
 

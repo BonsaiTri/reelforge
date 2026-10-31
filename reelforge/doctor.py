@@ -1,0 +1,311 @@
+"""Environment report — what this installation can actually do.
+
+The GUI opens with this report and the CLI exposes it as `reelforge doctor`.
+Every line answers one question: "will this feature work here, and if not, what
+exactly is missing?" Without it, a missing FFmpeg or a missing ASR stack shows
+up as a stack trace in the middle of a 20-minute job.
+
+Nothing here imports an optional heavy dependency (torch, ctranslate2, pywebview)
+at module import time: probing an environment must never be the reason the app
+fails to start. Failures are collected as plain strings, not exceptions.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+OK = "ok"
+MISSING = "missing"
+DEGRADED = "degraded"
+
+# stage name -> (label, what the user must install when it is missing)
+REQUIREMENTS = {
+    "ffmpeg": ("FFmpeg (encode, probe, cut)", "install FFmpeg 6+ and put it on PATH"),
+    "ffprobe": ("ffprobe (media inspection)", "ships with FFmpeg"),
+    "libass": ("libass (burned-in subtitles)", "install an FFmpeg build with --enable-libass"),
+    "asr": ("speech recognition", "pip install 'reelforge[asr]' (or [whisper])"),
+    "align": ("word alignment", "pip install 'reelforge[align]'"),
+    "diarize": ("speaker diarization", "pip install 'reelforge[diarize]'"),
+    "clean": ("noise suppression", "pip install 'reelforge[clean]'"),
+    "reframe": ("auto-reframe (YOLO)", "pip install 'reelforge[reframe]'"),
+    "llm": ("LLM planning (optional)", "run Ollama/llama.cpp locally, or set OPENAI_API_KEY"),
+    "web": ("web UI server", "pip install 'reelforge[web]'"),
+    "desktop": ("desktop window", "pip install 'reelforge[desktop]'"),
+    "disk": ("disk space for renders", "free up space in the work directory"),
+}
+
+
+@dataclass
+class Check:
+    key: str
+    status: str
+    detail: str = ""
+    extra: dict = field(default_factory=dict)
+
+    @property
+    def label(self) -> str:
+        return REQUIREMENTS.get(self.key, (self.key, ""))[0]
+
+    @property
+    def hint(self) -> str:
+        return REQUIREMENTS.get(self.key, ("", ""))[1]
+
+    def as_dict(self) -> dict:
+        return {
+            "key": self.key,
+            "label": self.label,
+            "status": self.status,
+            "detail": self.detail,
+            "hint": self.hint if self.status != OK else "",
+            "extra": self.extra,
+        }
+
+
+def _module(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _binary(name: str) -> str | None:
+    # Bundled builds ship FFmpeg next to the executable (or in _internal/), so
+    # that is checked first — the packaged app must not silently depend on a
+    # system install it was built to avoid needing. Mirrors engine.ffmpeg._find,
+    # otherwise `doctor` reports a different binary than the renderer uses.
+    from .engine.ffmpeg import _bundled_candidates  # local import: cheap + avoids cycles
+
+    for cand in _bundled_candidates(name):
+        if cand.is_file():
+            return str(cand)
+    override = os.environ.get("REELFORGE_" + name.upper())
+    if override and Path(override).expanduser().is_file():
+        return str(Path(override).expanduser())
+    return shutil.which(name)
+
+
+def _run(cmd: list[str], *, timeout: float = 10.0) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+        )
+        return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 127, str(exc)
+
+
+def check_ffmpeg() -> list[Check]:
+    out: list[Check] = []
+    exe = _binary("ffmpeg")
+    if not exe:
+        out.append(Check("ffmpeg", MISSING, "not found on PATH or next to the app"))
+        out.append(Check("libass", MISSING, "FFmpeg is missing"))
+        # ffprobe is reported regardless: `probe`/`render` need it directly and
+        # a user who installs only ffmpeg should still see it listed.
+        probe = _binary("ffprobe")
+        out.append(Check("ffprobe", OK if probe else MISSING,
+                         probe or "not found next to ffmpeg"))
+        return out
+    rc, text = _run([exe, "-hide_banner", "-filters"])
+    filters = text if rc == 0 else ""
+    version = ""
+    rc2, vtext = _run([exe, "-hide_banner", "-version"])
+    if rc2 == 0 and vtext:
+        version = vtext.splitlines()[0].strip()
+    out.append(
+        Check(
+            "ffmpeg",
+            OK if rc == 0 else DEGRADED,
+            version or "version unknown",
+            {"path": exe, "filters_ok": rc == 0},
+        )
+    )
+    has_ass = any(line.split()[1:2] == ["ass"] for line in filters.splitlines())
+    out.append(
+        Check(
+            "libass",
+            OK if has_ass else MISSING,
+            "ass filter present" if has_ass else "this FFmpeg build has no 'ass' filter",
+        )
+    )
+    probe = _binary("ffprobe")
+    out.append(
+        Check("ffprobe", OK if probe else MISSING, probe or "not found next to ffmpeg")
+    )
+    return out
+
+
+def check_asr() -> list[Check]:
+    out: list[Check] = []
+    backends: list[str] = []
+    if _module("faster_whisper"):
+        backends.append("faster-whisper")
+    if _module("whisperx"):
+        backends.append("whisperx")
+    has_transformers = _module("transformers") and _module("torch")
+    if has_transformers:
+        backends.append("voxtral")
+    if backends:
+        out.append(Check("asr", OK, ", ".join(backends) + " available", {"backends": backends}))
+    else:
+        out.append(
+            Check(
+                "asr",
+                MISSING,
+                "no ASR backend importable "
+                f"(transformers={'yes' if _module('transformers') else 'no'}, "
+                f"torch={'yes' if _module('torch') else 'no'})",
+            )
+        )
+    if _module("torchaudio") or _module("ctc_forced_aligner") or _module("whisperx"):
+        out.append(Check("align", OK, "word alignment available"))
+    else:
+        out.append(Check("align", DEGRADED, "no forced aligner; using ASR timestamps"))
+    out.append(
+        Check(
+            "diarize",
+            OK if _module("whisperx") else MISSING,
+            "whisperx" if _module("whisperx") else "whisperx not importable",
+        )
+    )
+    out.append(
+        Check(
+            "clean",
+            OK if _module("df.enhance") or _module("deepfilternet") else MISSING,
+            "DeepFilterNet" if _module("df.enhance") or _module("deepfilternet") else "DeepFilterNet not installed",
+        )
+    )
+    out.append(
+        Check(
+            "reframe",
+            OK if _module("ultralytics") else MISSING,
+            "ultralytics" if _module("ultralytics") else "ultralytics (YOLO) not installed",
+        )
+    )
+    return out
+
+
+def check_llm() -> Check:
+    """Report the configured/discovered local LLM without blocking on network."""
+    from .engine.llm import discover_providers  # local import: keeps startup cheap
+
+    try:
+        providers = discover_providers(timeout=0.4)
+    except Exception as exc:  # noqa: BLE001 - a probe must never raise
+        # No endpoint and no API key is the normal offline case, not an error.
+        if os.environ.get("OPENAI_API_KEY"):
+            return Check("llm", OK, "OPENAI_API_KEY is set")
+        if os.environ.get("REELFORGE_LLM_URL"):
+            return Check("llm", OK, "REELFORGE_LLM_URL is set", {"detail": str(exc)})
+        return Check("llm", MISSING, "no local LLM answered (llama.cpp :8080, Ollama :11434)")
+    if providers:
+        names = ", ".join(sorted(p.name for p in providers))
+        return Check("llm", OK, f"found {names}", {"providers": sorted(p.name for p in providers)})
+    if os.environ.get("OPENAI_API_KEY"):
+        return Check("llm", OK, "OPENAI_API_KEY is set")
+    return Check("llm", MISSING, "no local endpoint answered (llama.cpp :8080, Ollama :11434)")
+
+
+def check_ui() -> list[Check]:
+    out: list[Check] = []
+    has_web = _module("fastapi") and _module("uvicorn")
+    out.append(
+        Check(
+            "web",
+            OK if has_web else MISSING,
+            "fastapi + uvicorn" if has_web else "fastapi/uvicorn missing",
+        )
+    )
+    has_view = _module("webview")
+    out.append(
+        Check(
+            "desktop",
+            OK if has_view else DEGRADED,
+            "native window (pywebview)" if has_view else "no pywebview — opens in the browser instead",
+        )
+    )
+    return out
+
+
+def check_disk(work_dir: Path | None = None) -> Check:
+    # Probe the directory the app will actually write to — for a packaged app
+    # that is the per-user data dir, not the install directory.
+    from . import config as _cfg
+
+    target = Path(work_dir or _cfg.default_work_dir())
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        probe = target / ".write-test"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        free = shutil.disk_usage(target).free / (1024**3)
+    except OSError as exc:
+        return Check("disk", MISSING, f"{target} is not writable: {exc}")
+    status = OK if free >= 2.0 else DEGRADED
+    return Check(
+        "disk",
+        status,
+        f"{free:.1f} GiB free in {target}",
+        {"path": str(target), "free_gb": round(free, 1)},
+    )
+
+
+def report(work_dir: Path | None = None) -> dict:
+    """The full environment report, as JSON-friendly data."""
+    from . import config as _cfg
+
+    work_dir = work_dir or _cfg.default_work_dir()
+    checks: list[Check] = []
+    checks.extend(check_ffmpeg())
+    checks.extend(check_asr())
+    checks.append(check_llm())
+    checks.extend(check_ui())
+    checks.append(check_disk(work_dir))
+
+    blocking = [c for c in checks if c.status == MISSING and c.key in {"ffmpeg", "ffprobe", "asr"}]
+    return {
+        "ready": not blocking,
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "checks": [c.as_dict() for c in checks],
+        "blocking": [c.key for c in blocking],
+    }
+
+
+def format_report(data: dict) -> str:
+    """Human-readable `reelforge doctor` output."""
+    lines = [
+        f"ReelForge environment ({data['python']} on {data['platform']})"
+        + ("  [packaged build]" if data.get("frozen") else ""),
+        "",
+    ]
+    # ASCII only: the Windows console defaults to cp1252 and dies on ticks.
+    icon = {OK: "OK  ", MISSING: "MISS", DEGRADED: "WARN"}
+    for c in data["checks"]:
+        lines.append(f" [{icon.get(c['status'], '??')}] {c['label']:<32} {c['detail']}")
+        if c.get("hint"):
+            lines.append(f"     -> {c['hint']}")
+    lines.append("")
+    if data["ready"]:
+        lines.append("Ready to edit. Missing optional rows only disable those features.")
+    else:
+        lines.append(f"Not ready — blocking: {', '.join(data['blocking'])}")
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":  # pragma: no cover - manual use
+    print(format_report(report()))
+    print(json.dumps(report(), indent=2))
