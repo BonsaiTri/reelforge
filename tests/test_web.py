@@ -199,3 +199,18 @@ def test_progress_and_elapsed_are_reported(tmp_path, monkeypatch):
     assert snap["progress"] == 1.0
     assert snap["elapsed"] >= 0.0
     assert "args" in snap
+
+
+def test_options_come_from_the_cli_tables(tmp_path, monkeypatch):
+    """/api/options must not hard-code what the CLI validates against."""
+    from reelforge import cli
+    from reelforge.config import ASR_BACKENDS, ASR_QUALITIES, SUBTITLE_ENGINES
+    from reelforge.engine.captions import PRESET_DIR
+
+    client = _client(tmp_path, monkeypatch)
+    o = client.get("/api/options").json()
+    assert o["profiles"] == list(cli.PROFILES)
+    assert o["subtitle_engines"] == list(SUBTITLE_ENGINES)
+    assert o["asr_qualities"] == list(ASR_QUALITIES)
+    assert o["asr_backends"] == list(ASR_BACKENDS)
+    assert o["presets"] == sorted(q.stem for q in PRESET_DIR.glob("*.json"))

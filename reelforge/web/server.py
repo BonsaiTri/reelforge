@@ -231,20 +231,27 @@ def create_app(
 
     @app.get("/api/options")
     def options() -> dict:
-        """Everything the UI needs to build its form, from the real defaults."""
-        from ..config import ASR_BACKENDS, FeatureSettings
+        """Everything the UI needs to build its form, from the real defaults.
+
+        Read from the same tables the CLI validates against — a hard-coded list
+        here drifts, and the drift shows up as a form that offers a preset the
+        backend rejects.
+        """
+        from ..cli import PROFILES
+        from ..config import ASR_BACKENDS, ASR_QUALITIES, SUBTITLE_ENGINES, FeatureSettings
+        from ..engine.captions import PRESET_DIR
         from ..format import FORMATS
 
         settings = FeatureSettings.from_env()
         return {
             "modes": ["short", "longform"],
             "aspects": ["source", "16:9", "9:16", "1:1", "4:5", "4:3"],
-            "profiles": ["gaming", "talking", "generic", "vertical-short"],
-            "presets": ["gaming-hud", "doc-clean", "shorts-punchy"],
-            "subtitle_engines": ["ass", "hyperframes"],
+            "profiles": list(PROFILES),
+            "presets": sorted(q.stem for q in PRESET_DIR.glob("*.json")),
+            "subtitle_engines": list(SUBTITLE_ENGINES),
             "asr_backends": list(ASR_BACKENDS),
-            "default_asr_backend": FeatureSettings.from_env().asr_backend,
-            "asr_qualities": ["high", "balanced", "fast"],
+            "default_asr_backend": settings.asr_backend,
+            "asr_qualities": list(ASR_QUALITIES),
             "framings": sorted(FORMATS),
             "features": {
                 "clean_audio": bool(settings.clean_audio),
