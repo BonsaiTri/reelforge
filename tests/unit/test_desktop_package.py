@@ -358,3 +358,24 @@ def test_source_fallback_keeps_serving(monkeypatch, tmp_path):
     with pytest.raises(Stop):
         desktop.main([])
     assert opened and opened[0].startswith("http://127.0.0.1:")
+
+
+def test_no_build_reuses_the_bundle(monkeypatch, tmp_path):
+    """An installer build must not wipe the FFmpeg staged next to the exe."""
+    monkeypatch.setattr(package, "DIST", tmp_path)
+    monkeypatch.setattr(package, "BUILD", tmp_path)
+    exe = tmp_path / "ReelForge" / ("ReelForge.exe" if __import__("os").name == "nt" else "ReelForge")
+    exe.parent.mkdir(parents=True)
+    exe.write_text("x", encoding="utf-8")
+
+    def boom(**kw):
+        raise AssertionError("build_app must not run with --no-build")
+
+    monkeypatch.setattr(package, "build_app", boom)
+    art = tmp_path / "art"
+    art.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(package, "make_linux_bundles", lambda *a, **k: [art])
+    monkeypatch.setattr(package, "make_macos_dmg", lambda *a, **k: art)
+    monkeypatch.setattr(package, "make_windows_installer", lambda *a, **k: art)
+
+    assert package.main([package.host_target(), "--no-build", "--skip-ffmpeg", "--skip-test"]) == 0

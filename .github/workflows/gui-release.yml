@@ -113,17 +113,20 @@ jobs:
           kill "$server_pid" 2>/dev/null || true
 
       # ---- installers -----------------------------------------------------
+      # --no-build: the bundle above already passed the gates and has FFmpeg
+      # staged into bin/; rebuilding would wipe it and ship an installer with
+      # no FFmpeg at all.
       - name: Installer (Windows)
         if: runner.os == 'Windows'
-        run: uv run python -m reelforge.package windows
+        run: uv run python -m reelforge.package windows --no-build --skip-ffmpeg
 
       - name: Installer (macOS)
         if: runner.os == 'macOS'
-        run: uv run python -m reelforge.package macos
+        run: uv run python -m reelforge.package macos --no-build --skip-ffmpeg
 
       - name: Installer (Linux)
         if: runner.os == 'Linux'
-        run: uv run python -m reelforge.package linux
+        run: uv run python -m reelforge.package linux --no-build --skip-ffmpeg
 
       - name: Verify the installer artifact exists
         shell: bash

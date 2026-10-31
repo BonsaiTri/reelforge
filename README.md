@@ -440,7 +440,8 @@ with libass; without it the card says so before you wait for a render.
 `python -m reelforge.package ffmpeg`, so the installed app does **not** depend on
 a system FFmpeg — the engine looks next to the executable first, then
 `REELFORGE_FFMPEG`, then `PATH`. `--skip-ffmpeg` leaves them out for a smaller
-build.
+build, and `--no-build` packages an existing bundle instead of rebuilding it
+(a rebuild replaces `dist/ReelForge/` and would drop the staged FFmpeg).
 
 Every build self-tests before it is packaged: the bundle is started with
 `--no-window --exit-when-ready`, must print a live URL, and `GET /`,

@@ -473,6 +473,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--skip-ffmpeg", action="store_true", help="use the system FFmpeg")
     parser.add_argument("--skip-test", action="store_true", help="do not start the built app")
+    parser.add_argument(
+        "--no-build",
+        action="store_true",
+        help="package the bundle from `package app` as-is instead of rebuilding "
+        "(a rebuild wipes the staged bin/ffmpeg)",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -486,16 +492,24 @@ def main(argv: list[str] | None = None) -> int:
         # "all" builds the app too — it used to skip straight to the installer
         # step and die with UnboundLocalError on `exe`.
         if target in ("app", "windows", "macos", "linux", "all"):
-            exe = build_app()
-            if not args.skip_test:
-                self_test(exe)
-                verify_endpoints(exe)
-            artifacts.append(exe)
-            if not args.skip_ffmpeg:
-                try:
-                    fetch_ffmpeg()
-                except (PackageError, OSError) as exc:
-                    log(f"FFmpeg staging skipped: {exc}")
+            if args.no_build:
+                # Rebuilding here replaces dist/ReelForge wholesale, silently
+                # discarding the bin/ffmpeg staged by a previous `package
+                # ffmpeg` — the installer then ships without FFmpeg and every
+                # render falls back to whatever is on PATH (or fails).
+                exe = app_exe()
+                log(f"reusing {exe}")
+            else:
+                exe = build_app()
+                if not args.skip_test:
+                    self_test(exe)
+                    verify_endpoints(exe)
+                artifacts.append(exe)
+                if not args.skip_ffmpeg:
+                    try:
+                        fetch_ffmpeg()
+                    except (PackageError, OSError) as exc:
+                        log(f"FFmpeg staging skipped: {exc}")
 
         # `all` means "everything this host can build" — running the macOS
         # branch on Windows just raised "must run on macOS" after a 10-minute
