@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import unittest
 
-from reelforge.core.captions import (
+from reelforge.engine.captions import (
     Style,
     _display,
     _sep,
@@ -18,7 +18,7 @@ from reelforge.core.captions import (
     layout_for,
     to_ass,
 )
-from reelforge.stages.transcribe import Word
+from reelforge.engine.transcribe import Word
 
 SPEECH = (
     "Hey everyone welcome back to the channel today I am going to show you three "

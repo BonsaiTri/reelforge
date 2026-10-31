@@ -18,10 +18,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..core.format import Format
-from ..core.llm import LLM
-from ..stages.transcribe import Transcript
-from ..stages.trim import Span, speech_ratio
+from ..format import Format
+from .llm import LLM
+from .transcribe import Transcript
+from .trim import Span, speech_ratio
 
 MAX_BLOCK_CHARS = 4500
 

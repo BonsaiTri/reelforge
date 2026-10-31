@@ -8,9 +8,9 @@ import sys
 import time
 from pathlib import Path
 
-from .backends.ffmpeg_render import ASPECTS
-from .core.cache import Cache
-from .core.captions import Style, build_cues, to_ass, to_plain, to_srt
+from .engine.render import ASPECTS
+from .engine.cache import Cache
+from .engine.captions import Style, build_cues, to_ass, to_plain, to_srt
 
 
 # --------------------------------------------------------------------------
@@ -41,7 +41,7 @@ def _tick(label: str):
 # probe
 # --------------------------------------------------------------------------
 def cmd_probe(args) -> int:
-    from .core import probe
+    from .engine import media as probe
 
     media = probe.load(args.file)
     rows = [
@@ -66,8 +66,8 @@ def cmd_probe(args) -> int:
 # transcribe
 # --------------------------------------------------------------------------
 def cmd_transcribe(args) -> int:
-    from .core import probe
-    from .stages import transcribe as stt
+    from .engine import media as probe
+    from .engine import transcribe as stt
 
     cache = Cache.default()
     t = _tick("probe")
@@ -98,9 +98,9 @@ def cmd_transcribe(args) -> int:
 # caption
 # --------------------------------------------------------------------------
 def cmd_caption(args) -> int:
-    from .backends import ffmpeg_render
-    from .core import probe
-    from .stages import transcribe as stt
+    from .engine import render as ffmpeg_render
+    from .engine import media as probe
+    from .engine import transcribe as stt
 
     cache = Cache.default()
     src = Path(args.file).expanduser().resolve()
@@ -139,7 +139,7 @@ def cmd_caption(args) -> int:
     t(f"{len(tr.words)} words")
 
     play_res = (media.width, media.height)
-    from .core.captions import layout_for
+    from .engine.captions import layout_for
 
     lay = layout_for(style, play_res)
 
@@ -205,9 +205,9 @@ def _prepare(args, cache, fmt):
     """Everything before the LLM: probe -> transcribe -> (signals | silence)."""
     from types import SimpleNamespace
 
-    from .core import probe
-    from .stages import transcribe as stt
-    from .stages import trim as trim_mod
+    from .engine import media as probe
+    from .engine import transcribe as stt
+    from .engine import trim as trim_mod
 
     t = _tick("probe")
     media = probe.load(args.file, cache)
@@ -227,8 +227,8 @@ def _prepare(args, cache, fmt):
 
     needs_signals = args.format != "longform" or True  # hints help every long edit
     if needs_signals:
-        from .stages import proxy as proxy_mod
-        from .stages import signals as sig_mod
+        from .engine import proxy as proxy_mod
+        from .engine import signals as sig_mod
 
         t = _tick("analysis proxy")
         proxy = proxy_mod.analysis_proxy(media, cache)
@@ -240,8 +240,8 @@ def _prepare(args, cache, fmt):
         ctx.signals = signals
 
     if fmt.is_short:
-        from .stages import candidates as cand_mod
-        from .stages import scenes as scenes_mod
+        from .engine import candidates as cand_mod
+        from .engine import scenes as scenes_mod
 
         t = _tick("scene detection")
         scenes = scenes_mod.detect(proxy, cache=cache)
@@ -280,7 +280,7 @@ def _prepare(args, cache, fmt):
 
 def _write_subtitles(cache, ctx, edl, style, out_w, out_h, src_name):
     """Captions for the finished timeline + chapter cards, in one directory."""
-    from .core import captions as cap
+    from .engine import captions as cap
 
     wd = cache.dir_for(
         "edl-subtitles",
@@ -302,11 +302,11 @@ def _write_subtitles(cache, ctx, edl, style, out_w, out_h, src_name):
 
 
 def cmd_edit(args) -> int:
-    from .backends import ffmpeg_render
-    from .core import format as fmt_mod
-    from .core.edl import outline
-    from .core.llm import LLM
-    from .stages import director
+    from .engine import render as ffmpeg_render
+    from . import format as fmt_mod
+    from .edl import outline
+    from .engine.llm import LLM
+    from .engine import director
 
     cache = Cache.default()
     fmt = fmt_mod.get(args.format, target=args.target)
@@ -385,11 +385,11 @@ def cmd_edit(args) -> int:
 
 
 def cmd_render(args) -> int:
-    from .backends import ffmpeg_render
-    from .core import format as fmt_mod
-    from .core import probe
-    from .core.edl import Edl, outline
-    from .stages import transcribe as stt
+    from .engine import render as ffmpeg_render
+    from . import format as fmt_mod
+    from .engine import media as probe
+    from .edl import Edl, outline
+    from .engine import transcribe as stt
 
     cache = Cache.default()
     edl = Edl.load(args.edl)
@@ -417,7 +417,7 @@ def cmd_render(args) -> int:
         style = Style.load(style_name)
         audio = stt.extract_audio(media, cache)
         transcript = stt.transcribe(audio, cache=cache, model=args.model, language=args.lang)
-        from .core import captions as cap
+        from .engine import captions as cap
 
         wd = cache.dir_for(
             "edl-subtitles",
@@ -458,7 +458,7 @@ def cmd_render(args) -> int:
 
 
 def cmd_candidates(args) -> int:
-    from .core import format as fmt_mod
+    from . import format as fmt_mod
 
     cache = Cache.default()
     fmt = fmt_mod.get("short")
@@ -471,7 +471,7 @@ def cmd_candidates(args) -> int:
 # parser
 # --------------------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
-    from .stages.transcribe import DEFAULT_MODEL
+    from .engine.transcribe import DEFAULT_MODEL
 
     p = argparse.ArgumentParser(
         prog="reelforge",

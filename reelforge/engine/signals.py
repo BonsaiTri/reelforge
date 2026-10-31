@@ -14,8 +14,8 @@ from pathlib import Path
 
 import numpy as np
 
-from ..core import ff
-from ..core.cache import Cache
+from . import ffmpeg as ff
+from .cache import Cache
 
 ANALYSIS_HZ = 10.0
 _MOTION_W, _MOTION_H = 160, 90

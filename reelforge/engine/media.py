@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
 
-from . import ff
+from . import ffmpeg as ff
 from .cache import Cache
 
 

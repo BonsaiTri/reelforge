@@ -6,8 +6,8 @@ import json
 import math
 from pathlib import Path
 
-from ..core import ff
-from ..core.cache import Cache
+from . import ffmpeg as ff
+from .cache import Cache
 
 ASPECTS: dict[str, tuple[int, int] | None] = {
     "source": None,

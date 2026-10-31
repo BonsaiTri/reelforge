@@ -13,8 +13,8 @@ from pathlib import Path
 
 import numpy as np
 
-from ..core.cache import Cache
-from ..stages.transcribe import Word
+from .cache import Cache
+from .transcribe import Word
 
 FILLERS = {
     "um", "uh", "erm", "er", "ah", "eh", "hmm", "mm", "uhh", "umm",

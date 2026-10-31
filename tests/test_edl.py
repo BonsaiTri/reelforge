@@ -9,8 +9,8 @@ from __future__ import annotations
 import json
 import unittest
 
-from reelforge.core.edl import from_obj, outline
-from reelforge.core.llm import LLM, Provider, extract_json
+from reelforge.edl import from_obj, outline
+from reelforge.engine.llm import LLM, Provider, extract_json
 
 SOURCE = {"path": "x.mp4", "duration": 600.0, "width": 1920, "height": 1080, "fps": 30.0}
 
@@ -116,7 +116,7 @@ class RepairLoop(unittest.TestCase):
         calls = {"n": 0}
 
         def fake_chat(messages, **kw):
-            from reelforge.core.llm import Result
+            from reelforge.engine.llm import Result
 
             i = calls["n"]
             calls["n"] += 1
@@ -133,7 +133,7 @@ class RepairLoop(unittest.TestCase):
         calls = {"n": 0}
 
         def fake_chat(messages, **kw):
-            from reelforge.core.llm import Result
+            from reelforge.engine.llm import Result
 
             i = calls["n"]
             calls["n"] += 1
@@ -150,7 +150,7 @@ class RepairLoop(unittest.TestCase):
         self.assertEqual(calls["n"], 2)
 
     def test_gives_up_loudly(self) -> None:
-        from reelforge.core.llm import LLMError, Result
+        from reelforge.engine.llm import LLMError, Result
 
         llm = LLM(providers=[Provider("fake", "http://127.0.0.1:9", model="m")])
         llm.chat = lambda messages, **kw: Result(text="nope", provider="fake", model="m")  # type: ignore[assignment]

@@ -16,14 +16,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ..core.edl import Clip, Edl, Section, from_obj
-from ..core.format import Format
-from ..core.llm import LLM
-from ..stages import outline as outline_mod
-from ..stages import trim as trim_mod
-from ..stages.candidates import Candidate
-from ..stages.transcribe import Transcript
-from ..stages.trim import Span
+from ..edl import Clip, Edl, Section, from_obj
+from ..format import Format
+from .llm import LLM
+from . import outline as outline_mod
+from . import trim as trim_mod
+from .candidates import Candidate
+from .transcribe import Transcript
+from .trim import Span
 
 SYSTEM = """You are a senior short-form video editor. You are given ranked candidate \
 clip windows from one long source video, with timestamped transcript text.

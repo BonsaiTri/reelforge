@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..core.cache import Cache
+from .cache import Cache
 
 
 def detect(

@@ -12,9 +12,9 @@ from pathlib import Path
 
 import numpy as np
 
-from ..core.cache import Cache
-from ..stages.signals import Signals
-from ..stages.transcribe import Transcript
+from .cache import Cache
+from .signals import Signals
+from .transcribe import Transcript
 
 # How much each signal counts, per content type.
 PROFILES: dict[str, dict[str, float]] = {

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..core import ff
-from ..core.cache import Cache
+from . import ffmpeg as ff
+from .cache import Cache
 
 ANALYSIS_FPS = 10
 ANALYSIS_HEIGHT = 360

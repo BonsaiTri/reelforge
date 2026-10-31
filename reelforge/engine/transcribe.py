@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..core.cache import Cache
+from .cache import Cache
 
 DEFAULT_MODEL = "mlx-community/whisper-large-v3-turbo"
 
@@ -38,7 +38,7 @@ class Transcript:
 
 def extract_audio(media, cache: Cache) -> Path:
     """Mono 16 kHz PCM: the only format every ASR model accepts identically."""
-    from ..core import ff
+    from . import ffmpeg as ff
 
     if not media.has_audio:
         raise ValueError(f"{media.path.name}: file has no audio track, nothing to transcribe")
