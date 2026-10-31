@@ -234,3 +234,47 @@ def test_linux_bundles_name_matches_control(tmp_path, monkeypatch):
     assert f"Version: {package.VERSION}" in control
     # The tarball is produced before the deb, so it must already exist.
     assert (tmp_path / f"ReelForge-{package.VERSION}-linux-x86_64.tar.gz").is_file()
+
+
+def test_host_target_matches_platform():
+    import os
+    import sys
+
+    target = package.host_target()
+    if os.name == "nt":
+        assert target == "windows"
+    elif sys.platform == "darwin":
+        assert target == "macos"
+    else:
+        assert target == "linux"
+    assert target in {"windows", "macos", "linux"}
+
+
+def test_all_is_scoped_to_this_host(monkeypatch, tmp_path):
+    """`all` must not try to build another OS's installer (that aborted a build)."""
+    calls = []
+    monkeypatch.setattr(package, "DIST", tmp_path)
+    monkeypatch.setattr(package, "BUILD", tmp_path)
+    monkeypatch.setattr(package, "build_app", lambda **kw: tmp_path / "ReelForge")
+    (tmp_path / "ReelForge").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(package, "fetch_ffmpeg", lambda *a, **k: tmp_path)
+    monkeypatch.setattr(package, "write_checksums", lambda paths: tmp_path / "SHA256SUMS.txt")
+    def _fake(name):
+        def build(*a, **k):
+            calls.append(name)
+            out = tmp_path / "art"
+            out.write_text("x", encoding="utf-8")
+            return out
+
+        return build
+
+    for name in ("make_windows_installer", "make_macos_dmg", "make_linux_bundles"):
+        monkeypatch.setattr(package, name, _fake(name))
+
+    assert package.main(["all", "--skip-test", "--skip-ffmpeg"]) == 0
+    expected = {
+        "windows": "make_windows_installer",
+        "macos": "make_macos_dmg",
+        "linux": "make_linux_bundles",
+    }[package.host_target()]
+    assert calls == [expected]

@@ -413,6 +413,13 @@ def make_linux_bundles(app_dir: Path) -> list[Path]:
     return out
 
 
+def host_target() -> str:
+    """The installer target this machine can build (never cross-compiled)."""
+    if os.name == "nt":
+        return "windows"
+    return "macos" if sys.platform == "darwin" else "linux"
+
+
 def app_exe() -> Path:
     """Path to the built executable for the current platform."""
     name = APP_NAME + (".exe" if os.name == "nt" else "")
@@ -458,7 +465,9 @@ def main(argv: list[str] | None = None) -> int:
             fetch_ffmpeg()
             return 0
 
-        if target in ("app", "windows", "macos", "linux"):
+        # "all" builds the app too — it used to skip straight to the installer
+        # step and die with UnboundLocalError on `exe`.
+        if target in ("app", "windows", "macos", "linux", "all"):
             exe = build_app()
             if not args.skip_test:
                 self_test(exe)
@@ -470,24 +479,29 @@ def main(argv: list[str] | None = None) -> int:
                 except (PackageError, OSError) as exc:
                     log(f"FFmpeg staging skipped: {exc}")
 
-        if target in ("windows", "all"):
+        # `all` means "everything this host can build" — running the macOS
+        # branch on Windows just raised "must run on macOS" after a 10-minute
+        # build, losing the Windows installer it had already produced.
+        wanted = {host_target()} if target == "all" else {target}
+        if "windows" in wanted:
             win = make_windows_installer(exe.parent)
             artifacts.append(win)
-            if not args.skip_test:
-                log(f"installer built: {win} ({win.stat().st_size / 1048576:.1f} MB)")
-        if target in ("macos", "all"):
+            log(f"installer built: {win} ({win.stat().st_size / 1048576:.1f} MB)")
+        if "macos" in wanted:
             artifacts.append(make_macos_dmg(exe.parent))
-        if target in ("linux", "all"):
+        if "linux" in wanted:
             artifacts.extend(make_linux_bundles(exe.parent))
 
         if target == "onefile":
             exe = build_app(onefile=True)
             if not args.skip_test:
                 self_test(exe)
+                verify_endpoints(exe)
             artifacts.append(exe)
+            log("note: a onefile build carries no bin/ffmpeg; it uses the system FFmpeg")
 
         if target == "all":
-            write_checksums(artifacts)
+            write_checksums([p for p in artifacts if p.is_file()])
         log("done: " + ", ".join(p.name for p in artifacts if p.is_file()))
         return 0
     except PackageError as exc:

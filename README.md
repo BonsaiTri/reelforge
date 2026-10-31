@@ -486,6 +486,13 @@ worker pool, each in its own `work/<job>/` directory; upload size is capped
 (`REELFORGE_MAX_UPLOAD_MB`, default 2048). The server reuses `pipeline.run`
 — no duplicated editing logic.
 
+The GUI uses the same API plus three read-only helpers: `GET /health`
+(liveness probe used before opening a window), `GET /api/options` (the exact
+backend default sets, so the dropdowns can never drift from the CLI) and
+`GET /api/doctor` (the environment report as JSON). `GET /jobs` lists recent
+jobs newest-first. `/jobs/{id}` also reports `progress`, `elapsed` and the
+resolved `args`, which is what drives the progress bar.
+
 ## License
 
 See the upstream project's license terms; no license file is bundled in this tree.
