@@ -1,0 +1,32 @@
+name: Real-ASR integration (opt-in)
+
+# Separate opt-in integration job: downloads the Voxtral model and runs the
+# real transcription path. Never runs on ordinary pushes/PRs.
+on:
+  workflow_dispatch:
+
+env:
+  REELFORGE_IT: "1"
+
+jobs:
+  voxtral:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+
+      - name: Install FFmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: Sync dependencies (dev + asr stack)
+        run: uv sync --no-install-project --extra dev --extra asr
+
+      - name: Run integration tests (downloads Voxtral once)
+        run: uv run pytest -q -m integration tests/test_voxtral_integration.py

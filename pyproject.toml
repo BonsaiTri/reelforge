@@ -25,9 +25,10 @@ web = [
     "uvicorn>=0.30",
     "python-multipart>=0.0.9",
 ]
-# Development / testing.
+# Development / testing (httpx: Starlette TestClient for web API tests).
 dev = [
     "pytest>=8.0",
+    "httpx>=0.27",
 ]
 
 [project.scripts]
@@ -37,5 +38,10 @@ reelforge = "reelforge.cli:main"
 packages = ["reelforge"]
 
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling"
+requires = ["hatchling>=1.33"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+markers = [
+    "integration: opt-in real-model tests (REELFORGE_IT=1)",
+]

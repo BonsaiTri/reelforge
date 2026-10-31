@@ -121,7 +121,7 @@ packaging + CI). Feature phases after that:
 | F1 | overlay comps (Revideo / Motion Canvas) + transparent compositing |
 | F2 | TTS voiceover + music ducking |
 | F3 | subject-tracking auto-reframe to 9:16 |
-| F4 | FastAPI job API + review UI, `.otio` / OpenReel export |
+| F4 | review UI, `.otio` / OpenReel export (job API shipped in Phase D) |
 
 ---
 

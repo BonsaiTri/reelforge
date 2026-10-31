@@ -125,6 +125,44 @@ uv run pytest            # offline, deterministic: fake LLM/ASR + synthetic medi
 uv run python -m reelforge --help
 ```
 
+## Build & distribution
+
+- **wheel / sdist** — `uv build` (or `make build`); artifacts in `dist/`.
+- **Standalone executable (PyInstaller)** — `make app` (onedir, primary) or
+  `make app-onefile`. On Windows, `scripts/build.ps1 -Target app` validates
+  Python + uv, builds, and smoke-tests `dist\reelforge\reelforge.exe --help`.
+  No cross-compilation: `make build-windows|build-macos|build-linux` each
+  refuse to run on the wrong host.
+- The bundle never includes Voxtral weights, the HF cache, API keys, user
+  config, or work dirs. The ASR stack (torch/transformers/…) is collected
+  into the bundle **only if it is installed in the build environment**
+  (`uv sync --extra asr` before building); the CLI itself never needs it for
+  probe/plan/render-existing-EDL paths.
+- **FFmpeg is an external prerequisite** — install a libass build and keep it
+  on `PATH` (Windows: gyan.dev `ffmpeg-full`; macOS: `brew install
+  ffmpeg-full`, keg-only — the resolver prefers
+  `/opt/homebrew/opt/ffmpeg-full/bin`; Linux: `apt install ffmpeg`). Override
+  with `REELFORGE_FFMPEG` / `REELFORGE_FFPROBE`.
+- CI (`.github/workflows/ci.yml`) runs the same flow on Ubuntu, macOS, and
+  Windows: unit tests (offline, mocked backends), `uv build`, PyInstaller
+  onedir, `--help` smoke, artifact upload. Real-ASR integration tests are a
+  separate opt-in `workflow_dispatch` job — ordinary CI never downloads the
+  Voxtral model.
+
+## Optional: job API (web)
+
+```bash
+uv sync --extra web
+uv run python -m reelforge.web.server    # 127.0.0.1:8787 (REELFORGE_WEB_HOST/PORT)
+```
+
+`POST /run` (multipart upload + Form fields) → job id; `GET /jobs/{id}` for
+status/stage/log; `GET /edl/{id}` and `GET /preview/{id}` for artifacts;
+`POST /jobs/{id}/cancel` for graceful cancellation. Jobs run in a bounded
+worker pool, each in its own `work/<job>/` directory; upload size is capped
+(`REELFORGE_MAX_UPLOAD_MB`, default 2048). The server reuses `pipeline.run`
+— no duplicated editing logic.
+
 ## License
 
 See the upstream project's license terms; no license file is bundled in this tree.
