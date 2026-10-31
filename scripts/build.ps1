@@ -7,13 +7,16 @@
   FFmpeg is an external prerequisite — it is never bundled.
 
 .PARAMETER Target
-  build | app | app-onefile | test | clean
+  build | app | app-onefile | desktop | installer | test | clean
+
+  desktop   the GUI app bundle (dist\ReelForge) + bundled FFmpeg, self-tested
+  installer the one-click installer for this machine (dist\ReelForge-Setup-*.exe)
 
 .EXAMPLE
   .\scripts\build.ps1 -Target build
 #>
 param(
-    [ValidateSet("build", "app", "app-onefile", "test", "clean")]
+    [ValidateSet("build", "app", "app-onefile", "desktop", "installer", "test", "clean")]
     [string]$Target = "build"
 )
 
@@ -54,7 +57,7 @@ if (-not $uv) {
 Step "Synchronizing dependencies"
 & uv sync --no-install-project --extra dev
 if ($LASTEXITCODE -ne 0) { Write-Error "uv sync failed."; exit 1 }
-if ($Target -eq "app" -or $Target -eq "app-onefile") {
+if ($Target -in @("app", "app-onefile", "desktop", "installer")) {
     & uv pip install pyinstaller
     if ($LASTEXITCODE -ne 0) { Write-Error "failed to install pyinstaller."; exit 1 }
 }
@@ -82,12 +85,38 @@ switch ($Target) {
         & .\dist\reelforge.exe --help
         if ($LASTEXITCODE -ne 0) { Write-Error "smoke test failed."; exit 1 }
     }
+    "desktop" {
+        Step "Installing web + desktop extras"
+        & uv sync --extra web --extra desktop
+        if ($LASTEXITCODE -ne 0) { Write-Error "uv sync failed."; exit 1 }
+        Step "Building the desktop app + staging FFmpeg"
+        # The step that matters: this self-tests the bundle (starts it, requires
+        # a live URL, GETs /, /health, /api/options, /api/doctor). A bundle that
+        # starts but serves a blank window fails here instead of shipping.
+        & uv run python -m reelforge.package app
+        if ($LASTEXITCODE -ne 0) { Write-Error "desktop build failed."; exit 1 }
+    }
+    "installer" {
+        Step "Installing web + desktop + packaging extras"
+        & uv sync --extra web --extra desktop --extra package
+        if ($LASTEXITCODE -ne 0) { Write-Error "uv sync failed."; exit 1 }
+        Step "Building the desktop app, FFmpeg and the installer"
+        & uv run python -m reelforge.package windows
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "installer build failed. Inno Setup is required: winget install JRSoftware.InnoSetup"
+            exit 1
+        }
+        Step "Artifacts"
+        Get-ChildItem dist -File | Select-Object Name, @{N = "MB"; E = { [math]::Round($_.Length / 1MB, 1) } }
+    }
     "test" {
         Step "Running pytest"
         & uv run pytest -q
         if ($LASTEXITCODE -ne 0) { Write-Error "tests failed."; exit 1 }
     }
     "clean" {
+        Step "Stopping a running ReelForge (it locks dist\ReelForge)"
+        Get-Process ReelForge -ErrorAction SilentlyContinue | Stop-Process -Force
         Step "Cleaning build artifacts"
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue build, dist, reelforge.egg-info
     }
