@@ -1,0 +1,131 @@
+{
+  "source": {
+    "path": "/Users/bonsaitri/Downloads/Csgo is dumb p1.mp4",
+    "duration": 980.403039,
+    "fps": 30.0,
+    "width": 1920,
+    "height": 1080
+  },
+  "clips": [
+    {
+      "start": 194.8,
+      "end": 230.5,
+      "why": "",
+      "score": 2.0,
+      "text": ""
+    },
+    {
+      "start": 244.6,
+      "end": 252.3,
+      "why": "",
+      "score": 2.0,
+      "text": ""
+    },
+    {
+      "start": 449.0,
+      "end": 456.4,
+      "why": "",
+      "score": 2.0,
+      "text": ""
+    },
+    {
+      "start": 539.1,
+      "end": 561.8,
+      "why": "",
+      "score": 2.0,
+      "text": ""
+    },
+    {
+      "start": 660.6,
+      "end": 666.0,
+      "why": "",
+      "score": 2.0,
+      "text": ""
+    },
+    {
+      "start": 742.2,
+      "end": 760.1,
+      "why": "",
+      "score": 3.0,
+      "text": ""
+    },
+    {
+      "start": 820.2,
+      "end": 823.7,
+      "why": "",
+      "score": 3.0,
+      "text": ""
+    },
+    {
+      "start": 844.8,
+      "end": 875.7,
+      "why": "",
+      "score": 3.0,
+      "text": ""
+    },
+    {
+      "start": 884.2,
+      "end": 899.2,
+      "why": "",
+      "score": 3.0,
+      "text": ""
+    },
+    {
+      "start": 932.0,
+      "end": 947.9,
+      "why": "",
+      "score": 3.0,
+      "text": ""
+    },
+    {
+      "start": 955.8,
+      "end": 958.3,
+      "why": "",
+      "score": 3.0,
+      "text": ""
+    },
+    {
+      "start": 960.0,
+      "end": 961.6,
+      "why": "",
+      "score": 2.0,
+      "text": ""
+    }
+  ],
+  "output": {
+    "aspect": "source",
+    "width": 1920,
+    "height": 1080
+  },
+  "hook": "",
+  "title": "",
+  "rationale": "",
+  "mode": "longform",
+  "sections": [
+    {
+      "title": "Mostly dead-air CS:GO chatter with random tangents and repea",
+      "at": 0.0,
+      "duration": 3.2
+    },
+    {
+      "title": "Chaotic CS:GO stream chat \u2014 mostly incoherent mid-round tras",
+      "at": 35.7,
+      "duration": 3.2
+    },
+    {
+      "title": "Chaotic first-person shooter gameplay commentary with scatte",
+      "at": 50.8,
+      "duration": 3.2
+    },
+    {
+      "title": "A player rides a hot 'Tech 9' streak \u2014 one-tap mids, a self-",
+      "at": 78.9,
+      "duration": 3.2
+    },
+    {
+      "title": "A streamer decides to play one more game, brushes off a requ",
+      "at": 164.6,
+      "duration": 3.2
+    }
+  ]
+}

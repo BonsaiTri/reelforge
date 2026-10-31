@@ -1,0 +1,32 @@
+[project]
+name = "reelforge"
+version = "0.1.0"
+description = "Turn long videos into short-form or longform edits from a transcript."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "pillow>=10.0",
+    "scenedetect>=0.2.7",
+]
+
+[project.optional-dependencies]
+# Web job API (Phase D). Not required for the CLI.
+web = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+]
+# Development / testing.
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+reelforge = "reelforge.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["reelforge"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling"

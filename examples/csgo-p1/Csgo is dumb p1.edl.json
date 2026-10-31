@@ -1,0 +1,68 @@
+{
+  "source": {
+    "path": "/Users/bonsaitri/Downloads/Csgo is dumb p1.mp4",
+    "duration": 980.403039,
+    "fps": 30.0,
+    "width": 1920,
+    "height": 1080
+  },
+  "clips": [
+    {
+      "start": 410.3,
+      "end": 421.5,
+      "why": "Rage hook: he screams he's fucked up, demands the plant",
+      "score": 0.0,
+      "text": "You're fucked up, you're fucked up... Crack it, hurry up, go!"
+    },
+    {
+      "start": 160.8,
+      "end": 171.0,
+      "why": "Rage: he refuses to throw utility, round is slipping",
+      "score": 0.0,
+      "text": "I'm not throwing it! No not there you fucker! We're gonna lose this round!"
+    },
+    {
+      "start": 660.8,
+      "end": 667.0,
+      "why": "First flex: 'I pick you off like pigeons'",
+      "score": 0.0,
+      "text": "I pick you off like pigeons. Listen, I'm flashing you."
+    },
+    {
+      "start": 740.2,
+      "end": 748.5,
+      "why": "Tech 9 lands and he chants it OP",
+      "score": 0.0,
+      "text": "Tech 9 OP! Flash me out! Can I get this one tap mid?"
+    },
+    {
+      "start": 831.5,
+      "end": 837.0,
+      "why": "Showboating: shows off the new Tech 9",
+      "score": 0.0,
+      "text": "Just check out my Tech -9. I got my home coast."
+    },
+    {
+      "start": 880.5,
+      "end": 892.0,
+      "why": "Enemies 'getting shredded' while he cackles",
+      "score": 0.0,
+      "text": "They're just getting shredded. HA HA HA HA"
+    },
+    {
+      "start": 920.3,
+      "end": 939.0,
+      "why": "Closer: 'way too much fun,' he's going back in",
+      "score": 0.0,
+      "text": "This is way too much fun. I'm going back. Oh my god."
+    }
+  ],
+  "output": {
+    "aspect": "source",
+    "width": 1920,
+    "height": 1080
+  },
+  "hook": "Tech 9 OP: this game is way too much fun",
+  "title": "Tech 9 OP \u2014 Way Too Much Fun",
+  "rationale": "Cold-open on the 'you're fucked up' meltdown, run the utility chaos, then pivot at the Tech 9 reveal and ride the streak straight to the 'way too much fun' closer. Chaos, flex, shredded \u2014 no warm-up."
+}
