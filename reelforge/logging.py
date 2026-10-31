@@ -16,6 +16,7 @@ _file: Path | None = None
 _quiet: bool = False
 _verbose: bool = False
 _lock = None  # set in setup(); imported lazily (thread safety is cheap here)
+_listeners: list = []  # progress callbacks registered via on_progress()
 
 
 def setup(*, log_file: Path | None = None, quiet: bool | None = None, verbose: bool = False) -> None:
@@ -58,6 +59,14 @@ def get_logger(stage: str) -> StageLogger:
     return StageLogger(stage)
 
 
+def on_progress(callback) -> None:
+    """Register a progress event listener `callback(stage, msg)`.
+
+    The application layer (CLI, web worker) consumes the same structured
+    progress events this way; the engine never writes to stdout directly."""
+    _listeners.append(callback)
+
+
 def _emit(stage: str, msg: str, *, console_only: bool = False) -> None:
     if not _quiet:
         print(f"  [{stage}] {msg}", file=sys.stderr)
@@ -70,3 +79,8 @@ def _emit(stage: str, msg: str, *, console_only: bool = False) -> None:
         else:
             with open(_file, "a", encoding="utf-8") as fh:
                 fh.write(line)
+    for _cb in _listeners:
+        try:
+            _cb(stage, msg)
+        except Exception:
+            pass  # listeners must never break the engine

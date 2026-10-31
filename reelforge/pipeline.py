@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import threading
 import sys
 import time
 from dataclasses import dataclass, field
@@ -61,12 +62,13 @@ class CancelController:
     KeyboardInterrupt immediately (force kill).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, external: "threading.Event | None" = None) -> None:
         self.cancelled = False
+        self._external = external
         self._installed = False
 
     def check(self) -> None:
-        if self.cancelled:
+        if self.cancelled or (self._external is not None and self._external.is_set()):
             raise Cancelled()
 
     def _handler(self, signum, frame):  # noqa: ARG002
@@ -355,6 +357,7 @@ def run_short(
     no_captions: bool = False,
     crf: int = 18,
     quiet: bool = False,
+    cancel_event: "threading.Event | None" = None,
 ) -> tuple[Edl, Job]:
     """Highlight pipeline: probe -> transcribe -> proxy -> signals -> scenes
     -> candidates -> LLM plan -> EDL -> captions -> render."""
@@ -386,7 +389,7 @@ def run_short(
     log(f"probe {m.width}x{m.height} {m.duration:.1f}s {m.fps_float:.2f}fps")
     job.stage_done("probe")
 
-    with CancelController() as cancel:
+    with CancelController(cancel_event) as cancel:
         try:
             tr = _transcribe(
                 m, cache, backend=_backend_for(transcriber, model), model=model, language=language, log=log
@@ -470,6 +473,7 @@ def run_longform(
     no_captions: bool = False,
     crf: int = 18,
     quiet: bool = False,
+    cancel_event: "threading.Event | None" = None,
 ) -> tuple[Edl, Job]:
     """Longform pipeline: probe -> transcribe -> proxy -> signals -> silence
     analysis -> LLM outline plan -> EDL -> chapters/captions -> render."""
@@ -503,7 +507,7 @@ def run_longform(
     log(f"probe {m.width}x{m.height} {m.duration:.1f}s {m.fps_float:.2f}fps")
     job.stage_done("probe")
 
-    with CancelController() as cancel:
+    with CancelController(cancel_event) as cancel:
         try:
             tr = _transcribe(
                 m, cache, backend=_backend_for(transcriber, model), model=model, language=language, log=log
@@ -575,6 +579,7 @@ def render_from_edl(
     language: str | None = None,
     work_dir: str | Path | None = None,
     quiet: bool = False,
+    cancel_event: "threading.Event | None" = None,
 ) -> Path:
     """Render an existing EDL — no LLM needed, ASR only if re-laying captions.
 
@@ -625,7 +630,7 @@ def render_from_edl(
     )
     job.save()
 
-    with CancelController() as cancel:
+    with CancelController(cancel_event) as cancel:
         try:
             _render(src, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf, preview=False, log=log, cancel=cancel)
             job.stage_done("render")
@@ -660,6 +665,7 @@ def run(
     no_captions: bool = False,
     crf: int = 18,
     quiet: bool = False,
+    cancel_event: "threading.Event | None" = None,
 ):
     """Dispatch by mode. Returns (Edl, Job) for run pipelines, Path for renders."""
     if mode == "short":
@@ -681,6 +687,7 @@ def run(
             no_captions=no_captions,
             crf=crf,
             quiet=quiet,
+            cancel_event=cancel_event,
         )
     if mode == "longform":
         return run_longform(
@@ -700,5 +707,6 @@ def run(
             no_captions=no_captions,
             crf=crf,
             quiet=quiet,
+            cancel_event=cancel_event,
         )
     raise PipelineError(f"unknown mode: {mode!r} (expected short|longform)")
