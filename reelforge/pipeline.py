@@ -42,6 +42,7 @@ from .engine.llm import LLM
 from .engine.media import Media
 from .edl import Edl
 from .logging import get_logger
+from . import logging as logging_mod
 
 PIPELINE_VERSION = "1"
 
@@ -174,6 +175,11 @@ class Job:
         if stage not in self.completed_stages:
             self.completed_stages.append(stage)
         self.save()
+        # Every completed stage is announced, not just written to the
+        # manifest: this is the only signal that distinguishes "transcribe"
+        # from "render" inside a pipeline whose log lines are all tagged
+        # [run]. The web layer maps it to a progress fraction.
+        logging_mod.emit_stage(stage)
 
     def detail(self, key: str, value) -> None:
         """Record what a stage actually did (never a bare 'ok')."""

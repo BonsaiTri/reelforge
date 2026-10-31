@@ -47,6 +47,11 @@ class Result:
     reasoning: str = ""
     usage: dict = field(default_factory=dict)
     elapsed: float = 0.0
+    #: provider finish_reason, e.g. "length" when the output budget ran out.
+    #: Truncation is a budget problem, not a bad answer, and `json()` must be
+    #: able to tell them apart — otherwise it burns a whole extra generation
+    #: asking the model to "fix" JSON that was merely cut off mid-string.
+    finish_reason: str = ""
 
 
 class LLMError(RuntimeError):
@@ -235,6 +240,7 @@ class LLM:
             reasoning=reasoning,
             usage=data.get("usage") or {},
             elapsed=elapsed,
+            finish_reason=str(choice.get("finish_reason") or ""),
         )
 
     # -- json ------------------------------------------------------------
@@ -270,6 +276,18 @@ class LLM:
                 obj = extract_json(res.text)
             except ValueError as exc:
                 last_error = str(exc)
+                # A reply cut off by max_tokens is not a bad answer, it is an
+                # unfinished one: retry with a bigger budget instead of asking
+                # the model to "correct" JSON that was never malformed. A real
+                # run wasted a ~2 minute generation this way and surfaced the
+                # useless "rejected JSON → no parseable JSON in 491 chars".
+                if res.finish_reason == "length" and max_tokens < 32768:
+                    max_tokens = min(max_tokens * 2, 32768)
+                    _log(
+                        "reply truncated at max_tokens; retrying with "
+                        f"max_tokens={max_tokens}"
+                    )
+                    continue
             else:
                 if validate is None:
                     return obj

@@ -149,6 +149,58 @@ class RepairLoop(unittest.TestCase):
         self.assertEqual(len(out["clips"]), 1)
         self.assertEqual(calls["n"], 2)
 
+    def test_truncated_reply_retries_with_a_bigger_budget(self) -> None:
+        """finish_reason="length" is a budget problem, not a bad answer.
+
+        Regression: a real run cut the JSON off mid-string, `extract_json`
+        failed, and the repair loop spent an entire extra ~2 minute generation
+        telling the model to "fix" JSON that was never malformed.
+        """
+        from reelforge.engine.llm import Result
+
+        llm = LLM(providers=[Provider("fake", "http://127.0.0.1:9", model="m")])
+        budgets: list[int] = []
+
+        def fake_chat(messages, **kw):
+            budgets.append(kw.get("max_tokens"))
+            if len(budgets) == 1:
+                return Result(
+                    text='{"hook": "abc", "clips": [{"start": 0,',
+                    provider="fake",
+                    model="m",
+                    finish_reason="length",
+                )
+            return Result(
+                text='{"hook": "abc", "clips": [{"start": 0, "end": 3}]}',
+                provider="fake",
+                model="m",
+                finish_reason="stop",
+            )
+
+        llm.chat = fake_chat  # type: ignore[assignment]
+        out = llm.json([{"role": "user", "content": "x"}], attempts=3, max_tokens=4096)
+        self.assertEqual(out["hook"], "abc")
+        self.assertEqual(budgets, [4096, 8192])
+
+    def test_malformed_reply_still_repairs(self) -> None:
+        """finish_reason "stop" with bad JSON must NOT be treated as truncation."""
+        from reelforge.engine.llm import Result
+
+        llm = LLM(providers=[Provider("fake", "http://127.0.0.1:9", model="m")])
+        replies = ["not json", '{"ok": true}']
+        budgets: list[int] = []
+
+        def fake_chat(messages, **kw):
+            budgets.append(kw.get("max_tokens"))
+            return Result(
+                text=replies[len(budgets) - 1], provider="fake", model="m", finish_reason="stop"
+            )
+
+        llm.chat = fake_chat  # type: ignore[assignment]
+        out = llm.json([{"role": "user", "content": "x"}], attempts=3, max_tokens=4096)
+        self.assertTrue(out["ok"])
+        self.assertEqual(budgets, [4096, 4096])
+
     def test_gives_up_loudly(self) -> None:
         from reelforge.engine.llm import LLMError, Result
 

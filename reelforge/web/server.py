@@ -28,7 +28,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from .. import pipeline
-from ..logging import on_progress
+from ..logging import on_progress, on_stage
 from ..pipeline import Cancelled, PipelineError
 
 _CHUNK = 1 << 20
@@ -54,13 +54,19 @@ class WebJob:
     args: dict = field(default_factory=dict)
     progress: float = 0.0
     started: float = field(default_factory=time.monotonic)
+    #: monotonic stamp when the job reached a terminal state. Without it,
+    #: `elapsed` kept ticking after completion and the session list showed a
+    #: finished 50 s job as "611.8s" minutes later.
+    finished: float | None = None
     # Writers (pipeline progress listener, cancel endpoint, worker) and readers
     # (snapshot) share this lock: the log is truncated and sliced concurrently.
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     @property
     def elapsed(self) -> float:
-        return time.monotonic() - self.started
+        """Seconds of work: frozen once the job is terminal."""
+        end = self.finished if self.finished is not None else time.monotonic()
+        return max(0.0, end - self.started)
 
     @property
     def has_video(self) -> bool:
@@ -172,7 +178,14 @@ _STAGE_PROGRESS = {
     "plan": 0.74,
     "edl": 0.78,
     "subtitles": 0.84,
+    "hyperframes": 0.86,
     "render": 0.92,
+    # Longform's dead-air removal runs after candidates but before planning.
+    "silence": 0.71,
+    "done": 1.0,
+    # NB: "run" is the logger tag on every pipeline message and deliberately
+    # has no fraction — it is not a stage. `test_progress_map_covers_every_
+    # emitted_stage` fails the build if a new `stage_done()` name is unmapped.
 }
 
 
@@ -192,10 +205,33 @@ def _ensure_listener() -> None:
     global _listener_registered
     if not _listener_registered:
         on_progress(_route_progress)
+        on_stage(_route_stage)
         _listener_registered = True
 
 
 _listener_registered = False
+
+
+def _route_stage(stage: str) -> None:
+    """Stage listener: move the current job's bar when a stage really ends.
+
+    The message listener cannot do this: every pipeline log line is tagged
+    `[run]`, so `_STAGE_PROGRESS[stage]` missed and `job.progress` sat at 0.0
+    for an entire render — a 115 s job showed a 0% bar from start to finish.
+    `Job.stage_done()` is the authoritative signal, so it is what we map.
+    """
+    job = getattr(_tls, "job", None)
+    if job is None:
+        return
+    fraction = _STAGE_PROGRESS.get(stage.split()[0].lower())
+    if fraction is None:
+        return
+    with job.lock:
+        if fraction > job.progress:
+            job.progress = fraction
+        # The bar alone is coarse; the stage label is what tells the user
+        # whether it is transcribing or encoding.
+        job.stage = stage
 
 
 def _route_progress(stage: str, msg: str) -> None:
@@ -204,10 +240,9 @@ def _route_progress(stage: str, msg: str) -> None:
     if job is None:
         return
     with job.lock:
-        job.stage = stage
-        fraction = _STAGE_PROGRESS.get(stage.split()[0].lower())
-        if fraction is not None and fraction > job.progress:
-            job.progress = fraction
+        # Deliberately NOT `job.stage = stage`: pipeline log lines are all
+        # tagged "run", and that overwrote the real stage label ("transcribe",
+        # "render") that _route_stage derives from Job.stage_done().
         job.log.append(f"[{stage}] {msg}")
         if len(job.log) > 500:
             del job.log[: len(job.log) - 500]
@@ -287,6 +322,10 @@ def _settle(
 ) -> None:
     with job.lock:
         job.status = status
+        # Freeze the clock exactly once: a cancelled/failed job that is
+        # re-settled must keep its original duration.
+        if job.finished is None and status in ("completed", "failed", "cancelled"):
+            job.finished = time.monotonic()
         if stage is not None:
             job.stage = stage
         if error is not None:

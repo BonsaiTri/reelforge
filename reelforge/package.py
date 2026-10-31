@@ -158,6 +158,18 @@ def build_app(*, onefile: bool = False) -> Path:
     exe = DIST / exe_name if onefile else DIST / APP_NAME / exe_name
     if not exe.is_file():
         raise PackageError(f"expected build output missing: {exe}")
+    if not onefile:
+        # PyInstaller's onedir build writes its EXE to the dist *root* first and
+        # only then copies it into dist/ReelForge/. That leftover top-level
+        # copy is a booby trap: it is a real, double-clickable executable with
+        # no `_internal/` beside it, so launching it dies with
+        #   Failed to load Python DLL '...\dist\_internal\python313.dll'
+        # The app people should run is dist/ReelForge/ReelForge.exe (and the
+        # installed copy in %LOCALAPPDATA%\Programs\ReelForge), so drop it.
+        stray = DIST / exe_name
+        if stray.is_file():
+            stray.unlink()
+            log(f"removed onedir leftover {stray}")
     return exe
 
 
@@ -170,6 +182,10 @@ def self_test(exe: Path, *, timeout: float = 120.0) -> str:
 
     The URL comes from `--ready-file` rather than stdout because the shipped
     Windows build has `console=False`, so it has no stdout at all.
+
+    Note this runs the binary with a console attached. The failure mode that
+    only appears with *no* console (`sys.stdout is None` breaking uvicorn's log
+    formatter) is covered by `verify_windowed()`, which is why both run.
     """
     ready = BUILD / "self-test.url"
     ready.unlink(missing_ok=True)
@@ -189,6 +205,73 @@ def self_test(exe: Path, *, timeout: float = 120.0) -> str:
         raise PackageError("packaged app lost the GUI asset (index.html not bundled)")
     log("self-test ok: " + url)
     return url
+
+
+def verify_windowed(exe: Path, *, timeout: float = 180.0) -> None:
+    """Launch the app with NO console at all, as a user double-click does.
+
+    `self_test()` cannot catch this class of failure: it runs the binary with a
+    console attached, so `sys.stdout` is a real stream. The shipped Windows
+    build has `console=False`, where `sys.stdout` is `None`, and uvicorn's log
+    formatter calls `sys.stdout.isatty()` — which raised
+    `AttributeError: 'NoneType' object has no attribute 'isatty'` and surfaced
+    as `Failed to execute script 'entry_desktop' due to unhandled exception:
+    Unable to configure formatter 'default'`. The app died instantly on every
+    double-click while `self_test` kept passing, because it never ran without a
+    console.
+
+    On Windows the process is started with DETACHED_PROCESS|CREATE_NO_WINDOW,
+    which reproduces the GUI boot exactly. Elsewhere stdout/stderr are
+    redirected to devnull, which is the closest portable equivalent.
+    """
+    import urllib.request
+
+    ready = BUILD / "windowed.url"
+    ready.unlink(missing_ok=True)
+    kwargs: dict = {}
+    if os.name == "nt":
+        # DETACHED_PROCESS (0x8) + CREATE_NO_WINDOW (0x8000000): no console is
+        # ever attached, so the child sees sys.stdout is None.
+        kwargs["creationflags"] = 0x8 | 0x8000000
+    else:
+        kwargs["start_new_session"] = True
+    log("windowed self-test: " + str(exe))
+    proc = subprocess.Popen(
+        [str(exe), "--no-window", "--ready-file", str(ready)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL,
+        **kwargs,
+    )
+    try:
+        url = ""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if ready.is_file():
+                candidate = ready.read_text(encoding="utf-8").strip()
+                if candidate.startswith("http"):
+                    url = candidate
+                    break
+            # Exit before writing a URL means it crashed on startup — exactly
+            # the bug this check exists for.
+            if proc.poll() is not None:
+                raise PackageError(
+                    f"windowed launch exited {proc.returncode} before reporting a URL "
+                    "(a console-less launch must still start)"
+                )
+            time.sleep(0.2)
+        if not url:
+            raise PackageError("windowed launch never reported its URL")
+        with urllib.request.urlopen(url, timeout=60) as resp:
+            if resp.status != 200:
+                raise PackageError(f"windowed launch served HTTP {resp.status}")
+        log("windowed self-test ok: " + url)
+    finally:
+        kill_tree(proc.pid)
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:  # pragma: no cover
+            proc.kill()
 
 
 def verify_endpoints(exe: Path, *, timeout: float = 180.0) -> None:
@@ -524,6 +607,7 @@ def main(argv: list[str] | None = None) -> int:
                 exe = build_app()
                 if not args.skip_test:
                     self_test(exe)
+                    verify_windowed(exe)
                     verify_endpoints(exe)
                 artifacts.append(exe)
                 if not args.skip_ffmpeg:
@@ -549,6 +633,7 @@ def main(argv: list[str] | None = None) -> int:
             exe = build_app(onefile=True)
             if not args.skip_test:
                 self_test(exe)
+                verify_windowed(exe)
                 verify_endpoints(exe)
             artifacts.append(exe)
             log("note: a onefile build carries no bin/ffmpeg; it uses the system FFmpeg")

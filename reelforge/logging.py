@@ -17,6 +17,7 @@ _quiet: bool = False
 _verbose: bool = False
 _lock = None  # set in setup(); imported lazily (thread safety is cheap here)
 _listeners: list = []  # progress callbacks registered via on_progress()
+_stage_listeners: list = []  # callbacks registered via on_stage()
 
 
 def setup(*, log_file: Path | None = None, quiet: bool | None = None, verbose: bool = False) -> None:
@@ -65,6 +66,27 @@ def on_progress(callback) -> None:
     The application layer (CLI, web worker) consumes the same structured
     progress events this way; the engine never writes to stdout directly."""
     _listeners.append(callback)
+
+
+def on_stage(callback) -> None:
+    """Register a listener for *stage transitions* `callback(stage)`.
+
+    Distinct from `on_progress`, which carries a free-form message under the
+    logger's own tag. `pipeline.Job.stage_done()` is the one place that knows a
+    stage really finished, and a progress bar needs exactly that: the message
+    stream is all tagged `[run]`, so a message-based listener cannot tell
+    "transcribe" from "render" and the bar never moves.
+    """
+    _stage_listeners.append(callback)
+
+
+def emit_stage(stage: str) -> None:
+    """Notify stage listeners. Never raises: a listener must not break a run."""
+    for _cb in _stage_listeners:
+        try:
+            _cb(stage)
+        except Exception:
+            pass
 
 
 def _emit(stage: str, msg: str, *, console_only: bool = False) -> None:

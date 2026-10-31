@@ -21,6 +21,7 @@ Design constraints that shaped this module:
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import socket
 import sys
@@ -33,6 +34,88 @@ from pathlib import Path
 
 UI_DIR = Path(__file__).parent / "web" / "ui"
 INDEX_HTML = UI_DIR / "index.html"
+
+
+class _NullStream(io.TextIOBase):
+    """A writable, non-tty stream for a windowed build with no console.
+
+    `io.StringIO` is not a substitute: uvicorn's log formatter calls
+    `sys.stdout.isatty()` and several stages `print(..., file=sys.stderr)`.
+    With `sys.stdout is None` (PyInstaller `console=False`) the formatter
+    raises `AttributeError: 'NoneType' object has no attribute 'isatty'`, which
+    uvicorn reports as the useless `ValueError: Unable to configure formatter
+    'default'` — the packaged app then died before the window ever opened.
+    """
+
+    def __init__(self, name: str) -> None:
+        super().__init__()
+        self.name = name
+
+    def write(self, s: str) -> int:  # noqa: D102 - io protocol
+        return len(s)
+
+    def flush(self) -> None:  # noqa: D102 - io protocol
+        return None
+
+    def isatty(self) -> bool:  # noqa: D102 - io protocol
+        return False
+
+    @property
+    def encoding(self) -> str:  # noqa: D102 - io protocol
+        return "utf-8"
+
+    @property
+    def errors(self) -> str:  # noqa: D102 - io protocol
+        return "replace"
+
+
+def _log_path() -> Path | None:
+    """Where a windowed build mirrors stdout/stderr, or None if unwritable."""
+    try:
+        from reelforge.config import user_data_dir
+
+        return user_data_dir() / "logs" / "desktop.log"
+    except Exception:  # noqa: BLE001 - config must never block startup
+        return None
+
+
+def _stream_for(name: str, log_file: io.TextIOBase | None):
+    """Prefer the log file (so a crash leaves evidence), else a null stream."""
+    if log_file is not None:
+        return log_file
+    return _NullStream(name)
+
+
+def _ensure_streams() -> Path | None:
+    """Give a windowed build real `sys.stdout`/`sys.stderr` objects.
+
+    Called once at the top of `main()`: from here on, every library and every
+    `print(...)` in the engine sees a normal, writable, non-tty stream instead
+    of `None`. Output is mirrored into `<user data>/logs/desktop.log` so a
+    user-reported failure is diagnosable, which a null-only stream is not.
+    """
+    if sys.stdout is not None and sys.stderr is not None:
+        return None
+
+    opened = None
+    path = _log_path()
+    if path is not None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # Line-buffered: a hard crash still leaves the last stage on disk.
+            opened = open(path, "a", encoding="utf-8", buffering=1)
+            opened.write(
+                f"\n=== ReelForge desktop {time.strftime('%Y-%m-%d %H:%M:%S')} "
+                f"frozen={getattr(sys, 'frozen', False)} ===\n"
+            )
+            opened.flush()
+        except OSError:
+            opened = None
+    if sys.stdout is None:
+        sys.stdout = _stream_for("<stdout>", opened)
+    if sys.stderr is None:
+        sys.stderr = _stream_for("<stderr>", opened)
+    return path if opened is not None else None
 
 
 def _say(msg: str) -> None:
@@ -240,6 +323,11 @@ def _frozen() -> bool:
 # entry point
 # --------------------------------------------------------------------------
 def main(argv: list[str] | None = None) -> int:
+    # First statement in the process, before argparse, uvicorn or any engine
+    # logger: a windowed build has `sys.stdout is None` and uvicorn's log
+    # formatter calls `sys.stdout.isatty()`. See _ensure_streams().
+    _ensure_streams()
+
     parser = argparse.ArgumentParser(
         prog="reelforge-desktop",
         description="ReelForge desktop app (local web UI in a native window).",
@@ -258,7 +346,15 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="also write the URL to this file (windowed builds have no stdout)",
     )
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="do not print the log-file banner at startup",
+    )
     args = parser.parse_args(argv)
+    log_file = _log_path() if getattr(sys, "frozen", False) else None
+    if log_file is not None and log_file.is_file() and not args.quiet:
+        _say(f"logging to {log_file}")
 
     # Absolute, not relative: PyInstaller runs this file as `__main__`, where
     # a relative import raises `ImportError: attempted relative import with no

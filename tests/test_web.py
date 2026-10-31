@@ -201,6 +201,64 @@ def test_progress_and_elapsed_are_reported(tmp_path, monkeypatch):
     assert "args" in snap
 
 
+def test_elapsed_stops_when_the_job_finishes(tmp_path, monkeypatch):
+    """A finished job's duration must be frozen, not keep growing.
+
+    Regression: `elapsed` was `now - started` even after completion, so the
+    session list showed a finished 50 s job as "611.8s" minutes later.
+    """
+    import time as _time
+
+    client = _client(tmp_path, monkeypatch, delay=0.0)
+    job_id = client.post(
+        "/run", files={"file": ("clip.mp4", b"x", "video/mp4")}, data={"mode": "short"}
+    ).json()["id"]
+    first = _wait_terminal(client, job_id)
+    _time.sleep(0.6)
+    later = client.get(f"/jobs/{job_id}").json()
+    assert later["elapsed"] == first["elapsed"]
+    assert later["status"] == "completed"
+
+
+def test_stage_events_move_the_progress_bar(tmp_path, monkeypatch):
+    """A completed stage must advance `progress` and name the stage.
+
+    Regression: every pipeline log line is tagged `[run]`, and the progress map
+    had no `run` key, so a real 115 s render reported progress 0.0 and stage
+    "run" from start to finish. The stage listener maps `Job.stage_done()`
+    events instead, which is the only place a stage is authoritative.
+    """
+    from reelforge.logging import emit_stage
+
+    def fake_run(media, output, **kw):
+        for stage in ("probe", "transcribe", "candidates", "render"):
+            emit_stage(stage)
+        return _fake_run_factory(0.0)(media, output, **kw)
+
+    monkeypatch.setattr(pipeline, "run", fake_run)
+    app = web_server.create_app(work_root=tmp_path / "webroot")
+    client = TestClient(app)
+    job_id = client.post(
+        "/run", files={"file": ("clip.mp4", b"x", "video/mp4")}, data={"mode": "short"}
+    ).json()["id"]
+    snap = _wait_terminal(client, job_id)
+    assert snap["progress"] == 1.0
+    # The stage label is the last stage recorded, not the logger tag "run".
+    assert snap["stage"] in {"done", "render", "candidates"}
+    assert snap["stage"] != "run"
+
+
+def test_progress_map_covers_every_emitted_stage():
+    """Every stage `Job.stage_done()` can emit must have a fraction."""
+    import re
+
+    src = Path(pipeline.__file__).read_text(encoding="utf-8")
+    emitted = set(re.findall(r'stage_done\("([a-z_]+)"\)', src))
+    assert emitted, "no stage_done() calls found — did the pipeline change?"
+    missing = sorted(emitted - set(web_server._STAGE_PROGRESS))
+    assert not missing, f"stages with no progress fraction: {missing}"
+
+
 def test_options_come_from_the_cli_tables(tmp_path, monkeypatch):
     """/api/options must not hard-code what the CLI validates against."""
     from reelforge import cli

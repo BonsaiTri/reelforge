@@ -164,6 +164,53 @@ def test_say_survives_a_windowed_build(monkeypatch, capsys):
     desktop._say("nothing to see")  # must not raise
 
 
+def test_ensure_streams_fixes_the_windowed_startup_crash(monkeypatch, tmp_path):
+    """Regression: the packaged app died instantly on every double-click.
+
+    PyInstaller's console=False leaves `sys.stdout is None`, uvicorn's log
+    formatter calls `sys.stdout.isatty()`, and the app exited with
+
+        Failed to execute script 'entry_desktop' due to unhandled exception:
+        Unable to configure formatter 'default'
+
+    before any window appeared. `_ensure_streams()` runs before uvicorn is
+    imported for exactly this reason, so pin the contract it must satisfy.
+    """
+    from reelforge import desktop
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    monkeypatch.setattr(desktop, "_log_path", lambda: tmp_path / "desktop.log")
+    try:
+        desktop._ensure_streams()
+        assert sys.stdout is not None and sys.stderr is not None
+        # The precise call that used to raise AttributeError.
+        assert sys.stdout.isatty() is False
+        assert sys.stderr.isatty() is False
+        # Writable, and mirrored to a file so a crash leaves evidence.
+        print("hello", file=sys.stdout, flush=True)
+        assert "hello" in (tmp_path / "desktop.log").read_text(encoding="utf-8")
+    finally:
+        # Restoring matters for every later test in the session.
+        monkeypatch.undo()
+
+
+def test_ensure_streams_works_without_a_writable_log(monkeypatch):
+    """An unwritable log dir must still yield usable streams, never None."""
+    from reelforge import desktop
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    monkeypatch.setattr(desktop, "_log_path", lambda: None)
+    try:
+        desktop._ensure_streams()
+        assert sys.stdout is not None and sys.stderr is not None
+        assert sys.stdout.isatty() is False
+        print("dropped on the floor", file=sys.stdout)  # must not raise
+    finally:
+        monkeypatch.undo()
+
+
 # --------------------------------------------------------------------------
 # packaging helpers
 # --------------------------------------------------------------------------
