@@ -11,6 +11,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Voxtral ASR stack (Transformers backend). Not required for --help, probe,
+# EDL inspection, or rendering an existing EDL.
+asr = [
+    "transformers>=5.2",
+    "mistral-common[audio]>=1.9",
+    "soundfile>=0.13",
+    "torch>=2.4",
+]
 # Web job API (Phase D). Not required for the CLI.
 web = [
     "fastapi>=0.115",

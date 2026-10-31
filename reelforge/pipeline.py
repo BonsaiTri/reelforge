@@ -1,0 +1,704 @@
+"""One-command pipeline: probe -> transcribe -> analysis -> plan -> EDL -> render.
+
+Entry points (import-safe: importing this module never loads ASR/LLM models):
+    run_short(media, out, ...)            -> (Edl, Job)
+    run_longform(media, out, ...)         -> (Edl, Job)
+    render_from_edl(edl_path, out, ...)   -> Path
+    run(media, out, mode=...)             -> dispatch
+
+Each run owns a job dir (work/jobs/job-NNN/) with an atomically-updated
+manifest.json (PLAN §10). Stages are cached via the engine cache, so a
+re-run resumes from the first stage that is not already complete.
+"""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import edl as edl_mod
+from . import format as fmt_mod
+from .config import DEFAULT_ASR_MODEL, default_work_dir
+from .engine import captions as cap
+from .engine import candidates as cand_mod
+from .engine import director
+from .engine import llm as llm_mod
+from .engine import media as media_mod
+from .engine import proxy as proxy_mod
+from .engine import render as render_mod
+from .engine import scenes as scenes_mod
+from .engine import signals as sig_mod
+from .engine import transcribe as stt
+from .engine import trim as trim_mod
+from .engine.cache import Cache
+from .engine.llm import LLM
+from .engine.media import Media
+from .edl import Edl
+from .logging import get_logger
+
+PIPELINE_VERSION = "1"
+
+
+class PipelineError(Exception):
+    """Fatal pipeline failure (bad input, stage failure, missing file)."""
+
+
+class Cancelled(PipelineError):
+    """User cancelled (Ctrl+C / SIGTERM). Job is marked interrupted."""
+
+
+class CancelController:
+    """Catches SIGINT/SIGTERM once; raises Cancelled on the next check().
+
+    The pipeline checks between stages and inside the render progress
+    callback, so a Ctrl+C finishes the current step and stops cleanly.
+    A second signal restores the default handler and raises
+    KeyboardInterrupt immediately (force kill).
+    """
+
+    def __init__(self) -> None:
+        self.cancelled = False
+        self._installed = False
+
+    def check(self) -> None:
+        if self.cancelled:
+            raise Cancelled()
+
+    def _handler(self, signum, frame):  # noqa: ARG002
+        if self.cancelled:
+            for s in (signal.SIGINT, signal.SIGTERM):
+                try:
+                    signal.signal(s, signal.default_int_handler if s == signal.SIGINT else signal.SIG_DFL)
+                except (OSError, ValueError):
+                    pass
+            raise KeyboardInterrupt
+        self.cancelled = True
+        print(
+            "\ninterrupt received — finishing current step, then stopping "
+            "(Ctrl+C again to force)",
+            file=sys.stderr,
+        )
+
+    def __enter__(self) -> "CancelController":
+        try:
+            signal.signal(signal.SIGINT, self._handler)
+            self._installed = True
+            try:
+                signal.signal(signal.SIGTERM, self._handler)
+            except (OSError, ValueError):
+                pass  # non-main thread or unsupported platform
+        except (OSError, ValueError):
+            pass
+        return self
+
+    def __exit__(self, *exc) -> None:
+        if self._installed:
+            for s in (signal.SIGINT, signal.SIGTERM):
+                try:
+                    signal.signal(s, signal.default_int_handler if s == signal.SIGINT else signal.SIG_DFL)
+                except (OSError, ValueError):
+                    pass
+        self._installed = False
+
+
+def _iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _write_json_atomic(path: Path, obj: dict) -> None:
+    """Write JSON atomically: temp file in the same dir, then os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}")
+    tmp.write_text(json.dumps(obj, indent=1) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+@dataclass
+class Job:
+    """Run record with an atomically-updated manifest (PLAN §10).
+
+    The manifest is a run record, NOT a cache: completed stage data still
+    lives in the engine cache, keyed by input fingerprint.
+    """
+
+    job_dir: Path
+    mode: str
+    source: str
+    output: str
+    preset: str
+    dry_run: bool
+    status: str = "running"
+    completed_stages: list[str] = field(default_factory=list)
+    edl: str | None = None
+    error: str | None = None
+    created: str = ""
+    updated: str = ""
+
+    @property
+    def manifest_path(self) -> Path:
+        return self.job_dir / "manifest.json"
+
+    def _state(self) -> dict:
+        return {
+            "schema_version": 1,
+            "pipeline_version": PIPELINE_VERSION,
+            "mode": self.mode,
+            "status": self.status,
+            "source": self.source,
+            "output": self.output,
+            "preset": self.preset,
+            "edl": self.edl,
+            "dry_run": self.dry_run,
+            "completed_stages": list(self.completed_stages),
+            "error": self.error,
+            "created": self.created,
+            "updated": self.updated,
+        }
+
+    def save(self) -> None:
+        self.updated = _iso()
+        _write_json_atomic(self.manifest_path, self._state())
+
+    def stage_done(self, stage: str) -> None:
+        if stage not in self.completed_stages:
+            self.completed_stages.append(stage)
+        self.save()
+
+    def fail(self, exc: Exception) -> None:
+        if self.status == "running":
+            self.status = "failed"
+        self.error = f"{type(exc).__name__}: {exc}"
+        self.save()
+
+    def interrupt(self) -> None:
+        if self.status == "running":
+            self.status = "interrupted"
+        self.save()
+
+    def complete(self) -> None:
+        self.status = "completed"
+        self.save()
+
+
+def _next_job_dir(work: Path) -> Path:
+    jobs = work / "jobs"
+    jobs.mkdir(parents=True, exist_ok=True)
+    n = 1
+    while (jobs / f"job-{n:03d}").exists():
+        n += 1
+    d = jobs / f"job-{n:03d}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _resolve_media(src: Media | str | Path) -> Media:
+    if isinstance(src, Media):
+        return src
+    m = media_mod.load(Path(src).expanduser())
+    if m is None:
+        raise PipelineError(f"input not found: {src}")
+    return m
+
+
+def _backend_for(transcriber, model: str | None):
+    """Injected backend wins; otherwise build one from the model name."""
+    if transcriber is not None:
+        return transcriber
+    return stt.make_backend(model)
+
+
+def _transcribe(
+    media: Media,
+    cache: Cache,
+    *,
+    backend,
+    model: str | None = None,
+    language: str | None = None,
+    log,
+):
+    t0 = time.monotonic()
+    tr = stt.transcribe_stage(
+        media=media, cache=cache, backend=backend, model=model, language=language, log=log
+    )
+    log(
+        f"transcribe {len(tr.words)} words ({tr.language}) "
+        f"{model or backend.model_id or DEFAULT_ASR_MODEL} {time.monotonic() - t0:.1f}s"
+    )
+    return tr
+
+
+def _build_tracks(
+    cache: Cache,
+    edl: Edl,
+    style,
+    out_w: int,
+    out_h: int,
+    *,
+    transcript,
+    title: str = "",
+):
+    """Layout captions (+ chapters for longform) into the EDL cache dir."""
+    wd = cache.dir_for(
+        "edl-subtitles", {"edl": edl.to_json(), "style": style.__dict__, "res": (out_w, out_h)}
+    )
+    cues = cap.build_cues(transcript.words, style, (out_w, out_h))
+    placed = cap.remap(cues, [(c.start, c.end) for c in edl.clips])
+    ass = wd / "captions.ass"
+    ass.write_text(cap.to_ass(placed, style, play_res=(out_w, out_h), title=title), encoding="utf-8")
+    tracks = [ass]
+    if edl.sections:
+        chap = wd / "chapters.ass"
+        chap.write_text(cap.to_titles_ass(edl.sections, play_res=(out_w, out_h)), encoding="utf-8")
+        tracks.append(chap)
+    return tracks
+
+
+def _render(
+    source: Path,
+    edl: Edl,
+    out: Path,
+    cache: Cache,
+    *,
+    aspect: str,
+    tracks,
+    crf: int,
+    preview: bool,
+    log,
+    cancel: CancelController,
+) -> dict:
+    log(f"render {len(edl.clips)} clip(s) -> {out.name}{' (preview)' if preview else ''}")
+    t0 = time.monotonic()
+
+    def progress(done: int, total: int, cached: bool) -> None:
+        log(f"  clip {done}/{total} ({'cached' if cached else 'cut'})", end="\r", flush=True)
+        cancel.check()
+
+    stats = render_mod.render_edl(
+        source=source,
+        edl=edl,
+        out=out,
+        cache=cache,
+        aspect=aspect,
+        crf=crf,
+        ass=tracks or None,
+        preview=preview,
+        progress=progress,
+    )
+    log(f"render {time.monotonic() - t0:.1f}s -> {out.name} {stats.get('size', [])}")
+    return stats
+
+
+def _default_edl_path(out: Path) -> Path:
+    """EDL sits next to the output, named after it (PLAN §4 layout)."""
+    return out.with_name(f"{out.stem}.edl.json")
+
+
+def _finish(
+    edl: Edl,
+    job: Job,
+    *,
+    out: Path,
+    source: Path,
+    aspect: str,
+    style,
+    out_w: int,
+    out_h: int,
+    transcript,
+    cache: Cache,
+    crf: int,
+    no_captions: bool,
+    dry_run: bool,
+    quiet: bool,
+    log,
+    cancel: CancelController,
+):
+    """EDL save, dry-run stop, subtitles, final render, job complete."""
+    edl_path = _default_edl_path(out)
+    edl.save(edl_path)
+    job.edl = str(edl_path)
+    job.stage_done("edl")
+    log(f"edl {edl_path}")
+    if dry_run:
+        job.complete()
+        log(f"dry-run: EDL written, no render (job: {job.job_dir})")
+        return
+    tracks = []
+    if not no_captions:
+        tracks = _build_tracks(cache, edl, style, out_w, out_h, transcript=transcript, title=source.stem)
+        job.stage_done("subtitles")
+    _render(source, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf, preview=False, log=log, cancel=cancel)
+    job.stage_done("render")
+    job.complete()
+
+
+def run_short(
+    media: Media | str | Path,
+    output: str | Path,
+    *,
+    preset: str = "gaming-hud",
+    profile: str = "gaming",
+    fmt_name: str = "short",
+    target: float | None = None,
+    aspect: str | None = None,
+    note: str = "",
+    model: str | None = None,
+    language: str | None = None,
+    work_dir: str | Path | None = None,
+    llm: LLM | None = None,
+    transcriber=None,
+    dry_run: bool = False,
+    no_captions: bool = False,
+    crf: int = 18,
+    quiet: bool = False,
+) -> tuple[Edl, Job]:
+    """Highlight pipeline: probe -> transcribe -> proxy -> signals -> scenes
+    -> candidates -> LLM plan -> EDL -> captions -> render."""
+    m = _resolve_media(media)
+    out = Path(output).expanduser()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(work_dir).expanduser() if work_dir else default_work_dir()
+    cache = Cache.default()
+    log = get_logger("run")
+
+    fmt = fmt_mod.get(fmt_name, target=target)
+    fmt = fmt_mod.resolve_target(fmt, m.duration)
+    style_name = preset or fmt.style
+    style = cap.Style.load(style_name)
+    aspect = aspect or fmt.aspect
+    out_w, out_h = render_mod.output_size(m.width, m.height, aspect)
+
+    job_dir = _next_job_dir(work)
+    job = Job(
+        job_dir=job_dir,
+        mode=fmt.name,
+        source=str(m.path),
+        output=str(out),
+        preset=style_name,
+        dry_run=dry_run,
+        created=_iso(),
+    )
+    job.save()
+    log(f"probe {m.width}x{m.height} {m.duration:.1f}s {m.fps_float:.2f}fps")
+    job.stage_done("probe")
+
+    with CancelController() as cancel:
+        try:
+            tr = _transcribe(
+                m, cache, backend=_backend_for(transcriber, model), model=model, language=language, log=log
+            )
+            job.stage_done("transcribe")
+            proxy = proxy_mod.analysis_proxy(m, cache)
+            job.stage_done("proxy")
+            log(f"proxy {proxy.name}")
+            signals = sig_mod.build(m, stt.extract_audio(m, cache), proxy, cache)
+            job.stage_done("signals")
+            scenes = scenes_mod.detect(proxy, cache=cache)
+            job.stage_done("scenes")
+            cands = cand_mod.build(
+                signals=signals,
+                transcript=tr,
+                scenes=scenes,
+                duration=m.duration,
+                cache=cache,
+                profile=profile,
+                top=24,
+                source_digest=m.digest,
+            )
+            job.stage_done("candidates")
+            log(f"candidates {len(cands)} windows")
+            if not cands:
+                raise PipelineError("no clip candidates — nothing to cut")
+            llm = llm or LLM()
+            edl = director.plan_short(
+                media=m,
+                candidates=cands,
+                transcript=tr,
+                llm=llm,
+                fmt=fmt,
+                output={"aspect": aspect, "width": out_w, "height": out_h},
+                extra_instructions=note,
+                verbose=not quiet,
+            )
+            job.stage_done("plan")
+            _finish(
+                edl,
+                job,
+                out=out,
+                source=m.path,
+                aspect=aspect,
+                style=style,
+                out_w=out_w,
+                out_h=out_h,
+                transcript=tr,
+                cache=cache,
+                crf=crf,
+                no_captions=no_captions,
+                dry_run=dry_run,
+                quiet=quiet,
+                log=log,
+                cancel=cancel,
+            )
+            return edl, job
+        except Cancelled:
+            job.interrupt()
+            raise
+        except Exception as exc:
+            job.fail(exc)
+            raise
+
+
+def run_longform(
+    media: Media | str | Path,
+    output: str | Path,
+    *,
+    preset: str = "doc-clean",
+    fmt_name: str = "longform",
+    retain: float = 1.0,
+    aspect: str | None = None,
+    note: str = "",
+    model: str | None = None,
+    language: str | None = None,
+    work_dir: str | Path | None = None,
+    llm: LLM | None = None,
+    transcriber=None,
+    dry_run: bool = False,
+    no_captions: bool = False,
+    crf: int = 18,
+    quiet: bool = False,
+) -> tuple[Edl, Job]:
+    """Longform pipeline: probe -> transcribe -> proxy -> signals -> silence
+    analysis -> LLM outline plan -> EDL -> chapters/captions -> render."""
+    m = _resolve_media(media)
+    out = Path(output).expanduser()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(work_dir).expanduser() if work_dir else default_work_dir()
+    cache = Cache.default()
+    log = get_logger("run")
+
+    fmt = fmt_mod.get(fmt_name)
+    if retain is not None and 0 < retain < 1.0:
+        fmt = fmt.scaled(m.duration * retain)
+    fmt = fmt_mod.resolve_target(fmt, m.duration)
+    style_name = preset or fmt.style
+    style = cap.Style.load(style_name)
+    aspect = aspect or fmt.aspect
+    out_w, out_h = render_mod.output_size(m.width, m.height, aspect)
+
+    job_dir = _next_job_dir(work)
+    job = Job(
+        job_dir=job_dir,
+        mode=fmt.name,
+        source=str(m.path),
+        output=str(out),
+        preset=style_name,
+        dry_run=dry_run,
+        created=_iso(),
+    )
+    job.save()
+    log(f"probe {m.width}x{m.height} {m.duration:.1f}s {m.fps_float:.2f}fps")
+    job.stage_done("probe")
+
+    with CancelController() as cancel:
+        try:
+            tr = _transcribe(
+                m, cache, backend=_backend_for(transcriber, model), model=model, language=language, log=log
+            )
+            job.stage_done("transcribe")
+            proxy = proxy_mod.analysis_proxy(m, cache)
+            job.stage_done("proxy")
+            log(f"proxy {proxy.name}")
+            audio = stt.extract_audio(m, cache)
+            signals = sig_mod.build(m, audio, proxy, cache)
+            job.stage_done("signals")
+            silence: list = []
+            if fmt.trim_silence:
+                overall = trim_mod.speech_ratio(tr.words, 0.0, m.duration)
+                if overall >= 0.55:
+                    silence = trim_mod.silence_spans(audio, cache=cache)
+                    job.stage_done("silence")
+                    log(f"silence {len(silence)} dead-air span(s) ({overall:.0%} speech)")
+                else:
+                    log(f"silence skipped (only {overall:.0%} speech)")
+            llm = llm or LLM()
+            edl = director.plan_longform(
+                media=m,
+                transcript=tr,
+                llm=llm,
+                fmt=fmt,
+                silence=silence,
+                signals=signals,
+                output={"aspect": aspect, "width": out_w, "height": out_h},
+                extra_instructions=note,
+                verbose=not quiet,
+            )
+            job.stage_done("plan")
+            _finish(
+                edl,
+                job,
+                out=out,
+                source=m.path,
+                aspect=aspect,
+                style=style,
+                out_w=out_w,
+                out_h=out_h,
+                transcript=tr,
+                cache=cache,
+                crf=crf,
+                no_captions=no_captions,
+                dry_run=dry_run,
+                quiet=quiet,
+                log=log,
+                cancel=cancel,
+            )
+            return edl, job
+        except Cancelled:
+            job.interrupt()
+            raise
+        except Exception as exc:
+            job.fail(exc)
+            raise
+
+
+def render_from_edl(
+    edl_path: str | Path,
+    output: str | Path,
+    *,
+    aspect: str | None = None,
+    crf: int = 18,
+    no_captions: bool = False,
+    model: str | None = None,
+    language: str | None = None,
+    work_dir: str | Path | None = None,
+    quiet: bool = False,
+) -> Path:
+    """Render an existing EDL — no LLM needed, ASR only if re-laying captions.
+
+    The EDL must be self-contained: it carries its source path, resolution
+    and aspect, so this works from another machine with the same source.
+    """
+    edl_path = Path(edl_path).expanduser()
+    if not edl_path.is_file():
+        raise PipelineError(f"EDL not found: {edl_path}")
+    edl = Edl.load(edl_path)
+    out = Path(output).expanduser()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    src = Path(edl.source.get("path") or "").expanduser()
+    if not src.is_file():
+        raise PipelineError(f"source not found: {src} (from {edl_path})")
+
+    work = Path(work_dir).expanduser() if work_dir else default_work_dir()
+    cache = Cache.default()
+    log = get_logger("render")
+
+    aspect = aspect or edl.output.get("aspect") or "source"
+    out_w, out_h = render_mod.output_size(
+        int(edl.source.get("width") or 1920), int(edl.source.get("height") or 1080), aspect
+    )
+    style_name: str | None = None
+    tracks: list = []
+    if not no_captions:
+        try:
+            style_name = fmt_mod.get(edl.mode or "short").style
+        except ValueError:
+            style_name = "doc-clean"
+        style = cap.Style.load(style_name)
+        m = media_mod.load(src)
+        audio = stt.extract_audio(m, cache)
+        tr = stt.transcribe(audio, cache=cache, model=model, language=language)
+        tracks = _build_tracks(cache, edl, style, out_w, out_h, transcript=tr, title=src.stem)
+
+    job_dir = _next_job_dir(work)
+    job = Job(
+        job_dir=job_dir,
+        mode="render",
+        source=str(src),
+        output=str(out),
+        preset=style_name or "-",
+        dry_run=False,
+        edl=str(edl_path),
+        created=_iso(),
+    )
+    job.save()
+
+    with CancelController() as cancel:
+        try:
+            _render(src, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf, preview=False, log=log, cancel=cancel)
+            job.stage_done("render")
+            job.complete()
+        except Cancelled:
+            job.interrupt()
+            raise
+        except Exception as exc:
+            job.fail(exc)
+            raise
+    return out
+
+
+def run(
+    media: Media | str | Path,
+    output: str | Path,
+    *,
+    mode: str = "short",
+    preset: str | None = None,
+    profile: str = "gaming",
+    fmt_name: str | None = None,
+    target: float | None = None,
+    retain: float | None = None,
+    aspect: str | None = None,
+    note: str = "",
+    model: str | None = None,
+    language: str | None = None,
+    work_dir: str | Path | None = None,
+    llm: LLM | None = None,
+    transcriber=None,
+    dry_run: bool = False,
+    no_captions: bool = False,
+    crf: int = 18,
+    quiet: bool = False,
+):
+    """Dispatch by mode. Returns (Edl, Job) for run pipelines, Path for renders."""
+    if mode == "short":
+        return run_short(
+            media,
+            output,
+            preset=preset or "gaming-hud",
+            profile=profile,
+            fmt_name=fmt_name or "short",
+            target=target,
+            aspect=aspect,
+            note=note,
+            model=model,
+            language=language,
+            work_dir=work_dir,
+            llm=llm,
+            transcriber=transcriber,
+            dry_run=dry_run,
+            no_captions=no_captions,
+            crf=crf,
+            quiet=quiet,
+        )
+    if mode == "longform":
+        return run_longform(
+            media,
+            output,
+            preset=preset or "doc-clean",
+            fmt_name=fmt_name or "longform",
+            retain=1.0 if retain is None else retain,
+            aspect=aspect,
+            note=note,
+            model=model,
+            language=language,
+            work_dir=work_dir,
+            llm=llm,
+            transcriber=transcriber,
+            dry_run=dry_run,
+            no_captions=no_captions,
+            crf=crf,
+            quiet=quiet,
+        )
+    raise PipelineError(f"unknown mode: {mode!r} (expected short|longform)")

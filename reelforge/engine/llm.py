@@ -14,24 +14,14 @@ Two rules learned from these servers:
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from pathlib import Path
 
-CONFIG_PATH = Path("~/.config/reelforge/llm.json").expanduser()
-
-# Tried in order; the first that answers /v1/models wins for the session.
-# `timeout` is per-provider: hermes runs a whole agent turn (it plans, calls tools,
-# then answers), so it needs minutes where a raw llama.cpp endpoint needs seconds.
-DEFAULT_PROVIDERS = (
-    {"name": "hermes", "base_url": "http://127.0.0.1:8642/v1", "model": "hermes-agent", "timeout": 900.0},
-    {"name": "llamacpp", "base_url": "http://100.74.63.75:8000/v1", "model": None, "timeout": 240.0},
-    {"name": "ollama", "base_url": "http://127.0.0.1:11434/v1", "model": None, "timeout": 300.0},
-)
+from .. import config as _config
+from ..logging import get_logger as _get_logger
 
 
 @dataclass
@@ -106,6 +96,7 @@ class LLM:
         return mid
 
     def available(self) -> list[Provider]:
+        log = _get_logger("llm")
         alive = []
         for p in self.providers:
             if p.name in self._dead:
@@ -115,7 +106,7 @@ class LLM:
                 alive.append(p)
             except (urllib.error.URLError, OSError, ValueError, LLMError) as exc:
                 self._dead.add(p.name)
-                _log(f"provider {p.name} unavailable: {exc}")
+                log.warn(f"provider {p.name} unavailable: {exc}")
         return alive
 
     # -- chat ------------------------------------------------------------
@@ -131,7 +122,7 @@ class LLM:
         if provider is None:
             raise LLMError(
                 "no LLM reachable. Start the hermes gateway, or set an endpoint in "
-                f"{CONFIG_PATH}"
+                f"{_config.USER_CONFIG_PATH}"
             )
         model = self.model_for(provider)
 
@@ -214,38 +205,9 @@ class LLM:
 # config
 # --------------------------------------------------------------------------
 def load_providers() -> list[Provider]:
-    cfg: dict = {}
-    if CONFIG_PATH.is_file():
-        try:
-            cfg = json.loads(CONFIG_PATH.read_text())
-        except json.JSONDecodeError:
-            cfg = {}
-
-    providers: list[Provider] = []
-    for spec in DEFAULT_PROVIDERS:
-        override = cfg.get(spec["name"]) or {}
-        base = override.get("base_url") or spec["base_url"]
-        providers.append(
-            Provider(
-                name=spec["name"],
-                base_url=base,
-                api_key=override.get("api_key"),
-                model=override.get("model") or spec["model"],
-                timeout=override.get("timeout") or spec.get("timeout"),
-            )
-        )
-
-    if env := os.environ.get("REELFORGE_LLM_URL"):
-        providers.insert(
-            0,
-            Provider(
-                name="env",
-                base_url=env,
-                api_key=os.environ.get("REELFORGE_LLM_KEY"),
-                model=os.environ.get("REELFORGE_LLM_MODEL"),
-            ),
-        )
-    return providers
+    """Built-in providers merged with ~/.config/reelforge/llm.json and the
+    $REELFORGE_LLM_URL override (see reelforge.config)."""
+    return [Provider(**spec) for spec in _config.llm_providers()]
 
 
 # --------------------------------------------------------------------------
@@ -301,8 +263,4 @@ def extract_json(text: str):
 
 
 def _log(msg: str) -> None:
-    if os.environ.get("REELFORGE_QUIET"):
-        return
-    import sys
-
-    print(f"  [llm] {msg}", file=sys.stderr)
+    _get_logger("llm")(msg)
