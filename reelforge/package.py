@@ -335,15 +335,14 @@ def make_macos_dmg(app_dir: Path) -> Path:
     return dmg
 
 
-def make_linux_bundles(app_dir: Path) -> list[Path]:
-    """A portable tarball plus a .deb, both built from the same onedir bundle."""
-    out: list[Path] = []
-    tarball = DIST / f"ReelForge-{VERSION}-linux-x86_64.tar.gz"
-    with tarfile.open(tarball, "w:gz") as tf:
-        tf.add(app_dir, arcname=APP_NAME)
-    out.append(tarball)
+def stage_deb_tree(app_dir: Path, *, deb_root: Path | None = None) -> Path:
+    """Lay out a .deb filesystem tree and return its root.
 
-    deb_root = BUILD / "deb"
+    Split out of `make_linux_bundles` so the layout can be tested on any OS:
+    `dpkg-deb` only exists on Debian-family hosts, but a wrong path or a
+    missing menu entry is a defect regardless of where it was built.
+    """
+    deb_root = root = (deb_root or (BUILD / "deb"))
     if deb_root.exists():
         shutil.rmtree(deb_root)
     (deb_root / "usr" / "lib").mkdir(parents=True)
@@ -354,6 +353,28 @@ def make_linux_bundles(app_dir: Path) -> list[Path]:
         "#!/bin/sh\nexec /usr/lib/reelforge/ReelForge \"$@\"\n", encoding="utf-8"
     )
     launcher.chmod(0o755)
+    # A menu entry: without one the package installs an executable nobody can
+    # find, which is not "one click". Exec= the wrapper on PATH, so the .desktop
+    # file stays valid if the payload ever moves.
+    applications = deb_root / "usr" / "share" / "applications"
+    applications.mkdir(parents=True, exist_ok=True)
+    (applications / "reelforge.desktop").write_text(
+        "\n".join(
+            [
+                "[Desktop Entry]",
+                "Type=Application",
+                "Name=ReelForge",
+                "Comment=Turn long videos into short-form or longform edits",
+                "Exec=reelforge-desktop",
+                "Terminal=false",
+                "Categories=AudioVideo;Video;",
+                "Keywords=video;edit;caption;shorts;",
+                "StartupWMClass=ReelForge",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     (deb_root / "DEBIAN").mkdir(parents=True, exist_ok=True)
     size_kb = sum(f.stat().st_size for f in (deb_root / "usr").rglob("*") if f.is_file()) // 1024
     (deb_root / "DEBIAN" / "control").write_text(
@@ -374,6 +395,18 @@ def make_linux_bundles(app_dir: Path) -> list[Path]:
         + "\n",
         encoding="utf-8",
     )
+    return root
+
+
+def make_linux_bundles(app_dir: Path) -> list[Path]:
+    """A portable tarball plus a .deb, both built from the same onedir bundle."""
+    out: list[Path] = []
+    tarball = DIST / f"ReelForge-{VERSION}-linux-x86_64.tar.gz"
+    with tarfile.open(tarball, "w:gz") as tf:
+        tf.add(app_dir, arcname=APP_NAME)
+    out.append(tarball)
+
+    deb_root = stage_deb_tree(app_dir)
     deb = DIST / f"reelforge_{VERSION}_amd64.deb"
     run(["dpkg-deb", "--root-owner-group", "-Zxz", "--build", str(deb_root), str(deb)])
     out.append(deb)

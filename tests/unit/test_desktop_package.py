@@ -189,3 +189,48 @@ def test_verify_endpoints_fails_fast_on_a_broken_binary(monkeypatch, tmp_path):
     monkeypatch.setattr(package, "BUILD", tmp_path)
     with pytest.raises((package.PackageError, OSError, FileNotFoundError)):
         package.verify_endpoints(tmp_path / "does-not-exist.exe", timeout=5)
+
+
+def test_deb_tree_layout(tmp_path):
+    """The .deb layout is testable off Debian: dpkg-deb is not required."""
+    bundle = tmp_path / "bundle"
+    (bundle / "bin").mkdir(parents=True)
+    (bundle / "ReelForge").write_text("#!/bin/sh\n", encoding="utf-8")
+
+    root = package.stage_deb_tree(tmp_path / "bundle", deb_root=tmp_path / "deb")
+
+    assert (root / "usr" / "lib" / "reelforge" / "ReelForge").is_file()
+    assert (root / "usr" / "lib" / "reelforge" / "bin").is_dir()
+    launcher = root / "usr" / "bin" / "reelforge-desktop"
+    assert launcher.is_file()
+    assert launcher.read_text(encoding="utf-8").splitlines()[1].startswith("exec /usr/lib/reelforge/")
+    # A desktop entry, or the package installs something no menu can find.
+    entry = root / "usr" / "share" / "applications" / "reelforge.desktop"
+    assert entry.is_file()
+    text = entry.read_text(encoding="utf-8")
+    for key in ("[Desktop Entry]", "Exec=reelforge-desktop", "Categories=AudioVideo"):
+        assert key in text
+    control = (root / "DEBIAN" / "control").read_text(encoding="utf-8")
+    assert "Package: reelforge" in control
+    assert "Architecture: amd64" in control
+    assert "Installed-Size: " in control
+
+
+def test_linux_bundles_name_matches_control(tmp_path, monkeypatch):
+    """The .deb filename and control Version must agree, or apt rejects it."""
+    monkeypatch.setattr(package, "DIST", tmp_path)
+    monkeypatch.setattr(package, "BUILD", tmp_path / "build")
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "ReelForge").write_text("x", encoding="utf-8")
+
+    monkeypatch.setattr(package, "run", lambda *a, **k: (_ for _ in ()).throw(
+        package.PackageError("dpkg-deb missing (expected in this test)")
+    ))
+    with pytest.raises(package.PackageError):
+        package.make_linux_bundles(bundle)
+
+    control = (tmp_path / "build" / "deb" / "DEBIAN" / "control").read_text(encoding="utf-8")
+    assert f"Version: {package.VERSION}" in control
+    # The tarball is produced before the deb, so it must already exist.
+    assert (tmp_path / f"ReelForge-{package.VERSION}-linux-x86_64.tar.gz").is_file()
