@@ -152,7 +152,8 @@ class Cache:
             h.update(f"{rel}|{st.st_size}|{st.st_mtime_ns}\n".encode())
         return h.hexdigest()
 
-    def meta(self, d: str | Path) -> dict | None:
+    @staticmethod
+    def meta(d: str | Path) -> dict | None:
         """Read and parse a stage's meta.json (None if absent/corrupt)."""
         path = Path(d) / "meta.json"
         if not path.is_file():

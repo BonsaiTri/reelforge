@@ -18,6 +18,8 @@ import json
 import re
 import wave
 from dataclasses import replace
+
+import numpy as np
 from pathlib import Path
 
 from .. import config as _config
@@ -413,14 +415,15 @@ class VoxtralTranscriber:
         samples, rate = _read_audio(audio_path)
         dur = audio_seconds(audio_path) or (len(samples) / max(1, rate))
         try:
-            audio = torch.tensor(samples, dtype=torch.float32) / 32768.0
+            audio = np.asarray(samples, dtype=np.float32) / 32768.0
             inputs = self._processor(audio, sampling_rate=rate, return_tensors="pt")
             inputs = {k: v.to(self._model.device) for k, v in inputs.items() if torch.is_tensor(v)}
             n_in = int(inputs.get("input_ids", torch.zeros((1, 0), dtype=torch.long)).shape[-1])
             with torch.inference_mode():
                 gen = self._model.generate(**inputs, max_new_tokens=4096, do_sample=False)
             new_ids = gen[0][n_in:]
-            text = self._processor.batch_decode(new_ids, skip_special_tokens=True)
+            decoded = self._processor.batch_decode(new_ids, skip_special_tokens=True)
+            text = decoded[0] if isinstance(decoded, (list, tuple)) else str(decoded)
         except TranscribeError:
             raise
         except Exception as exc:
