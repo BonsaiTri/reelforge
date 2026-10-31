@@ -1,0 +1,100 @@
+name: Build
+
+# Rev-18 Phase E: prove the packaged binary works on every OS, not just Linux.
+# Runs on tags and manually; the test matrix lives in ci.yml.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+  PYTHONIOENCODING: "utf-8"
+
+jobs:
+  package:
+    name: package (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: reelforge-linux
+            binary: dist/reelforge/reelforge
+          - os: macos-latest
+            artifact: reelforge-macos
+            binary: dist/reelforge/reelforge
+          - os: windows-latest
+            artifact: reelforge-windows
+            binary: dist/reelforge/reelforge.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+
+      # FFmpeg is an external prerequisite and is deliberately NOT bundled:
+      # a static 80 MB binary per platform would triple the download and go
+      # stale. The packaged app shells out to whatever `ffmpeg` is on PATH.
+      - name: Install FFmpeg
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Install FFmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
+
+      - name: Sync dependencies
+        run: uv sync --no-install-project --extra dev --extra web
+
+      - name: Offline test suite
+        run: uv run pytest -q
+
+      - name: Freeze with PyInstaller (onedir)
+        run: |
+          uv pip install pyinstaller
+          uv run pyinstaller reelforge.spec --noconfirm
+
+      # The gates from the Rev-18 checklist: a packaged app that cannot print
+      # help, probe a file or plan an edit is broken even if tests pass.
+      - name: "Gate: --help"
+        shell: bash
+        run: ${{ matrix.binary }} --help
+
+      - name: "Gate: --version"
+        shell: bash
+        run: ${{ matrix.binary }} --version
+
+      - name: "Gate: probe a generated clip"
+        shell: bash
+        run: |
+          ffmpeg -y -loglevel error -f lavfi -i testsrc=size=320x180:rate=30:duration=2 \
+            -f lavfi -i sine=frequency=440:duration=2 -c:v libx264 -pix_fmt yuv420p \
+            -c:a aac -shortest smoke.mp4
+          ${{ matrix.binary }} probe smoke.mp4
+
+      - name: "Gate: --dry-run plans an edit without models"
+        shell: bash
+        run: |
+          # No ASR stack is installed here, so this must fail *cleanly* (exit 1,
+          # readable message) rather than crash or hang importing torch.
+          set +e
+          ${{ matrix.binary }} run smoke.mp4 --dry-run -o out.mp4
+          code=$?
+          set -e
+          test "$code" -eq 1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/reelforge
+          retention-days: 14

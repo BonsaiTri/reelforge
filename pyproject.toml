@@ -3,21 +3,44 @@ name = "reelforge"
 version = "0.1.0"
 description = "Turn long videos into short-form or longform edits from a transcript."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.26",
     "pillow>=10.0",
-    "scenedetect>=0.2.7",
+    "pydantic>=2.0",
+    "requests>=2.31",
+    "scenedetect>=0.6",
+    "opencv-python-headless>=4.9",
 ]
 
 [project.optional-dependencies]
 # Voxtral ASR stack (Transformers backend). Not required for --help, probe,
 # EDL inspection, or rendering an existing EDL.
 asr = [
-    "transformers>=5.2",
+    "transformers>=5.11",
     "mistral-common[audio]>=1.9",
     "soundfile>=0.13",
-    "torch>=2.4",
+    "torch>=2.1",
+]
+# Stage-2 forced alignment (Rev-18 Phase C). ~1 GB of weights, CPU is fine.
+align = [
+    "transformers>=5.11",
+    "torch>=2.1",
+    "soundfile>=0.13",
+]
+# Optional ASR backends: faster-whisper (CTranslate2) / WhisperX (also diarizes).
+whisper = [
+    "faster-whisper>=1.0",
+]
+diarize = [
+    "whisperx>=3.3",
+]
+clean = [
+    "deepfilternet>=0.5",
+]
+# Subject tracking for --auto-reframe (Phase I). Heavy: torch + CUDA wheels.
+reframe = [
+    "ultralytics>=8.2",
 ]
 # Web job API (Phase D). Not required for the CLI.
 web = [
@@ -29,6 +52,10 @@ web = [
 dev = [
     "pytest>=8.0",
     "httpx>=0.27",
+]
+# Everything optional, for local full-feature runs and the integration job.
+all = [
+    "reelforge[asr,align,web,whisper,diarize,clean,reframe]",
 ]
 
 [project.scripts]
@@ -44,4 +71,12 @@ build-backend = "hatchling.build"
 [tool.pytest.ini_options]
 markers = [
     "integration: opt-in real-model tests (REELFORGE_IT=1)",
+    "smoke: fast CLI/web/pkg checks, no media and no models",
+]
+testpaths = ["tests"]
+pythonpath = [".", "tests"]
+filterwarnings = [
+    # Starlette's TestClient deprecation chatter; unrelated to our code.
+    "ignore::DeprecationWarning:starlette.*",
+    "ignore:Using `httpx` with `starlette.testclient`:Warning",
 ]

@@ -34,6 +34,7 @@ from .engine import proxy as proxy_mod
 from .engine import render as render_mod
 from .engine import scenes as scenes_mod
 from .engine import signals as sig_mod
+from .engine import stages as stages_mod
 from .engine import transcribe as stt
 from .engine import trim as trim_mod
 from .engine.cache import Cache
@@ -140,6 +141,8 @@ class Job:
     error: str | None = None
     created: str = ""
     updated: str = ""
+    #: per-stage reporting (backend, model, alignment, clean, diarization, …)
+    details: dict = field(default_factory=dict)
 
     @property
     def manifest_path(self) -> Path:
@@ -157,6 +160,7 @@ class Job:
             "edl": self.edl,
             "dry_run": self.dry_run,
             "completed_stages": list(self.completed_stages),
+            "details": dict(self.details),
             "error": self.error,
             "created": self.created,
             "updated": self.updated,
@@ -169,6 +173,11 @@ class Job:
     def stage_done(self, stage: str) -> None:
         if stage not in self.completed_stages:
             self.completed_stages.append(stage)
+        self.save()
+
+    def detail(self, key: str, value) -> None:
+        """Record what a stage actually did (never a bare 'ok')."""
+        self.details[key] = value
         self.save()
 
     def fail(self, exc: Exception) -> None:
@@ -211,7 +220,7 @@ def _backend_for(transcriber, model: str | None):
     """Injected backend wins; otherwise build one from the model name."""
     if transcriber is not None:
         return transcriber
-    return stt.make_backend(model)
+    return stt.make_backend_for_quality(model)
 
 
 def _transcribe(
@@ -221,17 +230,37 @@ def _transcribe(
     backend,
     model: str | None = None,
     language: str | None = None,
+    settings=None,
+    quality: str | None = None,
+    clean_audio: bool | None = None,
+    diarize: bool | None = None,
     log,
 ):
+    """Normalize -> clean -> transcribe -> align -> diarize, with a VRAM purge.
+
+    `purge_vram()` runs between the ASR model and the first LLM call so a 4B
+    ASR model and a local 8B planner never compete for the same 8-12 GB.
+    """
     t0 = time.monotonic()
-    tr = stt.transcribe_stage(
-        media=media, cache=cache, backend=backend, model=model, language=language, log=log
+    prepared = stages_mod.prepare(
+        media,
+        cache,
+        settings=settings,
+        transcriber=backend,
+        model=model,
+        language=language,
+        quality=quality,
+        clean_audio=clean_audio,
+        diarize=diarize,
+        log=log,
     )
+    tr = prepared.transcript
+    stt.purge_vram(log=log)
     log(
         f"transcribe {len(tr.words)} words ({tr.language}) "
-        f"{model or backend.model_id or DEFAULT_ASR_MODEL} {time.monotonic() - t0:.1f}s"
+        f"{model or getattr(backend, 'model_id', '') or DEFAULT_ASR_MODEL} {time.monotonic() - t0:.1f}s"
     )
-    return tr
+    return tr, prepared
 
 
 def _build_tracks(
@@ -272,12 +301,18 @@ def _render(
     preview: bool,
     log,
     cancel: CancelController,
+    vf_for_clip=None,
+    overlay_graph: str | None = None,
+    overlay_cwd=None,
+    overlay_key: str = "",
 ) -> dict:
     log(f"render {len(edl.clips)} clip(s) -> {out.name}{' (preview)' if preview else ''}")
     t0 = time.monotonic()
 
     def progress(done: int, total: int, cached: bool) -> None:
-        log(f"  clip {done}/{total} ({'cached' if cached else 'cut'})", end="\r", flush=True)
+        # Progress ticks are per-clip chatter: one line, rewritten in place.
+        # `log()` is the stage logger (auto-detects tty), so no print kwargs.
+        log(f"  clip {done}/{total} ({'cached' if cached else 'cut'})")
         cancel.check()
 
     stats = render_mod.render_edl(
@@ -290,6 +325,10 @@ def _render(
         ass=tracks or None,
         preview=preview,
         progress=progress,
+        vf_for_clip=vf_for_clip,
+        overlay_graph=overlay_graph,
+        overlay_cwd=overlay_cwd,
+        overlay_key=overlay_key,
     )
     log(f"render {time.monotonic() - t0:.1f}s -> {out.name} {stats.get('size', [])}")
     return stats
@@ -318,8 +357,14 @@ def _finish(
     quiet: bool,
     log,
     cancel: CancelController,
+    subtitle_engine: str = "ass",
+    auto_reframe: bool = False,
+    media=None,
 ):
     """EDL save, dry-run stop, subtitles, final render, job complete."""
+    from .engine import hyperframes as hf
+    from .engine import reframe as rf
+
     edl_path = _default_edl_path(out)
     edl.save(edl_path)
     job.edl = str(edl_path)
@@ -329,11 +374,56 @@ def _finish(
         job.complete()
         log(f"dry-run: EDL written, no render (job: {job.job_dir})")
         return
+
     tracks = []
+    overlay_graph = None
+    overlay_cwd = None
+    overlay_key = ""
     if not no_captions:
         tracks = _build_tracks(cache, edl, style, out_w, out_h, transcript=transcript, title=source.stem)
         job.stage_done("subtitles")
-    _render(source, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf, preview=False, log=log, cancel=cancel)
+
+        if subtitle_engine == "hyperframes":
+            cues = cap.build_cues(transcript.words, style, (out_w, out_h))
+            placed = cap.remap(cues, [(c.start, c.end) for c in edl.clips])
+            hf_plan = hf.plan(placed, cache=cache, style=style.name,
+                              width=out_w, height=out_h, log=log)
+            if hf_plan.ok:
+                overlay_graph = hf.compose_filter(hf_plan)
+                overlay_cwd = hf.overlay_dir(hf_plan)
+                overlay_key = str(len(hf_plan.overlays))
+                tracks = []  # overlays replace libass burn-in, not add to it
+                job.stage_done("hyperframes")
+                log(f"hyperframes {len(hf_plan.overlays)} overlay(s)")
+            else:
+                log(f"hyperframes unavailable ({hf_plan.status}: {hf_plan.reason}) — using ASS")
+    job.detail("subtitles", {"engine": "hyperframes" if overlay_graph else "ass",
+                             "tracks": [str(t) for t in tracks], "overlays": overlay_key})
+
+    vf_for_clip = None
+    if auto_reframe and media is not None:
+        track = rf.plan(
+            source,
+            src_w=media.width,
+            src_h=media.height,
+            out_w=out_w,
+            out_h=out_h,
+            cache=cache,
+        )
+        job.detail("reframe", track.as_dict())
+        if track.ok:
+            log(f"reframe {len(track.samples)} keyframes, {track.status}")
+
+            def vf_for_clip(i, clip, base_vf):
+                return rf.crop_filter(track, start=clip.start, end=clip.end)
+        else:
+            log(f"reframe unavailable ({track.status}: {track.reason}) — static crop")
+
+    _render(
+        source, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf, preview=False, log=log,
+        cancel=cancel, vf_for_clip=vf_for_clip, overlay_graph=overlay_graph,
+        overlay_cwd=overlay_cwd, overlay_key=overlay_key,
+    )
     job.stage_done("render")
     job.complete()
 
@@ -358,6 +448,13 @@ def run_short(
     crf: int = 18,
     quiet: bool = False,
     cancel_event: "threading.Event | None" = None,
+    settings=None,
+    subtitle_engine: str = "ass",
+    auto_reframe: bool = False,
+    clean_audio: bool | None = None,
+    diarize: bool | None = None,
+    asr_quality: str | None = None,
+    asr_backend: str | None = None,
 ) -> tuple[Edl, Job]:
     """Highlight pipeline: probe -> transcribe -> proxy -> signals -> scenes
     -> candidates -> LLM plan -> EDL -> captions -> render."""
@@ -391,9 +488,12 @@ def run_short(
 
     with CancelController(cancel_event) as cancel:
         try:
-            tr = _transcribe(
-                m, cache, backend=_backend_for(transcriber, model), model=model, language=language, log=log
+            tr, prepared = _transcribe(
+                m, cache, backend=_backend_for(transcriber, model), model=model, language=language,
+                settings=settings, quality=asr_quality, clean_audio=clean_audio, diarize=diarize,
+                log=log
             )
+            job.detail("asr", prepared.info)
             job.stage_done("transcribe")
             proxy = proxy_mod.analysis_proxy(m, cache)
             job.stage_done("proxy")
@@ -445,6 +545,9 @@ def run_short(
                 quiet=quiet,
                 log=log,
                 cancel=cancel,
+                subtitle_engine=subtitle_engine,
+                auto_reframe=auto_reframe,
+                media=m,
             )
             return edl, job
         except Cancelled:
@@ -474,6 +577,13 @@ def run_longform(
     crf: int = 18,
     quiet: bool = False,
     cancel_event: "threading.Event | None" = None,
+    settings=None,
+    subtitle_engine: str = "ass",
+    auto_reframe: bool = False,
+    clean_audio: bool | None = None,
+    diarize: bool | None = None,
+    asr_quality: str | None = None,
+    asr_backend: str | None = None,
 ) -> tuple[Edl, Job]:
     """Longform pipeline: probe -> transcribe -> proxy -> signals -> silence
     analysis -> LLM outline plan -> EDL -> chapters/captions -> render."""
@@ -509,9 +619,12 @@ def run_longform(
 
     with CancelController(cancel_event) as cancel:
         try:
-            tr = _transcribe(
-                m, cache, backend=_backend_for(transcriber, model), model=model, language=language, log=log
+            tr, prepared = _transcribe(
+                m, cache, backend=_backend_for(transcriber, model), model=model, language=language,
+                settings=settings, quality=asr_quality, clean_audio=clean_audio, diarize=diarize,
+                log=log
             )
+            job.detail("asr", prepared.info)
             job.stage_done("transcribe")
             proxy = proxy_mod.analysis_proxy(m, cache)
             job.stage_done("proxy")
@@ -558,6 +671,9 @@ def run_longform(
                 quiet=quiet,
                 log=log,
                 cancel=cancel,
+                subtitle_engine=subtitle_engine,
+                auto_reframe=auto_reframe,
+                media=m,
             )
             return edl, job
         except Cancelled:
@@ -666,6 +782,13 @@ def run(
     crf: int = 18,
     quiet: bool = False,
     cancel_event: "threading.Event | None" = None,
+    settings=None,
+    subtitle_engine: str = "ass",
+    auto_reframe: bool = False,
+    clean_audio: bool | None = None,
+    diarize: bool | None = None,
+    asr_quality: str | None = None,
+    asr_backend: str | None = None,
 ):
     """Dispatch by mode. Returns (Edl, Job) for run pipelines, Path for renders."""
     if mode == "short":
@@ -688,6 +811,13 @@ def run(
             crf=crf,
             quiet=quiet,
             cancel_event=cancel_event,
+            settings=settings,
+            subtitle_engine=subtitle_engine,
+            auto_reframe=auto_reframe,
+            clean_audio=clean_audio,
+            diarize=diarize,
+            asr_quality=asr_quality,
+            asr_backend=asr_backend,
         )
     if mode == "longform":
         return run_longform(
@@ -708,5 +838,12 @@ def run(
             crf=crf,
             quiet=quiet,
             cancel_event=cancel_event,
+            settings=settings,
+            subtitle_engine=subtitle_engine,
+            auto_reframe=auto_reframe,
+            clean_audio=clean_audio,
+            diarize=diarize,
+            asr_quality=asr_quality,
+            asr_backend=asr_backend,
         )
     raise PipelineError(f"unknown mode: {mode!r} (expected short|longform)")

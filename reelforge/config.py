@@ -111,6 +111,23 @@ def llm_providers() -> list[dict]:
     return out
 
 
+# Fixed probe precedence (plan rev-18 §3.1). Discovery is lazy: nothing is
+# contacted until the first LLM call.
+DISCOVERY_ENDPOINTS: tuple[dict, ...] = (
+    {"name": "llamacpp", "base_url": "http://127.0.0.1:8080/v1", "timeout": 240.0},
+    {"name": "ollama", "base_url": "http://127.0.0.1:11434/v1", "timeout": 300.0},
+    {"name": "vllm", "base_url": "http://127.0.0.1:8000/v1", "timeout": 240.0},
+    {"name": "lmstudio", "base_url": "http://127.0.0.1:1234/v1", "timeout": 240.0},
+)
+DISCOVERY_TTL_SECONDS = 3600.0
+
+# Cloud fallbacks, only consulted when nothing local answers.
+CLOUD_PROVIDERS = {
+    "openai": {"base_url": "https://api.openai.com/v1", "env": "OPENAI_API_KEY"},
+    "openrouter": {"base_url": "https://openrouter.ai/api/v1", "env": "OPENROUTER_API_KEY"},
+}
+
+
 # --------------------------------------------------------------------------
 # ASR
 # --------------------------------------------------------------------------
@@ -135,6 +152,81 @@ class AsrSettings:
 
 def asr_quiet() -> bool:
     return bool(os.environ.get("REELFORGE_QUIET"))
+
+
+# --------------------------------------------------------------------------
+# runtime feature settings (plan rev-18 §3.2)
+# --------------------------------------------------------------------------
+ASR_QUALITIES = ("high", "balanced", "fast")
+ASR_BACKENDS = ("voxtral", "faster-whisper", "whisperx")
+SUBTITLE_ENGINES = ("ass", "hyperframes")
+ALIGNMENT_PRECISIONS = ("auto", "fine", "coarse")
+DIARIZATION_ENGINES = ("whisperx", "pyannote", "none")
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class FeatureSettings:
+    """Everything the flag-gated extensions read, resolved once from env."""
+
+    asr_backend: str = "voxtral"
+    asr_quality: str = "balanced"
+    subtitle_engine: str = "ass"
+    alignment_precision: str = "auto"
+    clean_audio: bool = False
+    diarize: bool = False
+    diarization_engine: str = "whisperx"
+    auto_reframe: bool = False
+    hyperframes_cli: str = "npx hyperframes"
+
+    @classmethod
+    def from_env(cls) -> "FeatureSettings":
+        quality = (os.environ.get("REELFORGE_ASR_QUALITY") or "balanced").lower()
+        backend = (os.environ.get("REELFORGE_ASR_BACKEND") or "voxtral").lower()
+        engine = (os.environ.get("REELFORGE_SUBTITLE_ENGINE") or "ass").lower()
+        precision = (os.environ.get("REELFORGE_ALIGNMENT_PRECISION") or "auto").lower()
+        diar = (os.environ.get("REELFORGE_DIARIZATION_ENABLED") or "").strip().lower()
+        return cls(
+            asr_backend=backend if backend in ASR_BACKENDS else "voxtral",
+            asr_quality=quality if quality in ASR_QUALITIES else "balanced",
+            subtitle_engine=engine if engine in SUBTITLE_ENGINES else "ass",
+            alignment_precision=precision if precision in ALIGNMENT_PRECISIONS else "auto",
+            clean_audio=_env_bool("REELFORGE_AUDIO_CLEAN"),
+            diarize=_env_bool("REELFORGE_DIARIZATION") or diar in {"1", "true", "yes", "on"},
+            diarization_engine=(os.environ.get("REELFORGE_DIARIZATION_ENGINE") or "whisperx").lower(),
+            auto_reframe=_env_bool("REELFORGE_AUTO_REFRAME"),
+            hyperframes_cli=os.environ.get("HYPERFRAMES_CLI_PATH") or "npx hyperframes",
+        )
+
+    def needs_fine_alignment(self) -> bool:
+        """Should the wav2vec2 CTC pass run?
+
+        `fine` asks for it unconditionally, `coarse` forbids it, and `auto`
+        (the default) runs it only where the 50-150 ms ASR drift is visible:
+        HyperFrames kinetic overlays or archival-quality transcription.
+        """
+        if self.alignment_precision == "fine":
+            return True
+        if self.alignment_precision == "coarse":
+            return False
+        return self.subtitle_engine == "hyperframes" or self.asr_quality == "high"
+
+
+def asset_dir() -> Path | None:
+    """$REELFORGE_ASSET_DIR — the local meme/SFX library root."""
+    raw = os.environ.get("REELFORGE_ASSET_DIR")
+    return Path(raw).expanduser() if raw else None
+
+
+def asset_fetch_enabled() -> bool:
+    """Remote yt-dlp asset fetching is strictly opt-in."""
+    return _env_bool("REELFORGE_ASSET_FETCH")
 
 
 # --------------------------------------------------------------------------

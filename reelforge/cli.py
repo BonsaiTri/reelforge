@@ -3,27 +3,70 @@
 Command bodies live in reelforge.commands; one-command pipeline logic in
 reelforge.pipeline. This file only defines argument parsing and dispatch
 (target: under ~250 lines, PLAN §4).
+
+Import discipline (Rev-18 Phase B/C gate): `--help`, `probe` and `render` must
+not import torch, transformers, cv2 or numpy. So:
+
+* `reelforge.commands` is imported *inside* `main()`, after parsing.
+* Only lightweight stdlib-only modules are imported at module level.
 """
 from __future__ import annotations
 
 import argparse
+import importlib
+import os
 import sys
 
-from . import commands as cmds
-from .engine.render import ASPECTS
-from .engine.transcribe import DEFAULT_MODEL
-from .pipeline import Cancelled
+from .config import DEFAULT_ASR_MODEL
+
+ASPECTS = ("source", "16:9", "9:16", "1:1", "4:5", "4:3")
+MODES = ("short", "longform")
+PROFILES = ("gaming", "talking", "generic", "vertical-short")
+FORMATS = ("short", "recap", "longform")
+
+#: Engine errors carry an actionable message (missing extra, unreachable LLM,
+#: unreadable cache); print those without a traceback.
+ENGINE_ERRORS = frozenset({"TranscribeError", "AlignmentError", "LLMError", "CacheError",
+                           "CleanError", "DiarizationError", "HyperFramesError",
+                           "ReframeError", "AssetError", "PipelineError"})
 
 
 def _add_analysis(p: argparse.ArgumentParser) -> None:
     p.add_argument("file", help="input video")
-    p.add_argument("--model", default=DEFAULT_MODEL, help=f"ASR model (default {DEFAULT_MODEL})")
+    p.add_argument("--model", default=DEFAULT_ASR_MODEL, help=f"ASR model (default {DEFAULT_ASR_MODEL})")
     p.add_argument("--lang", default=None, help="force language, e.g. en")
     p.add_argument(
-        "--profile", default="gaming", choices=("gaming", "talking", "generic"),
-        help="signal weighting for short-form clip scoring (default gaming)",
+        "--profile", default="gaming", choices=PROFILES,
+        help="signal weighting; 'vertical-short' implies short + auto-reframe",
     )
     p.add_argument("--candidates", type=int, default=24, help="ranked windows for short form")
+
+
+def _add_features(p: argparse.ArgumentParser, *, audio: bool = True) -> None:
+    """Rev-18 feature flags shared by the editing commands."""
+    p.add_argument("--preset", "--style", dest="preset", default=None,
+                   help="caption/style preset: gaming-hud | doc-clean | shorts-punchy, or a path")
+    p.add_argument("--asr-quality", default="balanced", choices=("high", "balanced", "fast"),
+                   help="Voxtral precision: high=float32, balanced=int8, fast=float16")
+    p.add_argument("--asr-backend", default=None, choices=("voxtral", "faster-whisper", "whisperx"),
+                   help="transcription backend (default voxtral)")
+    p.add_argument("--subtitle-engine", default="ass", choices=("ass", "hyperframes"),
+                   help="ass (libass, default) or hyperframes (Node + Chrome WebM overlays)")
+    p.add_argument("--alignment", default="auto", choices=("auto", "fine", "coarse"),
+                   help="force fine (wav2vec2 CTC, <=30ms) or coarse (model timestamps)")
+    p.add_argument("--diarize", action="store_true", help="label speakers and caption per speaker")
+    p.add_argument("--diarization-engine", default="whisperx", choices=("whisperx", "pyannote", "none"))
+    p.add_argument("--auto-reframe", action="store_true",
+                   help="track the subject and crop per frame (YOLO)")
+    if audio:
+        p.add_argument("--clean-audio", action="store_true",
+                       help="denoise the normalized 16 kHz WAV (DeepFilterNet)")
+    p.add_argument("--llm", default=None, help="force an LLM endpoint (URL) instead of discovery")
+
+
+def _add_render_opts(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--no-captions", action="store_true")
+    p.add_argument("--crf", type=int, default=18)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -31,44 +74,46 @@ def build_parser() -> argparse.ArgumentParser:
         prog="reelforge",
         description="Local-first video: raw footage in, finished edit out.",
     )
+    p.add_argument("--version", action="version", version=_version())
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sp = sub.add_parser("run", help="one-command pipeline: plan + render (default)")
     sp.add_argument("file", help="input video")
-    sp.add_argument("--mode", default="short", choices=("short", "longform"),
-                    help="short = highlight (default); longform = full-video edit with chapters")
+    sp.add_argument("--mode", default="short", choices=MODES, help="short (default) | longform")
     sp.add_argument("-o", "--output", default=None, help="output mp4 (default <input-stem>.mp4)")
-    sp.add_argument("--style", default=None, help="caption preset (defaults per mode)")
-    sp.add_argument("--aspect", default=None, choices=tuple(ASPECTS))
-    sp.add_argument("--model", default=DEFAULT_MODEL)
+    sp.add_argument("--aspect", default=None, choices=ASPECTS)
+    sp.add_argument("--model", default=DEFAULT_ASR_MODEL)
     sp.add_argument("--lang", default=None)
-    sp.add_argument("--profile", default="gaming", choices=("gaming", "talking", "generic"))
-    sp.add_argument("--target", type=float, default=None, help="short-form target runtime (seconds)")
+    sp.add_argument("--profile", default="gaming", choices=PROFILES,
+                    help="content profile; 'vertical-short' implies --mode short --auto-reframe --aspect 9:16")
+    sp.add_argument("--target", type=float, default=None, help="short-form target seconds")
     sp.add_argument("--retain", type=float, default=None, help="longform retain ratio 0-1")
     sp.add_argument("--note", default="", help="extra instruction for the editor LLM")
-    sp.add_argument("--no-captions", action="store_true")
-    sp.add_argument("--crf", type=int, default=18)
     sp.add_argument("--dry-run", action="store_true", help="plan + write EDL only, no render")
-    sp.set_defaults(func=cmds.cmd_run)
+    _add_features(sp)
+    _add_render_opts(sp)
+    sp.set_defaults(func="cmd_run")
 
     sp = sub.add_parser("probe", help="inspect a video")
     sp.add_argument("file")
     sp.add_argument("--json", action="store_true")
-    sp.set_defaults(func=cmds.cmd_probe)
+    sp.set_defaults(func="cmd_probe")
 
     st = sub.add_parser("transcribe", help="speech to word-level timestamps")
     st.add_argument("file")
-    st.add_argument("--model", default=DEFAULT_MODEL)
+    st.add_argument("--model", default=DEFAULT_ASR_MODEL)
     st.add_argument("--lang", default=None)
     st.add_argument("--json", action="store_true")
-    st.set_defaults(func=cmds.cmd_transcribe)
+    st.add_argument("--asr-backend", default=None, choices=("voxtral", "faster-whisper", "whisperx"))
+    st.add_argument("--asr-quality", default="balanced", choices=("high", "balanced", "fast"))
+    st.add_argument("--alignment", default="auto", choices=("auto", "fine", "coarse"))
+    st.set_defaults(func="cmd_transcribe")
 
     sc = sub.add_parser("caption", help="word-level captions, styled and burned in")
     sc.add_argument("file")
-    sc.add_argument("--model", default=DEFAULT_MODEL)
+    sc.add_argument("--model", default=DEFAULT_ASR_MODEL)
     sc.add_argument("--lang", default=None)
     sc.add_argument("-o", "--out", default=None, help="output mp4 (default <name>.captioned.mp4)")
-    sc.add_argument("--style", default=None, help="preset path or name: shorts-punchy | doc-clean (default shorts-punchy)")
     sc.add_argument("--font", default=None)
     sc.add_argument("--size-ratio", type=float, default=None, help="font size / frame height (0.048)")
     sc.add_argument("--max-chars", type=int, default=None, help="hard per-cue character cap (90)")
@@ -78,10 +123,11 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--uppercase", dest="uppercase", action="store_true", default=None)
     sc.add_argument("--no-uppercase", dest="uppercase", action="store_false")
     sc.add_argument("--no-burn", action="store_true", help="only write .ass/.srt")
-    sc.add_argument("--crf", type=int, default=18)
     sc.add_argument("--x264-preset", default="medium")
     sc.add_argument("--list-cues", action="store_true")
-    sc.set_defaults(func=cmds.cmd_caption)
+    _add_features(sc, audio=False)
+    sc.add_argument("--crf", type=int, default=18)
+    sc.set_defaults(func="cmd_caption")
 
     analysis = argparse.ArgumentParser(add_help=False)
     _add_analysis(analysis)
@@ -89,60 +135,89 @@ def build_parser() -> argparse.ArgumentParser:
     se = sub.add_parser(
         "edit", help="auto-edit: plan an EDL and render a preview",
         parents=[analysis],
-        description="short = hook-driven highlight; recap = chronological digest with "
-                    "chapters; longform = keep most of the source, cut dead air.",
+        description="short = hook-driven highlight; recap = chronological digest "
+                    "with chapters; longform = keep most of the source, cut dead air.",
     )
-    se.add_argument("--format", default="short", choices=("short", "recap", "longform"))
+    se.add_argument("--format", default="short", choices=FORMATS)
     se.add_argument("--target", type=float, default=None, help="target runtime in seconds")
     se.add_argument("-o", "--preview", default=None, help="preview mp4 path")
     se.add_argument("--edl", default=None, help="where to write the EDL json")
-    se.add_argument("--aspect", default=None, choices=tuple(ASPECTS))
-    se.add_argument("--style", default=None, help="caption preset (defaults per format)")
-    se.add_argument("--no-captions", action="store_true")
+    se.add_argument("--aspect", default=None, choices=ASPECTS)
     se.add_argument("--note", default="", help="extra instruction for the editor LLM")
     se.add_argument("--llm-concurrency", type=int, default=2, help="parallel block planning calls")
     se.add_argument(
         "--trim-silence", default="auto", choices=("auto", "on", "off"),
         help="remove dead air inside kept spans (auto: only when speech > 55%%)",
     )
-    se.set_defaults(func=cmds.cmd_edit)
+    _add_features(se)
+    _add_render_opts(se)
+    se.set_defaults(func="cmd_edit")
 
     sh = sub.add_parser("highlight", help="alias for `edit --format short`", parents=[analysis])
-    sh.add_argument("--format", default="short", choices=("short", "recap", "longform"), help=argparse.SUPPRESS)
+    sh.add_argument("--format", default="short", choices=FORMATS, help=argparse.SUPPRESS)
     sh.add_argument("--target", type=float, default=60.0)
     sh.add_argument("-o", "--preview", default=None)
     sh.add_argument("--edl", default=None)
-    sh.add_argument("--aspect", default=None, choices=tuple(ASPECTS))
-    sh.add_argument("--style", default=None)
-    sh.add_argument("--no-captions", action="store_true")
+    sh.add_argument("--aspect", default=None, choices=ASPECTS)
     sh.add_argument("--note", default="")
     sh.add_argument("--llm-concurrency", type=int, default=2)
     sh.add_argument("--trim-silence", default="auto", choices=("auto", "on", "off"))
-    sh.set_defaults(func=cmds.cmd_edit)
+    _add_features(sh)
+    _add_render_opts(sh)
+    sh.set_defaults(func="cmd_edit")
 
     sr = sub.add_parser("render", help="render (or re-render) an EDL at full quality")
     sr.add_argument("edl", help="EDL json from `reelforge edit` or `reelforge run`")
     sr.add_argument("-o", "--out", required=True, help="output mp4")
     sr.add_argument("--source", default=None, help="override the source video path")
-    sr.add_argument("--aspect", default=None, choices=tuple(ASPECTS))
-    sr.add_argument("--style", default=None)
-    sr.add_argument("--model", default=DEFAULT_MODEL)
+    sr.add_argument("--aspect", default=None, choices=ASPECTS)
+    sr.add_argument("--model", default=DEFAULT_ASR_MODEL)
     sr.add_argument("--lang", default=None)
-    sr.add_argument("--no-captions", action="store_true")
     sr.add_argument("--no-loudnorm", action="store_true")
-    sr.add_argument("--crf", type=int, default=18)
-    sr.set_defaults(func=cmds.cmd_render)
+    _add_features(sr)
+    _add_render_opts(sr)
+    sr.set_defaults(func="cmd_render")
 
-    sca = sub.add_parser("candidates", help="show ranked clip windows (short form, no LLM)", parents=[analysis])
-    sca.set_defaults(func=cmds.cmd_candidates)
+    sca = sub.add_parser("candidates", help="show ranked clip windows (short form, no LLM)",
+                         parents=[analysis])
+    sca.set_defaults(func="cmd_candidates")
+
+    sv = sub.add_parser("serve", help="local web job API (127.0.0.1 only)")
+    sv.add_argument("--host", default="127.0.0.1", help="must be a loopback address")
+    sv.add_argument("--port", type=int, default=8000)
+    sv.add_argument("--work", default=None, help="work directory (default: platform work dir)")
+    sv.set_defaults(func="cmd_serve")
+
+    sa = sub.add_parser("assets", help="local asset/SFX/meme library")
+    sa.add_argument("action", nargs="?", default="list", choices=("list", "search", "path"),
+                    help="list (default), search, or print the library path")
+    sa.add_argument("query", nargs="*", help="search terms")
+    sa.add_argument("--kind", default=None, choices=("audio", "video", "image"))
+    sa.add_argument("--limit", type=int, default=20)
+    sa.set_defaults(func="cmd_assets")
 
     return p
 
 
+def _version() -> str:
+    try:
+        from importlib.metadata import version
+
+        return f"reelforge {version('reelforge')}"
+    except Exception:  # source checkout without egg-info
+        return "reelforge 0.1.0"
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    # Commands pull in the engine stack; keep that off the --help/probe path.
+    commands = importlib.import_module("reelforge.commands")
+    func = getattr(commands, args.func)
+
+    from .pipeline import Cancelled
+
     try:
-        return args.func(args)
+        return func(args)
     except Cancelled:
         print("\ninterrupted — job marked interrupted", file=sys.stderr)
         return 130
@@ -153,8 +228,16 @@ def main(argv: list[str] | None = None) -> int:
         print("\ninterrupted", file=sys.stderr)
         return 130
     except Exception as exc:  # ff.FFError and friends
-        if exc.__class__.__name__ == "FFError":
+        name = exc.__class__.__name__
+        if name == "FFError":
             print(f"ffmpeg error: {exc}", file=sys.stderr)
+            return 1
+        # A missing extra or an unreachable endpoint is user-facing: don't bury
+        # the one actionable sentence in 30 lines of traceback.
+        if name in ENGINE_ERRORS:
+            print(f"error: {exc}", file=sys.stderr)
+            if os.environ.get("REELFORGE_TRACEBACK") == "1":
+                raise
             return 1
         raise
 

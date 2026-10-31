@@ -13,7 +13,7 @@ Transformers; any OpenAI-compatible LLM endpoint can be used for planning.
 
 ## Requirements
 
-- Python 3.11+ (3.12/3.13 tested)
+- Python 3.10+ (3.12/3.13 tested)
 - [FFmpeg](https://ffmpeg.org/download.html) on your `PATH`
   (a build with `libass` for caption burning; `ffmpeg-full` on macOS,
   the gyan.dev builds on Windows)
@@ -31,6 +31,24 @@ For local speech recognition (first run downloads the Voxtral model,
 
 ```bash
 uv sync --extra asr
+```
+
+Everything is optional, and each extra is only imported when its stage runs:
+
+| Extra | Enables | Notes |
+|-------|---------|-------|
+| `asr` | Voxtral transcription | torch + transformers + mistral-common (~4 GB weights on first run) |
+| `align` | 30 ms forced alignment (`--alignment fine`) | wav2vec2-base CTC, ~1 GB, CPU is fine |
+| `whisper` | `--asr-backend faster-whisper` | CTranslate2; no torch needed |
+| `diarize` | `--diarize` (speaker labels) | WhisperX; needs `HF_TOKEN` for pyannote weights |
+| `clean` | `--clean-audio` (denoise) | DeepFilterNet over the normalized 16 kHz WAV |
+| `reframe` | `--auto-reframe` (subject tracking) | ultralytics YOLO; pulls torch + CUDA wheels |
+| `web` | `reelforge serve` job API | fastapi + uvicorn |
+| `dev` | tests | pytest + httpx |
+
+```bash
+uv sync --extra asr --extra align     # the common pair
+uv sync --extra all                   # everything (large)
 ```
 
 To develop (tests):
@@ -71,7 +89,16 @@ Configuration (environment variables; CLI flags always win):
 
 | Variable | Purpose |
 |----------|---------|
-| `REELFORGE_LLM_URL` / `REELFORGE_LLM_KEY` / `REELFORGE_LLM_MODEL` | OpenAI-compatible LLM endpoint |
+| `REELFORGE_LLM_URL` / `REELFORGE_LLM_KEY` / `REELFORGE_LLM_MODEL` | explicit LLM endpoint (skips discovery) |
+| `REELFORGE_LLM_PROVIDER` | force one discovery candidate: `llamacpp` \| `ollama` \| `vllm` \| `lmstudio` |
+| `OPENAI_API_KEY` / `OPENROUTER_API_KEY` | cloud fallback providers |
+| `REELFORGE_ASR_QUALITY` | `high` (fp32) \| `balanced` (int8, default) \| `fast` (fp16) |
+| `REELFORGE_ASR_BACKEND` | `voxtral` (default) \| `faster-whisper` \| `whisperx` |
+| `REELFORGE_SUBTITLE_ENGINE` | `ass` (default) \| `hyperframes` |
+| `REELFORGE_ALIGNMENT_PRECISION` | `auto` \| `fine` (≤30 ms) \| `coarse` |
+| `REELFORGE_AUDIO_CLEAN` / `REELFORGE_DIARIZATION` / `REELFORGE_AUTO_REFRAME` | `1` to enable |
+| `REELFORGE_HYPERFRAMES_CLI_PATH` | override the `npx hyperframes` command |
+| `REELFORGE_ASSET_DIR` / `REELFORGE_ASSET_FETCH` | asset library root / allow remote (yt-dlp) fetches |
 | `REELFORGE_ASR` | Voxtral model id (default `mistralai/Voxtral-Mini-4B-Realtime-2602`) |
 | `REELFORGE_ASR_URL` | optional hosted/vLLM ASR endpoint |
 | `REELFORGE_WORK` | work dir for caches and job manifests (default `./work`) |
@@ -79,6 +106,147 @@ Configuration (environment variables; CLI flags always win):
 
 See `.env.example` for a starter file. Keys are never printed or written
 into caches or manifests.
+
+## Features
+
+### Transcription quality (`--asr-quality`)
+
+Voxtral runs at three precisions. `balanced` (int8 dynamic quantization) is the
+default: on a 4-core CPU it transcribes at roughly realtime, and caption timing
+differences versus fp32 are below one frame. `high` is fp32 for archival
+accuracy, `fast` is fp16 for GPU runs.
+
+```bash
+reelforge transcribe take.mp4 --asr-quality high
+```
+
+`--asr-backend faster-whisper` swaps in CTranslate2 (no torch, much smaller
+install) and `--asr-backend whisperx` uses WhisperX. Both fall back to Voxtral
+with a log line if the extra is missing — an unavailable backend never fails a
+run.
+
+### Sub-millisecond captions (`--alignment`)
+
+ASR word timestamps are estimated from the acoustic model's own decoding, which
+drifts by 50-150 ms. Whenever word boundaries must be exact — HyperFrames
+overlays, `--asr-quality high`, karaoke fills — ReelForge runs a second pass:
+
+1. the normalized 16 kHz mono WAV (`pcm_s16le`, always produced before ASR),
+2. wav2vec2-base-960h CTC emissions at 20 ms per frame,
+3. a dependency-free Viterbi alignment of the transcript's phonemes onto
+   those frames.
+
+The result is word timings within ~30 ms, recorded per word as
+`provenance="aligned"` (versus `measured` or `estimated`). If wav2vec2 is not
+installed the pass is skipped and the transcript is kept as-is — the report in
+the job manifest says which happened.
+
+```bash
+reelforge transcribe take.mp4 --alignment fine
+```
+
+### Caching that actually invalidates
+
+Every stage is keyed by a fingerprint of its *inputs*, not by the output's
+mtime:
+
+```
+cache_key = sha256(stage, model_id, prompt_version, config_hash,
+                   engine_version, sorted(input fingerprints))
+input fingerprint = sha256(realpath, size, mtime_ns)
+```
+
+Hashing a 40 GB source to decide whether to reuse a 3-second cache entry is the
+wrong trade — stat is instantaneous and changes on any rewrite that matters.
+Editing a preset, a model id, or a prompt invalidates the stage; touching an
+unrelated file does not. Re-running a job with identical inputs completes with
+no ASR work at all.
+
+### Captions: ASS or HyperFrames (`--subtitle-engine`)
+
+`ass` (default) burns libass subtitles in a single FFmpeg pass — no
+dependencies beyond FFmpeg itself.
+
+`hyperframes` renders each subtitle segment as its own transparent WebM
+overlay (one render per segment, *not* per frame) and composites them in the
+same pass as the cut. It needs Node and Chrome/Chromium; if either is missing
+ReelForge reports `no-node`/`no-chrome` and falls back to ASS.
+
+```bash
+reelforge run take.mp4 --subtitle-engine hyperframes --asr-quality high
+```
+
+Overlays are cached per segment key (text + words + style + resolution), so
+re-rendering an edited timeline reuses every unchanged segment.
+
+### Speaker labels (`--diarize`)
+
+```bash
+uv sync --extra diarize
+export HF_TOKEN=...            # pyannote weights are gated
+reelforge run panel.mp4 --diarize
+```
+
+Diarization runs on the normalized WAV and assigns each transcribed word the
+speaker covering it maximally. The label rides on `Word.provenance` as
+`aligned@S1`, so captions can style speakers differently without changing the
+transcript schema. `--diarization-engine pyannote` uses pyannote directly;
+`whisperx` (default) is much faster.
+
+### Denoising (`--clean-audio`)
+
+```bash
+uv sync --extra clean
+reelforge run phone-call.mp4 --clean-audio
+```
+
+DeepFilterNet runs over the *normalized* 16 kHz mono WAV, before ASR and before
+signal analysis. Cleaning raw audio instead would leave the analysis and the
+transcript looking at different signals. Noise-suppressed audio improves both
+word confidence and the loudness-based moment scoring.
+
+### Auto-reframe (`--auto-reframe`)
+
+```bash
+uv sync --extra reframe
+reelforge run gameplay.mp4 --aspect 9:16 --auto-reframe
+```
+
+YOLO detects people every 15th frame at 540p (cheap; motion is slow relative to
+30 fps), positions are interpolated between detections, then smoothed and
+quantised to 0.25 s so the emitted FFmpeg crop expression stays small. Each
+clip gets its own time-varying `crop=...` chain — the static centre crop is the
+fallback when no detector is installed, and the manifest records which one ran.
+
+### LLM discovery (no configuration)
+
+The first LLM call probes local endpoints concurrently and picks the first one
+that answers `GET /v1/models` with at least one model:
+
+1. `~/.config` free, zero setup: llama.cpp `:8080`, Ollama `:11434`,
+   vLLM `:8000`, LM Studio `:1234` (in that precedence order)
+2. explicit `REELFORGE_LLM_URL` / `REELFORGE_LLM_PROVIDER` (always wins)
+3. cloud: `OPENAI_API_KEY`, then `OPENROUTER_API_KEY`
+
+The answer is cached in `work/discovery.json` for an hour and re-probed
+immediately on a connection error. Nothing is probed for `--help`, `probe`,
+`render`, or `--dry-run`; a machine with no LLM at all still renders existing
+EDLs.
+
+### Asset library (`reelforge assets`)
+
+Point `REELFORGE_ASSET_DIR` at a folder of SFX, memes and B-roll; the index is
+built from folder names, filename tokens and optional `.tags` sidecars:
+
+```bash
+reelforge assets path
+reelforge assets list --limit 10
+reelforge assets search explosion --kind audio
+```
+
+Remote fetching (yt-dlp) is strictly opt-in: it requires `REELFORGE_ASSET_FETCH=1`
+*and* an explicit `allow_remote=True` call in code. Every downloaded file gets a
+`.source.json` provenance record next to it.
 
 ## Outputs
 
@@ -96,18 +264,36 @@ starting over.
 
 ```
 reelforge/            Python package
-├── cli.py            command-line interface
-├── pipeline.py       short/longform orchestration
-├── config.py         configuration (CLI > env > defaults)
+├── cli.py            thin parser/dispatch (<250 lines, no heavy imports)
+├── commands.py       one function per subcommand
+├── pipeline.py       short/longform orchestration + job manifests
+├── config.py         configuration (CLI > env > defaults) + FeatureSettings
 ├── logging.py        structured logging
 ├── edl.py            EDL schema + validation
 ├── format.py         output format presets
-├── engine/           media, ASR, LLM, signals, planning, rendering
-└── presets/          caption style presets
+├── engine/
+│   ├── interfaces.py protocol types (Word, Transcript, backends)
+│   ├── cache.py      stage cache with stat-fingerprint keys
+│   ├── media.py      probe + 16 kHz mono normalize (ffmpeg)
+│   ├── transcribe.py Voxtral / faster-whisper / WhisperX backends
+│   ├── alignment.py  wav2vec2 CTC forced alignment (≤30 ms)
+│   ├── audio_clean.py DeepFilterNet stage
+│   ├── diarization.py speaker turns → word provenance
+│   ├── hyperframes.py Node/Chrome overlay captions
+│   ├── reframe.py    YOLO subject tracking → crop expression
+│   ├── assets.py     local SFX/meme index
+│   ├── llm.py        lazy provider discovery + retrying planner calls
+│   ├── stages.py     normalize → clean → ASR → align → diarize
+│   └── …             signals, scenes, candidates, director, render, captions
+├── presets/          caption style presets
+└── web/              optional FastAPI job API (loopback only)
 examples/csgo-p1/     reference EDL fixtures (short + longform)
-tests/                unit / integration / smoke / platform tests
+tests/
+├── unit/             engines, offline, no media
+├── integration/      full pipeline on synthetic clips (stub ASR/LLM)
+└── smoke/            CLI + web API + packaging gates
 scripts/              build helpers
-.github/workflows/    CI
+.github/workflows/    ci.yml (3 OS test matrix) + build.yml (packaged binaries)
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map and data flow.
@@ -121,9 +307,17 @@ They double as validation fixtures for the EDL schema.
 ## Development
 
 ```bash
-uv run pytest            # offline, deterministic: fake LLM/ASR + synthetic media
-uv run python -m reelforge --help
+uv run pytest                          # everything, offline and deterministic
+uv run pytest tests/unit               # engines only, <1 s, no FFmpeg
+uv run pytest tests/integration        # full pipeline on 6 s synthetic clips
+uv run pytest tests/smoke              # CLI + web + packaging gates
+REELFORGE_IT=1 uv run pytest -m integration   # real Voxtral on real audio
 ```
+
+The suite is offline by design: `tests/conftest.py` blocks every non-loopback
+socket, ASR and LLM are stubbed at their protocol boundaries, and media is
+synthesised with FFmpeg's `testsrc`/`sine` sources. A test that needs a model
+download is marked `integration` and skipped unless `REELFORGE_IT=1`.
 
 ## Build & distribution
 
@@ -144,17 +338,28 @@ uv run python -m reelforge --help
   `/opt/homebrew/opt/ffmpeg-full/bin`; Linux: `apt install ffmpeg`). Override
   with `REELFORGE_FFMPEG` / `REELFORGE_FFPROBE`.
 - CI (`.github/workflows/ci.yml`) runs the same flow on Ubuntu, macOS, and
-  Windows: unit tests (offline, mocked backends), `uv build`, PyInstaller
-  onedir, `--help` smoke, artifact upload. Real-ASR integration tests are a
-  separate opt-in `workflow_dispatch` job — ordinary CI never downloads the
-  Voxtral model.
+  Windows: `uv sync --extra dev --extra web`, `uv run pytest -q`, `uv build`,
+  PyInstaller onedir, `--help` smoke, artifact upload. Real-ASR integration
+  tests are a separate opt-in `workflow_dispatch` job — ordinary CI never
+  downloads the Voxtral model.
+- `.github/workflows/build.yml` runs on tags and manual dispatch and gates the
+  *packaged binary* on all three OSes: `--help`, `--version`, `probe` on a
+  generated clip, and `run --dry-run` failing cleanly (exit 1, readable
+  message) when the ASR extra is absent. FFmpeg is installed on the runner but
+  deliberately not bundled.
 
 ## Optional: job API (web)
 
 ```bash
 uv sync --extra web
-uv run python -m reelforge.web.server    # 127.0.0.1:8787 (REELFORGE_WEB_HOST/PORT)
+reelforge serve --port 8000        # or: python -m reelforge.web.server
 ```
+
+The listener is hard-locked to loopback. `--host 0.0.0.0` is rejected with an
+error rather than silently ignored: the API is unauthenticated and accepts local
+filesystem paths, so exposing it on a LAN interface would let anyone on the
+network read and write your files. If you need remote access, put it behind an
+authenticating reverse proxy on the same machine.
 
 `POST /run` (multipart upload + Form fields) → job id; `GET /jobs/{id}` for
 status/stage/log; `GET /edl/{id}` and `GET /preview/{id}` for artifacts;
@@ -166,3 +371,24 @@ worker pool, each in its own `work/<job>/` directory; upload size is capped
 ## License
 
 See the upstream project's license terms; no license file is bundled in this tree.
+
+## Pipeline contract (rev-18 checklist)
+
+These four invariants are enforced by tests, not just documented:
+
+1. **16 kHz mono PCM before ASR.** `engine/media.normalize_audio()` is the only
+   way audio reaches a recognizer: `-vn -ac 1 -ar 16000 -c:a pcm_s16le`, with the
+   result cached under `audio16k-<fingerprint>/audio.wav`. `audio_clean.wav_info()`
+   refuses a file that is not 16 kHz mono, and the aligner raises
+   `AlignmentError` instead of silently resampling.
+2. **VRAM purged between ASR and the LLM.** `transcribe.purge_vram()` runs
+   `gc.collect()` + `torch.cuda.empty_cache()` + `ipc_collect()` after the
+   transcript is written and before any planner call — a 4 GB Voxtral model and
+   a 7 GB planner never coexist in VRAM.
+3. **Every expensive stage is content-addressed.** Keys are stat fingerprints +
+   stage + model + prompt version + config hash + engine version (§ Caching).
+   An incomplete or partial stage is never a cache hit.
+4. **Failure is loud, fallback is recorded.** A missing extra yields
+   `error: … install reelforge[asr]` and exit 1, not a traceback. A stage that
+   degrades (no Chrome, no detector, no diarizer) records `status`/`reason` in
+   the job manifest *and* keeps the transcript.

@@ -35,3 +35,7 @@ models/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local run artifacts / scratch caches
+work-test-cache/
+*.edl.json.bak

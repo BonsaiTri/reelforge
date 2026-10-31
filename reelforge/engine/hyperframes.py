@@ -1,0 +1,319 @@
+"""Phase G: HyperFrames kinetic-word subtitle engine.
+
+HyperFrames renders per-segment transparent WebM overlays with headless
+Chrome/Node. Requirements from the plan:
+
+* check prerequisites up front (`npx` + a Chrome binary),
+* render **per subtitle segment**, never per frame,
+* cache each segment by (text, style, resolution) so re-renders are free,
+* fall back to the ASS engine (`engine/captions.py`) whenever anything is
+  missing — the user must never get a failed render because Node is absent.
+
+The overlay is composited with the same ffmpeg pass that burns ASS, so the
+caller treats both engines identically: a list of video filters.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+from typing import Sequence
+
+from .cache import Cache
+
+ENGINE_NAME = "hyperframes"
+STATUS_OK = "ok"
+STATUS_NO_NODE = "no-node"
+STATUS_NO_CHROME = "no-chrome"
+STATUS_NO_SEGMENTS = "no-segments"
+STATUS_FAILED = "failed"
+
+CHROME_CANDIDATES = (
+    "chrome",
+    "google-chrome",
+    "chromium",
+    "chromium-browser",
+    "msedge",
+    "microsoft-edge",
+)
+CHROME_PATHS = (
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+)
+
+
+class HyperFramesError(RuntimeError):
+    """The overlay renderer failed (never raised for missing prerequisites)."""
+
+
+@dataclass(frozen=True)
+class Segment:
+    """One subtitle segment: the unit HyperFrames renders and we cache."""
+
+    index: int
+    start: float
+    end: float
+    text: str
+    words: tuple[tuple[str, float, float], ...] = ()
+
+    @property
+    def duration(self) -> float:
+        return max(0.0, self.end - self.start)
+
+    def key(self, *, style: str, width: int, height: int) -> str:
+        blob = json.dumps(
+            {
+                "text": self.text,
+                "words": [[w, round(a, 3), round(b, 3)] for w, a, b in self.words],
+                "dur": round(self.duration, 3),
+                "style": style,
+                "wh": [width, height],
+            },
+            sort_keys=True,
+        )
+        return sha256(blob.encode()).hexdigest()[:16]
+
+    def as_dict(self) -> dict:
+        return {
+            "index": self.index,
+            "start": round(self.start, 3),
+            "end": round(self.end, 3),
+            "text": self.text,
+            "words": [list(w) for w in self.words],
+        }
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What the caller does next: burn these overlays, or fall back to ASS."""
+
+    engine: str
+    status: str
+    reason: str = ""
+    segments: tuple[Segment, ...] = ()
+    overlays: tuple[Path, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        return self.status == STATUS_OK and bool(self.overlays)
+
+    @property
+    def fell_back(self) -> bool:
+        return self.engine != ENGINE_NAME
+
+    def as_dict(self) -> dict:
+        return {
+            "engine": self.engine,
+            "status": self.status,
+            "reason": self.reason,
+            "segments": len(self.segments),
+            "overlays": [str(p) for p in self.overlays],
+        }
+
+
+# --------------------------------------------------------------------------
+# prerequisites
+# --------------------------------------------------------------------------
+def find_chrome() -> str | None:
+    env = os.environ.get("HYPERFRAMES_CHROME") or os.environ.get("CHROME_PATH")
+    if env and Path(env).expanduser().is_file():
+        return str(Path(env).expanduser())
+    for cand in CHROME_CANDIDATES:
+        hit = shutil.which(cand)
+        if hit:
+            return hit
+    for raw in CHROME_PATHS:
+        if Path(raw).is_file():
+            return raw
+    return None
+
+
+def prerequisites(cli: str = "npx hyperframes") -> tuple[bool, str]:
+    """`(True, "")`, else `(False, "<status>: <detail>")`."""
+    parts = cli.split()
+    exe = parts[0] if parts else "npx"
+    if shutil.which(exe) is None:
+        return False, f"{STATUS_NO_NODE}: '{exe}' not found on PATH (install Node.js)"
+    if find_chrome() is None:
+        return False, f"{STATUS_NO_CHROME}: no Chrome/Chromium/Edge binary found"
+    return True, ""
+
+
+def available(cli: str = "npx hyperframes") -> bool:
+    return prerequisites(cli)[0]
+
+
+# --------------------------------------------------------------------------
+# segments
+# --------------------------------------------------------------------------
+def segments_from_cues(cues: Sequence) -> tuple[Segment, ...]:
+    """Convert captions.Cue objects (or dicts) into HyperFrames segments."""
+    out: list[Segment] = []
+    for i, cue in enumerate(cues):
+        if isinstance(cue, dict):
+            words = tuple((str(w.get("text", "")), float(w.get("start", 0)), float(w.get("end", 0)))
+                          for w in cue.get("words") or ())
+            start, end = float(cue.get("start", 0.0)), float(cue.get("end", 0.0))
+            text = str(cue.get("text", ""))
+        else:  # captions.Cue
+            words = tuple((w.text, w.start, w.end) for w in cue.words)
+            start, end = float(cue.start), float(cue.end)
+            text = cue.text
+        if not text.strip() or end <= start:
+            continue
+        out.append(Segment(index=i, start=start, end=end, text=text.strip(), words=words))
+    return tuple(out)
+
+
+def _overlay_argv(cli: str, *, chrome: str, segment: Segment, style: str, width: int, height: int,
+                  out: Path, spec: Path) -> list[str]:
+    return [
+        *cli.split(),
+        "render",
+        "--input", str(spec),
+        "--chrome", chrome,
+        "--width", str(width),
+        "--height", str(height),
+        "--duration", f"{segment.duration:.3f}",
+        "--transparent",
+        "--codec", "vp9",
+        "--run-format", "webm",
+        "--output", str(out),
+    ]
+
+
+def render_segment(
+    segment: Segment,
+    *,
+    cache: Cache,
+    style: str = "shorts-punchy",
+    width: int = 1080,
+    height: int = 1920,
+    cli: str = "npx hyperframes",
+    chrome: str | None = None,
+    timeout: float = 180.0,
+    runner=None,
+) -> Path:
+    """Render one segment to a transparent WebM, cached by content key."""
+    key = segment.key(style=style, width=width, height=height)
+    d = cache.dir_for("hyperframes", {"segment": key, "style": style, "wh": [width, height], "v": 1})
+    out = d / f"segment_{segment.index:03d}_{key}.webm"
+    if Cache.hit(out, min_bytes=512):
+        return out
+
+    spec = d / "segment.json"
+    cache.write_atomic_text(spec, json.dumps(segment.as_dict(), indent=1) + "\n")
+
+    argv = _overlay_argv(
+        cli, chrome=chrome or find_chrome() or "chrome", segment=segment,
+        style=style, width=width, height=height, out=out, spec=spec,
+    )
+    if runner is not None:  # injected in tests
+        runner(argv, out)
+        if not Cache.hit(out, min_bytes=512):
+            raise HyperFramesError(f"hyperframes produced no usable overlay at {out}")
+        return out
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError as exc:
+        raise HyperFramesError(f"hyperframes CLI not runnable: {exc}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise HyperFramesError(f"hyperframes timed out after {timeout:.0f}s") from exc
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-6:]
+        raise HyperFramesError("hyperframes failed (exit %d):\n%s" % (proc.returncode, "\n".join(tail)))
+    if not Cache.hit(out, min_bytes=512):
+        raise HyperFramesError(f"hyperframes produced no usable overlay at {out}")
+    return out
+
+
+def plan(
+    cues: Sequence,
+    *,
+    cache: Cache,
+    style: str = "shorts-punchy",
+    width: int = 1080,
+    height: int = 1920,
+    cli: str = "npx hyperframes",
+    runner=None,
+    log=None,
+) -> Plan:
+    """Decide ASS vs HyperFrames and render every segment when possible.
+
+    Any failure degrades to ``Plan(engine="ass", ...)`` — the caller keeps the
+    ASS path, and `reason` explains why in the log/manifest.
+    """
+    segs = segments_from_cues(cues)
+    if not segs:
+        return Plan(engine="ass", status=STATUS_NO_SEGMENTS, reason="no caption segments", segments=())
+
+    ok, reason = prerequisites(cli)
+    if not ok and runner is None:
+        if log:
+            log(f"hyperframes unavailable — falling back to ASS ({reason})")
+        return Plan(engine="ass", status=reason.split(":", 1)[0], reason=reason, segments=segs)
+
+    overlays: list[Path] = []
+    try:
+        for seg in segs:
+            overlays.append(
+                render_segment(seg, cache=cache, style=style, width=width, height=height,
+                               cli=cli, runner=runner)
+            )
+    except HyperFramesError as exc:
+        if log:
+            log(f"hyperframes failed — falling back to ASS ({exc})")
+        return Plan(engine="ass", status=STATUS_FAILED, reason=str(exc), segments=segs)
+    return Plan(engine=ENGINE_NAME, status=STATUS_OK, segments=segs, overlays=tuple(overlays))
+
+
+def compose_filter(plan_: Plan) -> str | None:
+    """Overlay every rendered segment onto the rendered clip.
+
+    Returns a `;`-separated filter graph: the first chain consumes `[base]`
+    and the last chain emits `[base]` again, so the caller appends its own
+    encoder options and ffmpeg maps `[base]`.
+
+    ffmpeg runs with ``cwd`` set to the overlays' directory (see
+    `render.render_edl`): absolute paths inside a filter graph are a quoting
+    minefield, relative filenames are not.
+    """
+    if not plan_.ok:
+        return None
+    parts: list[str] = []
+    prev = "base"
+    for i, (overlay, seg) in enumerate(zip(plan_.overlays, plan_.segments)):
+        nxt = "base" if i == len(plan_.segments) - 1 else f"v{i}"
+        parts.append(
+            f"movie={overlay.name}:loop=0,setpts=PTS-STARTPTS+{seg.start:.3f}/TB,format=rgba[ov{i}];"
+            f"[{prev}][ov{i}]overlay=0:0:format=auto:"
+            f"enable='between(t,{seg.start:.3f},{seg.end:.3f})'[{nxt}]"
+        )
+        prev = nxt
+    return ";".join(parts)
+
+
+def overlay_dir(plan_: Plan) -> Path | None:
+    """Directory ffmpeg must run in so the relative `movie=` names resolve."""
+    return plan_.overlays[0].parent if plan_.ok else None
+
+
+def probe_runtime() -> dict:
+    """Diagnostics for the manifest / `reelforge probe`."""
+    ok, reason = prerequisites()
+    return {
+        "engine": ENGINE_NAME,
+        "available": ok,
+        "reason": reason,
+        "chrome": find_chrome() or "",
+        "python": sys.version.split()[0],
+    }

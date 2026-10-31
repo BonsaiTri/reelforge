@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import hashlib
 from pathlib import Path
 
 from . import ffmpeg as ff
@@ -168,8 +169,21 @@ def render_edl(
     target_lufs: float | None = -14.0,
     preview: bool = False,
     progress=None,
+    vf_for_clip=None,
+    overlay_graph: str | None = None,
+    overlay_cwd: str | Path | None = None,
+    overlay_key: str = "",
 ) -> dict:
-    """Cut every clip, join them, then burn captions + normalise loudness once."""
+    """Cut every clip, join them, then burn captions + normalise loudness once.
+
+    `vf_for_clip(i, clip, base_vf) -> str` lets a caller override the per-clip
+    filter chain — that is how `--auto-reframe` swaps the static centre crop for
+    a time-varying per-clip crop.
+
+    `overlay_graph` is a pre-built `;`-separated ffmpeg filter graph (see
+    `hyperframes.compose_filter`) whose first chain consumes `[base]` and whose
+    last chain emits `[base]`; it runs in the same pass as caption burn-in.
+    """
     source = Path(source).expanduser().resolve()
     out = Path(out).expanduser().resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -189,6 +203,18 @@ def render_edl(
         crf = 30
         preset = "ultrafast"
 
+    # `vf_for_clip` is a callable (auto-reframe), so its *result* for the first
+    # clip is fingerprinted: a re-planned crop track with the same shape must
+    # not serve parts cut with the old crop.
+    vf_key = ""
+    if vf_for_clip and edl.clips:
+        try:
+            vf_key = hashlib.sha256(
+                vf_for_clip(0, edl.clips[0], vf).encode("utf-8")
+            ).hexdigest()[:16]
+        except Exception:  # a broken track must not abort the render
+            vf_key = "unstable"
+
     d = cache.dir_for(
         "render",
         {
@@ -200,7 +226,9 @@ def render_edl(
             "preset": preset,
             "ass": [cache.digest_file(a) for a in ass_list],
             "lufs": target_lufs,
-            "v": 2,
+            "overlay": overlay_key,
+            "vf": vf_key,
+            "v": 4,
         },
     )
 
@@ -209,7 +237,8 @@ def render_edl(
         p = d / f"part_{i:02d}.mp4"
         cached = Cache.hit(p, min_bytes=1000)
         if not cached:
-            cut_clip(source, clip.start, clip.end, p, vf=vf, crf=crf, preset=preset)
+            clip_vf = vf_for_clip(i, clip, vf) if vf_for_clip else vf
+            cut_clip(source, clip.start, clip.end, p, vf=clip_vf, crf=crf, preset=preset)
         parts.append(p)
         if progress:
             progress(i + 1, len(edl.clips), cached)
@@ -218,22 +247,39 @@ def render_edl(
     if not Cache.hit(joined, min_bytes=1000):
         concat(parts, joined)
 
-    args: list = ["-i", joined]
-    if ass_list:
-        _check_libass()
-        args += ["-vf", _ass_vf(*[_ass_filter(a) for a in ass_list])]
-    if target_lufs is not None:
-        args += ["-af", f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11"]
-    args += [
-        "-c:v", "libx264", "-crf", str(crf), "-preset", preset,
-        "-pix_fmt", "yuv420p",
-        # loudnorm upsamples to 192k internally; without -ar the render inherits it.
-        "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-        "-movflags", "+faststart",
-        out,
-    ]
-    cwd = ass_list[0].parent if ass_list else d
-    ff.ffmpeg(args, cwd=cwd, loglevel="warning")
+    if overlay_graph:
+        # one filter_complex: burn captions into [base], then overlay the
+        # HyperFrames segments onto it.
+        chain = f"[0:v]{_ass_vf(*[_ass_filter(a) for a in ass_list])}[base]" if ass_list else "[0:v]null[base]"
+        args: list = ["-i", joined, "-filter_complex", chain + ";" + overlay_graph,
+                      "-map", "[base]"]
+        if target_lufs is not None:
+            args += ["-af", f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11"]
+        args += [
+            "-c:v", "libx264", "-crf", str(crf), "-preset", preset,
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+            "-movflags", "+faststart",
+            out,
+        ]
+        ff.ffmpeg(args, cwd=overlay_cwd or d, loglevel="warning")
+    else:
+        args = ["-i", joined]
+        if ass_list:
+            _check_libass()
+            args += ["-vf", _ass_vf(*[_ass_filter(a) for a in ass_list])]
+        if target_lufs is not None:
+            args += ["-af", f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11"]
+        args += [
+            "-c:v", "libx264", "-crf", str(crf), "-preset", preset,
+            "-pix_fmt", "yuv420p",
+            # loudnorm upsamples to 192k internally; without -ar the render inherits it.
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+            "-movflags", "+faststart",
+            out,
+        ]
+        cwd = ass_list[0].parent if ass_list else d
+        ff.ffmpeg(args, cwd=cwd, loglevel="warning")
 
     total = sum(c.duration for c in edl.clips)
     return {

@@ -39,6 +39,9 @@ class Transcript:
     path: Path
     backend: str = ""
     model: str = ""
+    #: Alignment refinement report (see engine/alignment.py) — always present
+    #: after the pipeline's transcribe stage, so a fallback is visible.
+    alignment: dict | None = None
 
     @property
     def text(self) -> str:

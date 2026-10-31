@@ -7,7 +7,17 @@ re-rendering after a style tweak take seconds instead of re-running Whisper.
 Integrity: stage outputs are written atomically (temp file in the destination
 directory, flush + fsync, validate, atomic replace). A stage directory is
 only a valid cache entry once its `meta.json` records `status: complete`
-(`CACHE_SCHEMA_VERSION`).
+(`CACHE_SCHEMA_VERSION`), and never partially written.
+
+Cache key (plan rev-18 §5.1)::
+
+    InputFingerprint = sha256(filepath + file_size + mtime_ns)
+    CacheKey = sha256(InputFingerprint + stage + model + prompt_version
+                      + config_hash + engine_version)
+
+Stat fingerprinting keeps resuming an interrupted job from re-hashing a
+multi-gigabyte recording; `digest_file` still provides true content
+addressing where that is genuinely needed.
 """
 
 from __future__ import annotations
@@ -22,6 +32,41 @@ _MEMO_NAME = ".digests.json"
 
 #: Bump when the meta.json format changes; unsupported versions are regenerated.
 CACHE_SCHEMA_VERSION = 1
+
+#: Bump when stage implementations change; forces a clean cache miss.
+ENGINE_VERSION = "3"
+
+
+def stat_fingerprint(path: str | Path) -> str:
+    """sha256(filepath + size + mtime_ns) — no file read."""
+    p = Path(path).expanduser().resolve()
+    st = p.stat()
+    return hashlib.sha256(f"{p}\0{st.st_size}\0{st.st_mtime_ns}".encode("utf-8")).hexdigest()
+
+
+def hash_config(params: dict | None) -> str:
+    """Canonical hash of a stage's parameters/config."""
+    blob = json.dumps(params or {}, sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def make_key(
+    stage: str,
+    *,
+    inputs: list[str | Path] | None = None,
+    model_id: str | None = None,
+    prompt_version: str | None = None,
+    config: dict | None = None,
+    engine_version: str = ENGINE_VERSION,
+) -> str:
+    """Fully-qualified stage cache key (plan rev-18 §5.1)."""
+    h = hashlib.sha256()
+    for path in inputs or []:
+        h.update(stat_fingerprint(path).encode("utf-8"))
+    h.update(b"\n")
+    for part in (stage, model_id or "", prompt_version or "", hash_config(config), engine_version):
+        h.update(str(part).encode("utf-8") + b"\x00")
+    return h.hexdigest()
 
 
 class Cache:
@@ -42,6 +87,10 @@ class Cache:
         return cls(Path(env) if env else Path.cwd() / "work")
 
     # -- hashing ---------------------------------------------------------
+    def fingerprint(self, path: str | Path) -> str:
+        """Stat fingerprint (no content read) for cache keys."""
+        return stat_fingerprint(path)
+
     def digest_file(self, path: str | Path) -> str:
         p = Path(path).expanduser().resolve()
         st = p.stat()
@@ -70,6 +119,49 @@ class Cache:
         return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
     # -- stage directories ----------------------------------------------
+    def stage_dir(
+        self,
+        stage: str,
+        *,
+        inputs: list[str | Path] | None = None,
+        model_id: str | None = None,
+        prompt_version: str | None = None,
+        config: dict | None = None,
+        engine_version: str = ENGINE_VERSION,
+    ) -> Path:
+        """Stage directory keyed by the input-fingerprint formula above."""
+        key = make_key(
+            stage,
+            inputs=inputs,
+            model_id=model_id,
+            prompt_version=prompt_version,
+            config=config,
+            engine_version=engine_version,
+        )
+        d = self.root / f"{stage}-{key[:16]}"
+        d.mkdir(parents=True, exist_ok=True)
+        meta = d / "params.json"
+        if not meta.exists():
+            self.write_atomic_text(
+                meta,
+                json.dumps(
+                    {
+                        "stage": stage,
+                        "cache_key": key,
+                        "inputs": [str(i) for i in inputs or []],
+                        "input_fingerprints": [stat_fingerprint(i) for i in inputs or []],
+                        "model_id": model_id,
+                        "prompt_version": prompt_version,
+                        "config_hash": hash_config(config),
+                        "engine_version": engine_version,
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+            )
+        return d
+
     def dir_for(self, stage: str, params: dict) -> Path:
         d = self.root / f"{stage}-{self.key(stage, params)}"
         d.mkdir(parents=True, exist_ok=True)

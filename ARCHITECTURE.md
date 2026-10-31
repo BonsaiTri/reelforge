@@ -64,7 +64,13 @@ no LLM.
 | Subtitles | libass via ffmpeg `.ass`, pixel-measured word layout | built |
 | Audio finish | ffmpeg `loudnorm` (-14 LUFS, TP -1.5, LRA 11) | built |
 | Longform trims | silence + filler-word spans cut from the EDL | built |
-| VAD, diarization, CLIP embeds, face tracking, TTS, overlay comps, `.otio` export, review UI | see roadmap (PLAN.md) | **roadmap, not shipped** |
+| Forced alignment (≤30 ms) | wav2vec2-base CTC + dependency-free Viterbi over the 16 kHz WAV | built (Phase C) |
+| Denoise | DeepFilterNet over the normalized WAV (`--clean-audio`) | built (Phase H2) |
+| Diarization | WhisperX / pyannote turns → `Word.provenance` speaker tags | built (Phase H1) |
+| Kinetic captions | HyperFrames: one transparent WebM per segment, composited in the render pass | built (Phase G) |
+| Auto-reframe | ultralytics YOLO every 15th frame at 540p → per-clip crop expression | built (Phase I) |
+| Asset library | tag/filename index over `REELFORGE_ASSET_DIR`, opt-in yt-dlp | built (Phase J) |
+| VAD, CLIP embeds, face tracking, TTS, `.otio` export, review UI | see roadmap (PLAN.md) | **roadmap, not shipped** |
 
 ---
 
@@ -118,10 +124,11 @@ packaging + CI). Feature phases after that:
 
 | Phase | Deliverable |
 |---|---|
-| F1 | overlay comps (Revideo / Motion Canvas) + transparent compositing |
 | F2 | TTS voiceover + music ducking |
-| F3 | subject-tracking auto-reframe to 9:16 |
 | F4 | review UI, `.otio` / OpenReel export (job API shipped in Phase D) |
+
+Shipped beyond the original A–E plan: F (lazy LLM discovery), G (HyperFrames
+overlays), H (diarization + denoise), I (auto-reframe), J (asset library).
 
 ---
 
@@ -135,8 +142,12 @@ reelforge/            Python package
 ├── logging.py        structured logging
 ├── edl.py            EDL schema + validation
 ├── format.py         output format presets (short/longform limits)
-├── engine/           media, ASR (Voxtral), LLM, proxy, scenes, signals,
+├── commands.py       one function per subcommand
+├── engine/           media, ASR (Voxtral / faster-whisper / WhisperX),
+│                     alignment, audio_clean, diarization, hyperframes,
+│                     reframe, assets, LLM, proxy, scenes, signals,
 │                     candidates, director, outline, trim, captions, cache
+│   └── stages.py     normalize → clean → ASR → align → diarize bundle
 ├── web/              (Phase D) FastAPI job API
 └── presets/          caption style presets (gaming-hud, doc-clean, shorts-punchy)
 examples/csgo-p1/     reference EDL fixtures (short + longform)

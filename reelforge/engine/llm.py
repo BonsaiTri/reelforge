@@ -14,11 +14,14 @@ Two rules learned from these servers:
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .. import config as _config
 from ..logging import get_logger as _get_logger
@@ -51,16 +54,47 @@ class LLMError(RuntimeError):
 
 
 class LLM:
-    def __init__(self, providers: list[Provider] | None = None, *, timeout: float = 240.0) -> None:
-        self.providers = providers or load_providers()
+    def __init__(
+        self,
+        providers: list[Provider] | None = None,
+        *,
+        timeout: float = 240.0,
+        work_dir: str | Path | None = None,
+        discover: bool | None = None,
+    ) -> None:
+        # Explicit providers win and disable discovery entirely (tests,
+        # hermetic callers). Otherwise discovery runs on the first call.
+        self._explicit = providers is not None
+        self.providers = providers or []
         self.timeout = timeout
+        self.work_dir = Path(work_dir).expanduser() if work_dir else None
+        self._discover_enabled = (not self._explicit) if discover is None else False
+        self._discovered = False
         self._model_cache: dict[str, str] = {}
         self._dead: set[str] = set()
 
     # -- discovery -------------------------------------------------------
     @classmethod
     def from_config(cls, **kw) -> "LLM":
-        return cls(load_providers(), **kw)
+        return cls(**kw)
+
+    def _ensure_providers(self) -> None:
+        """Lazy discovery: never contacts the network at construction time.
+
+        Resolution order (plan rev-18 §3.1): explicit CLI/env > local probe
+        (llama.cpp -> Ollama -> vLLM -> LM Studio) > cloud API fallbacks.
+        """
+        if self._discovered or self._explicit:
+            return
+        self._discovered = True
+        self.providers = discover_providers(self.work_dir)
+
+    def invalidate_discovery(self) -> None:
+        """Drop the cached endpoint (connection error on the active one)."""
+        self._discovered = False
+        self.providers = []
+        self._dead.clear()
+        clear_discovery_cache(self.work_dir)
 
     def _post(self, provider: Provider, path: str, payload: dict, timeout: float) -> dict:
         body = json.dumps(payload).encode()
@@ -97,6 +131,7 @@ class LLM:
 
     def available(self) -> list[Provider]:
         log = _get_logger("llm")
+        self._ensure_providers()
         alive = []
         for p in self.providers:
             if p.name in self._dead:
@@ -118,6 +153,7 @@ class LLM:
         max_tokens: int = 4096,
         attempt_provider: Provider | None = None,
     ) -> Result:
+        self._ensure_providers()
         provider = attempt_provider or (self.available() or [None])[0]
         if provider is None:
             raise LLMError(
@@ -205,9 +241,154 @@ class LLM:
 # config
 # --------------------------------------------------------------------------
 def load_providers() -> list[Provider]:
-    """Built-in providers merged with ~/.config/reelforge/llm.json and the
-    $REELFORGE_LLM_URL override (see reelforge.config)."""
+    """Providers from ~/.config/reelforge/llm.json and $REELFORGE_LLM_URL.
+
+    Deliberately does NOT probe: see `discover_providers` for that.
+    """
     return [Provider(**spec) for spec in _config.llm_providers()]
+
+
+def _discovery_file(work_dir: str | Path | None) -> Path:
+    root = Path(work_dir).expanduser() if work_dir else _config.default_work_dir()
+    return root / "discovery.json"
+
+
+def clear_discovery_cache(work_dir: str | Path | None = None) -> None:
+    try:
+        _discovery_file(work_dir).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def probe_endpoint(provider: Provider, timeout: float = 3.0) -> dict | None:
+    """GET /v1/models; readiness means HTTP 200 and at least one model."""
+    headers = {"Accept": "application/json"}
+    if provider.api_key:
+        headers["Authorization"] = f"Bearer {provider.api_key}"
+    req = urllib.request.Request(provider.url("/models"), headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if getattr(resp, "status", 200) != 200:
+                return None
+            data = json.loads(resp.read().decode("utf-8") or "{}")
+    except (urllib.error.URLError, OSError, ValueError, json.JSONDecodeError):
+        return None
+    models = data.get("data") or data.get("models") or []
+    if not isinstance(models, list) or not models:
+        return None
+    first = models[0] if isinstance(models[0], dict) else {}
+    model_id = first.get("id") or first.get("model") or first.get("name")
+    return {"name": provider.name, "base_url": provider.base_url, "model": model_id,
+            "timeout": provider.timeout, "models": len(models)}
+
+
+def probe_all(endpoints: list[Provider], timeout: float = 3.0, workers: int = 4) -> list[dict]:
+    """Probe every endpoint concurrently; return ready ones in precedence order."""
+    if not endpoints:
+        return []
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(endpoints)))) as pool:
+        results = list(pool.map(lambda p: probe_endpoint(p, timeout), endpoints))
+    return [r for r in results if r]
+
+
+def _explicit_providers() -> list[dict]:
+    """CLI/env overrides: $REELFORGE_LLM_URL and the provider-name override."""
+    out: list[dict] = []
+    env = _config.llm_env_override()
+    if env:
+        out.append(env)
+    name = os.environ.get("REELFORGE_LLM_PROVIDER") or os.environ.get("REELFORGE_PROVIDER")
+    if name:
+        for spec in _config.DISCOVERY_ENDPOINTS + _config.DEFAULT_LLM_PROVIDERS:
+            if spec["name"] == name:
+                out.append(dict(spec))
+                break
+    return out
+
+
+def _cloud_providers() -> list[dict]:
+    out: list[dict] = []
+    for name, spec in _config.CLOUD_PROVIDERS.items():
+        key = os.environ.get(spec["env"])
+        if key:
+            out.append({"name": name, "base_url": spec["base_url"], "api_key": key,
+                        "model": os.environ.get(f"REELFORGE_{name.upper()}_MODEL"),
+                        "timeout": 240.0})
+    return out
+
+
+def _read_discovery_cache(work_dir: str | Path | None, ttl: float) -> list[dict] | None:
+    path = _discovery_file(work_dir)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if time.time() - float(data.get("probed_at") or 0) > ttl:
+        return None
+    providers = data.get("providers")
+    return providers if isinstance(providers, list) and providers else None
+
+
+def _write_discovery_cache(work_dir: str | Path | None, providers: list[dict]) -> None:
+    path = _discovery_file(work_dir)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps({"probed_at": time.time(), "providers": providers}, indent=2) + "\n",
+                       encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def discover_providers(
+    work_dir: str | Path | None = None,
+    *,
+    ttl: float | None = None,
+    timeout: float = 3.0,
+    force: bool = False,
+    endpoints: list[dict] | None = None,
+) -> list[Provider]:
+    """Resolve usable LLM endpoints, lazily and deterministically.
+
+    1. explicit CLI/env overrides (no probing)
+    2. cached probe result (work/discovery.json, TTL 1 h)
+    3. concurrent local probe in fixed precedence order
+    4. cloud API fallbacks (OPENAI_API_KEY / OPENROUTER_API_KEY)
+    """
+    ttl = _config.DISCOVERY_TTL_SECONDS if ttl is None else ttl
+    explicit = _explicit_providers()
+    if explicit:
+        return [Provider(**{k: v for k, v in spec.items() if k in Provider.__dataclass_fields__})
+                for spec in explicit]
+
+    if not force:
+        cached = _read_discovery_cache(work_dir, ttl)
+        if cached:
+            return [Provider(**{k: v for k, v in spec.items() if k in Provider.__dataclass_fields__})
+                    for spec in cached]
+
+    specs = endpoints if endpoints is not None else [dict(e) for e in _config.DISCOVERY_ENDPOINTS]
+    ready = probe_all([Provider(**{k: v for k, v in s.items() if k in Provider.__dataclass_fields__})
+                       for s in specs], timeout=timeout)
+    if ready:
+        _write_discovery_cache(work_dir, ready)
+        return [Provider(**{k: v for k, v in spec.items() if k in Provider.__dataclass_fields__})
+                for spec in ready]
+
+    clear_discovery_cache(work_dir)
+    cloud = _cloud_providers()
+    if cloud:
+        return [Provider(**spec) for spec in cloud]
+    raise LLMError(
+        "no LLM endpoint resolved. Start llama.cpp (:8080), Ollama (:11434), vLLM (:8000) "
+        "or LM Studio (:1234), set REELFORGE_LLM_URL, or export OPENAI_API_KEY / "
+        "OPENROUTER_API_KEY."
+    )
 
 
 # --------------------------------------------------------------------------

@@ -17,7 +17,7 @@ from .cache import Cache
 @dataclass(frozen=True)
 class Media:
     path: Path
-    digest: str
+    digest: str              # stat fingerprint (path+size+mtime_ns): cheap, stable
     duration: float          # seconds, container
     width: int               # display width  (rotation already applied)
     height: int              # display height
@@ -28,6 +28,10 @@ class Media:
     sample_rate: int | None
     channels: int | None
     raw: dict = field(default_factory=dict, repr=False, compare=False)
+
+    def content_digest(self) -> str:
+        """True content hash — only when identity (not caching) is required."""
+        return Cache.default().digest_file(self.path)
 
     # -- derived ---------------------------------------------------------
     @property
@@ -125,7 +129,7 @@ def load(path: str | Path, cache: Cache | None = None) -> Media:
 
     return Media(
         path=p,
-        digest=cache.digest_file(p),
+        digest=cache.fingerprint(p),
         duration=duration,
         width=w,
         height=h,
@@ -137,3 +141,70 @@ def load(path: str | Path, cache: Cache | None = None) -> Media:
         channels=int(audio["channels"]) if audio and audio.get("channels") else None,
         raw=info,
     )
+
+
+# --------------------------------------------------------------------------
+# mandatory audio normalization (plan rev-18 §2.1)
+# --------------------------------------------------------------------------
+#: The one audio format every downstream engine accepts identically.
+NORMALIZED_SAMPLE_RATE = 16000
+NORMALIZED_CHANNELS = 1
+NORMALIZED_CODEC = "pcm_s16le"
+NORMALIZATION_VERSION = "2"
+
+
+def normalize_audio(input_media: str | Path, output_wav: str | Path) -> str:
+    """Extract + resample any raw container to 16 kHz mono 16-bit PCM WAV.
+
+    Mandatory pre-step for ASR, alignment, cleaning and diarization: OBS
+    multi-track MP4s, Discord 48 kHz stereo and spatial audio all collapse to
+    a single canonical stream here so no downstream engine sees a shape or
+    sample-rate mismatch.
+    """
+    from . import ffmpeg as ff
+
+    out = Path(output_wav)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    ff.ffmpeg(
+        [
+            "-i", str(input_media),
+            "-vn", "-ac", str(NORMALIZED_CHANNELS), "-ar", str(NORMALIZED_SAMPLE_RATE),
+            "-c:a", NORMALIZED_CODEC,
+            str(out),
+        ],
+        cwd=out.parent,
+        loglevel="warning",
+    )
+    if not out.is_file() or out.stat().st_size < 1000:
+        raise ValueError(f"audio normalization produced no usable output for {input_media}")
+    return str(out)
+
+
+def normalized_audio(media: "Media", cache: Cache) -> Path:
+    """Cached normalization for a Media object (stat-fingerprinted input)."""
+    d = cache.stage_dir(
+        "audio16k",
+        inputs=[media.path],
+        config={"ar": NORMALIZED_SAMPLE_RATE, "ac": NORMALIZED_CHANNELS,
+                "codec": NORMALIZED_CODEC},
+        engine_version=NORMALIZATION_VERSION,
+    )
+    out = d / "audio.wav"
+    if not Cache.hit(out, min_bytes=1000):
+        normalize_audio(media.path, out)
+    return out
+
+
+def wav_info(path: str | Path) -> dict:
+    """Rate/channels/samples of a (PCM) wav file — used by the tests and by
+    alignment to sanity-check that normalization really happened."""
+    import wave
+
+    with wave.open(str(path), "rb") as w:
+        return {
+            "rate": w.getframerate(),
+            "channels": w.getnchannels(),
+            "sample_width": w.getsampwidth(),
+            "frames": w.getnframes(),
+            "seconds": w.getnframes() / max(1, w.getframerate()),
+        }

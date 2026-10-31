@@ -40,8 +40,10 @@ __all__ = [
     "MLXTranscriber",
     "VoxtralTranscriber",
     "make_backend",
+    "make_backend_for_quality",
     "transcribe_stage",
     "transcribe",
+    "purge_vram",
 ]
 
 DEFAULT_MODEL = _config.DEFAULT_ASR_MODEL
@@ -56,21 +58,39 @@ class TranscribeError(RuntimeError):
 # audio prep (shared)
 # --------------------------------------------------------------------------
 def extract_audio(media, cache: Cache) -> Path:
-    """Mono 16 kHz PCM: the only format every ASR model accepts identically."""
-    from . import ffmpeg as ff
+    """Mono 16 kHz PCM: the only format every ASR model accepts identically.
+
+    Delegates to the mandatory normalization contract in engine/media.py so
+    there is exactly one place that defines the audio format.
+    """
+    from . import media as media_mod
 
     if not media.has_audio:
         raise ValueError(f"{media.path.name}: file has no audio track, nothing to transcribe")
+    return media_mod.normalized_audio(media, cache)
 
-    d = cache.dir_for("audio16k", {"src": media.digest, "v": 1})
-    out = d / "audio.wav"
-    if not Cache.hit(out, min_bytes=1000):
-        ff.ffmpeg(
-            ["-i", media.path, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", out],
-            cwd=d,
-            loglevel="warning",
-        )
-    return out
+
+def purge_vram(log=None) -> None:
+    """Release the ASR model and empty the CUDA cache (plan rev-18 §4).
+
+    Called between ASR and local-LLM planning so the two never hold VRAM at
+    the same time. Never imports torch when torch is not installed.
+    """
+    import gc
+
+    gc.collect()
+    try:
+        import torch
+    except ImportError:
+        return
+    try:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
+    except Exception:  # a broken driver must not fail the job
+        pass
+    if log:
+        log("vram purged")
 
 
 def audio_seconds(path: Path) -> float:
@@ -100,7 +120,7 @@ def repair_words(words: list[Word]) -> list[Word]:
 
 
 def _payload(tr: Transcript) -> dict:
-    return {
+    payload = {
         "language": tr.language,
         "duration": tr.duration,
         "backend": tr.backend,
@@ -111,6 +131,9 @@ def _payload(tr: Transcript) -> dict:
         ],
         "segments": list(tr.segments),
     }
+    if tr.alignment is not None:
+        payload["alignment"] = tr.alignment
+    return payload
 
 
 def _from_payload(payload: dict, path: Path) -> Transcript:
@@ -131,6 +154,7 @@ def _from_payload(payload: dict, path: Path) -> Transcript:
         path=path,
         backend=payload.get("backend") or "",
         model=payload.get("model") or "",
+        alignment=payload.get("alignment"),
     )
 
 
@@ -305,10 +329,12 @@ class VoxtralTranscriber:
         device: str | None = None,
         dtype: str | None = None,
         hf_cache: str | Path | None = None,
+        quality: str | None = None,
         log=None,
     ) -> None:
         s = _config.AsrSettings.from_env()
         self.model_id = model or s.model
+        self.quality = (quality or _config.FeatureSettings.from_env().asr_quality or "balanced").lower()
         self.device = device or s.device
         self.dtype = dtype or s.dtype
         self.hf_cache = Path(hf_cache or s.hf_cache)
@@ -316,6 +342,20 @@ class VoxtralTranscriber:
         self.log = log or get_logger("asr")
         self._model = None
         self._processor = None
+
+    # -- quality profiles ---------------------------------------------------
+    def resolved_dtype(self) -> "str":
+        """`fast` runs fp16/bf16 on an accelerator, `balanced` runs quantized
+        int8 on CPU, `high` keeps float32 for maximum decoding fidelity."""
+        if self.dtype:
+            return self.dtype.lower()
+        return {"fast": "float16", "balanced": "int8", "high": "float32"}.get(self.quality, "float32")
+
+    def release(self) -> None:
+        """Drop the loaded model so its VRAM can be reused (VRAM lifecycle)."""
+        self._model = None
+        self._processor = None
+        purge_vram(self.log)
 
     # -- lazy model load ---------------------------------------------------
     def _ensure_loaded(self) -> None:
@@ -352,14 +392,16 @@ class VoxtralTranscriber:
             ) from exc
 
         dev = self.device or ("auto")
+        quantize = self.resolved_dtype() == "int8"
         dtype = {
             "float32": torch.float32,
             "float16": torch.float16,
             "fp16": torch.float16,
             "bfloat16": torch.bfloat16,
             "bf16": torch.bfloat16,
-        }.get((self.dtype or "").lower())
-        log(f"Device: {dev}" + (f"  DType: {self.dtype}" if self.dtype else ""))
+            "int8": torch.float32,
+        }.get(self.resolved_dtype())
+        log(f"Device: {dev}  Quality: {self.quality}" + (f"  DType: {self.dtype}" if self.dtype else ""))
 
         # Check the local HF cache before touching the network at all.
         hub = self.hf_cache / f"models--{self.model_id.replace('/', '--')}"
@@ -394,6 +436,16 @@ class VoxtralTranscriber:
                 self._model = self._model.to(dev)
             except Exception as exc:
                 raise TranscribeError(f"Could not move model to device '{dev}': {exc}") from exc
+        if quantize:
+            # `balanced`: CPU-quantized weights keep a 4B model usable on a
+            # 4-core machine without a GPU.
+            try:
+                self._model = torch.ao.quantization.quantize_dynamic(
+                    self._model, {torch.nn.Linear}, dtype=torch.qint8
+                )
+                log("Quantized Linear layers to int8 (balanced profile)")
+            except Exception as exc:
+                log(f"int8 quantization unavailable ({type(exc).__name__}); continuing in float32")
         self._model.eval()
         log("Initializing inference...")
 
@@ -452,6 +504,109 @@ def make_backend(model: str | None = None, **asr_overrides) -> TranscribeBackend
     return VoxtralTranscriber(m, **asr_overrides)
 
 
+def _transcribe_backend_names() -> tuple[str, ...]:
+    return _config.ASR_BACKENDS
+
+
+def make_backend_for_quality(
+    model: str | None = None,
+    *,
+    backend_name: str | None = None,
+    quality: str | None = None,
+    log=None,
+) -> TranscribeBackend:
+    """Resolve `--asr-backend` / `--asr-quality` to a concrete backend.
+
+    `voxtral` is the default and only fully bundled backend. `faster-whisper`
+    and `whisperx` are optional extras; when the package is absent the
+    Voxtral backend is used and the reason is reported, never a hard crash.
+    """
+    s = _config.FeatureSettings.from_env()
+    name = (backend_name or s.asr_backend or "voxtral").lower()
+    q = (quality or s.asr_quality or "balanced").lower()
+
+    if name in {"faster-whisper", "whisperx"}:
+        module = "faster_whisper" if name == "faster-whisper" else "whisperx"
+        try:
+            __import__(module)
+        except ImportError:
+            if log:
+                log(
+                    f"asr backend '{name}' is not installed — falling back to voxtral. "
+                    f"Install it with: uv pip install reelforge[{name.replace('-', '_')}]"
+                )
+            name = "voxtral"
+        else:
+            if log:
+                log(f"asr backend '{name}' selected")
+            # Both wrap Whisper (CTranslate2 / faster-whisper inside whisperx).
+            model_id = model or ("base" if name == "faster-whisper" else "small")
+            return _WhisperCTranslateBackend(model_id, name=name, log=log)
+
+    return make_backend(model, quality=q)
+
+
+class _WhisperCTranslateBackend:
+    """Optional faster-whisper / whisperx backend (lazy import, optional)."""
+
+    def __init__(self, model_id: str, *, name: str = "faster-whisper", log=None) -> None:
+        self.model_id = model_id
+        self.name = name
+        self.log = log or get_logger("asr")
+        self._model = None
+
+    def transcribe(self, audio_path: Path, *, language: str | None = None) -> Transcript:
+        if self._model is None:
+            if self.name == "whisperx":
+                import whisperx
+
+                self._model = whisperx.load_model(self.model_id, compute_type="int8")
+            else:
+                from faster_whisper import WhisperModel
+
+                self._model = WhisperModel(self.model_id, compute_type="int8")
+        if self.name == "whisperx":
+            raw = self._model.transcribe(str(audio_path), language=language)
+            words, segments = _normalise_whisperx(raw)
+        else:
+            segs, info = self._model.transcribe(str(audio_path), language=language, word_timestamps=True)
+            words, segments = _normalise_faster_whisper(list(segs), info)
+        return Transcript(
+            language=language or "en",
+            duration=audio_seconds(audio_path),
+            words=tuple(words),
+            segments=tuple(segments),
+            path=audio_path,
+            backend=self.name,
+            model=self.model_id,
+        )
+
+
+def _normalise_faster_whisper(segs: list, info) -> tuple[list[Word], list[dict]]:
+    words: list[Word] = []
+    segments: list[dict] = []
+    for seg in segs:
+        segments.append({"start": seg.start, "end": seg.end, "text": seg.text})
+        for w in getattr(seg, "words", None) or []:
+            words.append(Word(w.word.strip(), float(w.start), float(w.end), float(getattr(w, "probability", 1.0))))
+    return repair_words(words), segments
+
+
+def _normalise_whisperx(raw: dict) -> tuple[list[Word], list[dict]]:
+    words: list[Word] = []
+    segments: list[dict] = []
+    for seg in raw.get("segments") or []:
+        segments.append({"start": seg.get("start"), "end": seg.get("end"), "text": seg.get("text")})
+        for w in seg.get("words") or []:
+            if w.get("start") is None or w.get("end") is None:
+                continue
+            words.append(
+                Word(str(w.get("word", "")).strip(), float(w["start"]), float(w["end"]),
+                     float(w.get("score", 1.0)))
+            )
+    return repair_words(words), segments
+
+
 def transcribe_stage(
     *,
     media,
@@ -459,19 +614,32 @@ def transcribe_stage(
     backend: TranscribeBackend,
     model: str | None = None,
     language: str | None = None,
+    quality: str | None = None,
+    align: bool = False,
+    aligner=None,
     log=None,
 ) -> Transcript:
-    """Pipeline entry: audio extraction + cached transcription.
+    """Pipeline entry: normalization + cached transcription (+ alignment).
 
-    A valid cache hit (meta.json `status: complete`) returns without loading
-    any model.
+    Stage 1 is the ASR pass; stage 2 is the optional sub-30 ms refinement
+    (plan rev-18 §2.2) whose result is recorded on the transcript and in the
+    cache metadata. A cache hit returns without loading any model.
     """
     log = log or get_logger("transcribe")
     audio = extract_audio(media, cache)
     model_id = model or (getattr(backend, "model_id", None) or _config.DEFAULT_ASR_MODEL)
-    d = cache.dir_for(
+    s = _config.FeatureSettings.from_env()
+    q = (quality or getattr(backend, "quality", None) or s.asr_quality or "balanced").lower()
+    # the key records what the run actually did, not just what was asked for
+    preferred = "fine" if align else "coarse"
+
+    d = cache.stage_dir(
         "transcribe",
-        {"src": cache.digest_file(audio), "model": model_id, "language": language, "backend": backend.name, "v": 2},
+        inputs=[audio],
+        model_id=model_id,
+        prompt_version=f"align:{preferred}",
+        config={"language": language, "backend": getattr(backend, "name", "?"), "quality": q},
+        engine_version="4",
     )
     out = d / "transcript.json"
     if cache.stage_complete(d, {"transcript.json": out}, min_bytes={"transcript.json": 20}):
@@ -479,15 +647,28 @@ def transcribe_stage(
         return _from_payload(json.loads(out.read_text(encoding="utf-8")), out)
 
     tr = backend.transcribe(audio, language=language)
+    words = list(tr.words)
+    report = None
+    if align:
+        from . import alignment as aln
+
+        words, report = aln.refine_words(words, audio, aligner=aligner, log=log)
+        log(
+            f"alignment {'ok' if report.aligned else 'skipped'}: "
+            f"{report.precision_ms:.0f} ms resolution" + (f" ({report.reason})" if report.reason else "")
+        )
+        tr = replace(tr, words=tuple(words), alignment=report.as_dict())
+
     cache.write_atomic_text(out, json.dumps(_payload(tr), indent=1) + "\n")
     cache.complete_stage(
         d,
         stage="transcribe",
         outputs={"transcript.json": out},
-        config={"language": language, "backend": backend.name},
+        config={"language": language, "backend": getattr(backend, "name", "?"), "quality": q,
+                "alignment": report.as_dict() if report else None},
         model=model_id,
     )
-    log(f"{len(tr.words)} words ({tr.language}, backend={tr.name if hasattr(tr, 'name') else tr.backend})")
+    log(f"{len(tr.words)} words ({tr.language}, backend={tr.backend or getattr(backend, 'name', '?')})")
     return tr
 
 

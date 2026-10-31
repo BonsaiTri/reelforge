@@ -17,6 +17,47 @@ from .engine.captions import Style, build_cues, to_ass, to_plain, to_srt
 # --------------------------------------------------------------------------
 # helpers
 # --------------------------------------------------------------------------
+def _settings(args):
+    """CLI flags layered over `FeatureSettings.from_env()`.
+
+    CLI wins; anything not passed on the command line falls back to the
+    environment, then to the defaults in `reelforge.config`.
+    """
+    from dataclasses import replace
+
+    from .config import FeatureSettings
+
+    s = FeatureSettings.from_env()
+    kw = {}
+    if getattr(args, "asr_backend", None):
+        kw["asr_backend"] = args.asr_backend
+    if getattr(args, "asr_quality", None):
+        kw["asr_quality"] = args.asr_quality
+    if getattr(args, "subtitle_engine", None):
+        kw["subtitle_engine"] = args.subtitle_engine
+    if getattr(args, "diarization_engine", None):
+        kw["diarization_engine"] = args.diarization_engine
+    if getattr(args, "diarize", False):
+        kw["diarize"] = True
+    if getattr(args, "clean_audio", False):
+        kw["clean_audio"] = True
+    if getattr(args, "auto_reframe", False):
+        kw["auto_reframe"] = True
+    alignment = getattr(args, "alignment", "auto")
+    if alignment in ("fine", "coarse"):
+        kw["alignment_precision"] = alignment
+    if getattr(args, "llm", None):
+        import os
+
+        os.environ["REELFORGE_LLM_URL"] = args.llm  # explicit wins over discovery
+    return replace(s, **kw) if kw else s
+
+
+def _preset(args) -> str | None:
+    """`--preset` (alias `--style`); `probe` has no such flag."""
+    return getattr(args, "preset", None)
+
+
 def _rel(p: Path) -> str:
     try:
         return str(p.resolve().relative_to(Path.cwd()))
@@ -84,8 +125,22 @@ def cmd_transcribe(args) -> int:
     audio = stt.extract_audio(media, cache)
     t(_rel(audio))
 
-    t = _tick(f"asr {args.model.split('/')[-1]}")
-    tr = stt.transcribe(audio, cache=cache, model=args.model, language=args.lang)
+    settings = _settings(args)
+    backend = stt.make_backend_for_quality(
+        args.model, backend_name=settings.asr_backend, quality=settings.asr_quality
+    )
+    t = _tick(f"asr {args.model.split('/')[-1]} ({settings.asr_quality})")
+    align = settings.needs_fine_alignment()
+    tr = stt.transcribe_stage(
+        media=media,
+        cache=cache,
+        backend=backend,
+        model=args.model,
+        language=args.lang,
+        quality=settings.asr_quality,
+        align=align,
+    )
+    stt.purge_vram()
     t(f"{len(tr.words)} words, lang={tr.language}")
 
     if args.json:
@@ -115,7 +170,7 @@ def cmd_caption(args) -> int:
     media = probe.load(src, cache)
     t(f"{media.width}x{media.height} @ {media.fps_float:.2f}fps")
 
-    style = Style.load(args.style)
+    style = Style.load(_preset(args))
     overrides = {}
     if args.font:
         overrides["font"] = args.font
@@ -140,8 +195,21 @@ def cmd_caption(args) -> int:
     audio = stt.extract_audio(media, cache)
     t(_rel(audio))
 
-    t = _tick(f"asr {args.model.split('/')[-1]}")
-    tr = stt.transcribe(audio, cache=cache, model=args.model, language=args.lang)
+    settings = _settings(args)
+    backend = stt.make_backend_for_quality(
+        args.model, backend_name=settings.asr_backend, quality=settings.asr_quality
+    )
+    t = _tick(f"asr {args.model.split('/')[-1]} ({settings.asr_quality})")
+    tr = stt.transcribe_stage(
+        media=media,
+        cache=cache,
+        backend=backend,
+        model=args.model,
+        language=args.lang,
+        quality=settings.asr_quality,
+        align=settings.needs_fine_alignment(),
+    )
+    stt.purge_vram()
     t(f"{len(tr.words)} words")
 
     play_res = (media.width, media.height)
@@ -212,6 +280,7 @@ def _prepare(args, cache, fmt):
     from types import SimpleNamespace
 
     from .engine import media as probe
+    from .engine import stages as stages_mod
     from .engine import transcribe as stt
     from .engine import trim as trim_mod
 
@@ -219,31 +288,44 @@ def _prepare(args, cache, fmt):
     media = probe.load(args.file, cache)
     t(f"{media.width}x{media.height} @ {media.fps_float:.2f}fps, {media.duration:.0f}s")
 
-    t = _tick("extract audio")
-    audio = stt.extract_audio(media, cache)
-    t(_rel(audio))
-
-    t = _tick("transcribe")
-    transcript = stt.transcribe(audio, cache=cache, model=args.model, language=args.lang)
-    t(f"{len(transcript.words)} words, {transcript.language}")
+    t = _tick("asr stages")
+    settings = _settings(args)
+    prepared = stages_mod.prepare(
+        media,
+        cache,
+        settings=settings,
+        model=args.model,
+        language=args.lang,
+        quality=settings.asr_quality,
+    )
+    transcript = prepared.transcript
+    audio = prepared.audio
+    stt.purge_vram()  # free the ASR model before any LLM work
+    t(f"{len(transcript.words)} words, {transcript.language}, audio {_rel(audio)}")
+    if prepared.info.get("clean", {}).get("status") not in (None, "disabled"):
+        print(f"  audio clean           {prepared.info['clean']['status']}")
+    diar = prepared.info.get("diarization") or {}
+    if diar.get("status") not in (None, "disabled"):
+        print(f"  diarization           {diar['status']} ({diar.get('speakers', 0)} speakers)")
 
     ctx = SimpleNamespace(
-        media=media, audio=audio, transcript=transcript, candidates=None, silence=[], signals=None
+        media=media, audio=audio, transcript=transcript, candidates=None, silence=[], signals=None,
+        settings=settings, asr=prepared.info,
     )
 
-    needs_signals = args.format != "longform" or True  # hints help every long edit
-    if needs_signals:
-        from .engine import proxy as proxy_mod
-        from .engine import signals as sig_mod
+    # Signal hints help every format: even a full-length longform edit needs
+    # peaks to place its cuts.
+    from .engine import proxy as proxy_mod
+    from .engine import signals as sig_mod
 
-        t = _tick("analysis proxy")
-        proxy = proxy_mod.analysis_proxy(media, cache)
-        t(_rel(proxy))
+    t = _tick("analysis proxy")
+    proxy = proxy_mod.analysis_proxy(media, cache)
+    t(_rel(proxy))
 
-        t = _tick("signals")
-        signals = sig_mod.build(media, audio, proxy, cache)
-        t(f"{signals.n} frames @ {signals.hz:.0f}Hz")
-        ctx.signals = signals
+    t = _tick("signals")
+    signals = sig_mod.build(media, audio, proxy, cache)
+    t(f"{signals.n} frames @ {signals.hz:.0f}Hz")
+    ctx.signals = signals
 
     if fmt.is_short:
         from .engine import candidates as cand_mod
@@ -307,6 +389,43 @@ def _write_subtitles(cache, ctx, edl, style, out_w, out_h, src_name):
     return tracks, len(placed)
 
 
+def _overlay(cache, transcript, edl, style, out_w, out_h, settings):
+    """HyperFrames overlays when requested and available; else empty (= ASS path)."""
+    from .engine import captions as cap
+    from .engine import hyperframes as hf
+
+    if settings.subtitle_engine != "hyperframes":
+        return None, None, ""
+    cues = cap.build_cues(transcript.words, style, (out_w, out_h))
+    placed = cap.remap(cues, [(c.start, c.end) for c in edl.clips])
+    plan = hf.plan(placed, cache=cache, style=style.name, width=out_w, height=out_h)
+    if not plan.ok:
+        print(f"  hyperframes           fallback to ASS ({plan.status}: {plan.reason})")
+        return None, None, ""
+    print(f"  hyperframes           {len(plan.overlays)} overlay(s)")
+    return hf.compose_filter(plan), hf.overlay_dir(plan), f"hf{len(plan.overlays)}"
+
+
+def _reframe_vf(cache, media, out_w, out_h, settings):
+    """Per-clip crop function for `--auto-reframe`, or None for a static crop."""
+    from .engine import reframe as rf
+
+    if not settings.auto_reframe:
+        return None
+    track = rf.plan(
+        media.path, src_w=media.width, src_h=media.height, out_w=out_w, out_h=out_h, cache=cache
+    )
+    if not track.ok:
+        print(f"  auto-reframe          static crop ({track.status}: {track.reason})")
+        return None
+    print(f"  auto-reframe          {len(track.samples)} detections, {track.status}")
+
+    def vf_for_clip(i, clip, base_vf):
+        return rf.crop_filter(track, start=clip.start, end=clip.end)
+
+    return vf_for_clip
+
+
 def cmd_edit(args) -> int:
     from .engine import render as ffmpeg_render
     from . import format as fmt_mod
@@ -318,7 +437,7 @@ def cmd_edit(args) -> int:
     fmt = fmt_mod.get(args.format, target=args.target)
     ctx = _prepare(args, cache, fmt)
     fmt = fmt_mod.resolve_target(fmt, ctx.media.duration)
-    style = Style.load(args.style or fmt.style)
+    style = Style.load(_preset(args) or fmt.style)
     aspect = args.aspect or fmt.aspect
     out_w, out_h = ffmpeg_render.output_size(ctx.media.width, ctx.media.height, aspect)
 
@@ -364,10 +483,17 @@ def cmd_edit(args) -> int:
             print(f"  {s.at:7.1f}s  {s.title}")
 
     tracks = []
+    overlay_graph, overlay_cwd, overlay_key = None, None, ""
     if not args.no_captions:
         t = _tick("subtitles")
-        tracks, n_cues = _write_subtitles(cache, ctx, edl, style, out_w, out_h, Path(args.file).stem)
-        t(f"{n_cues} cues, {len(tracks)} track(s)")
+        overlay_graph, overlay_cwd, overlay_key = _overlay(
+            cache, ctx.transcript, edl, style, out_w, out_h, ctx.settings
+        )
+        if overlay_graph is None:
+            tracks, n_cues = _write_subtitles(cache, ctx, edl, style, out_w, out_h, Path(args.file).stem)
+            t(f"{n_cues} cues, {len(tracks)} track(s)")
+
+    vf_for_clip = _reframe_vf(cache, ctx.media, out_w, out_h, ctx.settings)
 
     preview = Path(args.preview) if args.preview else edl_path.with_name(
         edl_path.name.replace(".edl.json", "") + ".preview.mp4"
@@ -381,6 +507,10 @@ def cmd_edit(args) -> int:
         aspect=aspect,
         ass=tracks or None,
         preview=True,
+        vf_for_clip=vf_for_clip,
+        overlay_graph=overlay_graph,
+        overlay_cwd=overlay_cwd,
+        overlay_key=overlay_key,
     )
     t(f"{stats['size'][0]}x{stats['size'][1]}, {stats['duration']:.1f}s")
 
@@ -398,6 +528,7 @@ def cmd_render(args) -> int:
     from . import format as fmt_mod
     from .engine import media as probe
     from .edl import Edl, outline
+    from .engine import stages as stages_mod
     from .engine import transcribe as stt
 
     cache = Cache.default()
@@ -416,27 +547,38 @@ def cmd_render(args) -> int:
     )
 
     try:
-        style_name = args.style or fmt_mod.get(edl.mode or "short").style
+        style_name = _preset(args) or fmt_mod.get(edl.mode or "short").style
     except ValueError:
-        style_name = args.style or "doc-clean"
+        style_name = _preset(args) or "doc-clean"
 
     tracks = []
+    overlay_graph, overlay_cwd, overlay_key = None, None, ""
+    settings = _settings(args)
+    media = probe.load(src, cache)
     if not args.no_captions:
-        media = probe.load(src, cache)
         style = Style.load(style_name)
-        audio = stt.extract_audio(media, cache)
-        transcript = stt.transcribe(audio, cache=cache, model=args.model, language=args.lang)
+        prepared = stages_mod.prepare(
+            media, cache, settings=settings, model=args.model, language=args.lang,
+            quality=settings.asr_quality,
+        )
+        transcript = prepared.transcript
+        stt.purge_vram()
         from .engine import captions as cap
+
+        overlay_graph, overlay_cwd, overlay_key = _overlay(
+            cache, transcript, edl, style, out_w, out_h, settings
+        )
 
         wd = cache.dir_for(
             "edl-subtitles",
             {"edl": edl.to_json(), "style": style.__dict__, "res": (out_w, out_h)},
         )
-        cues = cap.build_cues(transcript.words, style, (out_w, out_h))
-        placed = cap.remap(cues, [(c.start, c.end) for c in edl.clips])
-        cp = wd / "captions.ass"
-        cp.write_text(cap.to_ass(placed, style, play_res=(out_w, out_h), title=src.stem))
-        tracks.append(cp)
+        if overlay_graph is None:
+            cues = cap.build_cues(transcript.words, style, (out_w, out_h))
+            placed = cap.remap(cues, [(c.start, c.end) for c in edl.clips])
+            cp = wd / "captions.ass"
+            cp.write_text(cap.to_ass(placed, style, play_res=(out_w, out_h), title=src.stem))
+            tracks.append(cp)
         if edl.sections:
             tp = wd / "chapters.ass"
             tp.write_text(cap.to_titles_ass(edl.sections, play_res=(out_w, out_h)))
@@ -447,6 +589,8 @@ def cmd_render(args) -> int:
     def progress(done: int, total: int, cached: bool) -> None:
         mark = "cached" if cached else "cut"
         print(f"  clip {done}/{total} ({mark})", end="\r", flush=True)
+
+    vf_for_clip = _reframe_vf(cache, media, out_w, out_h, settings)
 
     t = _tick("render")
     stats = ffmpeg_render.render_edl(
@@ -459,6 +603,10 @@ def cmd_render(args) -> int:
         ass=tracks or None,
         target_lufs=None if args.no_loudnorm else -14.0,
         progress=progress,
+        vf_for_clip=vf_for_clip,
+        overlay_graph=overlay_graph,
+        overlay_cwd=overlay_cwd,
+        overlay_key=overlay_key,
     )
     print(" " * 40, end="\r")
     t(f"{stats['size'][0]}x{stats['size'][1]}, {stats['duration']:.1f}s")
@@ -486,12 +634,23 @@ def cmd_run(args) -> int:
     from . import pipeline
     from .edl import outline
 
+    if getattr(args, "profile", None) == "vertical-short":
+        # Plan §9.2: this one profile is the whole vertical-short recipe.
+        # Explicit flags still win, so `--profile vertical-short --aspect source`
+        # behaves as written.
+        args.mode = "short"
+        args.auto_reframe = True
+        args.aspect = args.aspect or "9:16"
+        # `vertical-short` is a recipe, not a content type: scoring uses the
+        # neutral weights rather than falling through to gaming's.
+        args.profile = "generic"
+
     out = Path(args.output).expanduser().resolve() if args.output else Path(args.file).with_suffix(".mp4")
     edl, job = pipeline.run(
         args.file,
         out,
         mode=args.mode,
-        preset=args.style,
+        preset=_preset(args),
         profile=args.profile,
         target=args.target,
         retain=args.retain,
@@ -502,6 +661,13 @@ def cmd_run(args) -> int:
         dry_run=args.dry_run,
         no_captions=args.no_captions,
         crf=args.crf,
+        settings=_settings(args),
+        subtitle_engine=args.subtitle_engine,
+        auto_reframe=args.auto_reframe,
+        clean_audio=args.clean_audio,
+        diarize=args.diarize,
+        asr_quality=args.asr_quality,
+        asr_backend=args.asr_backend,
     )
     print()
     print(outline(edl))
@@ -516,4 +682,60 @@ def cmd_run(args) -> int:
     if not args.dry_run:
         print(f"output: {_rel(out)}")
     print(f"job:    {_rel(job.job_dir)}")
+    return 0
+
+
+# --------------------------------------------------------------------------
+# serve (Phase D) — loopback-only job API
+# --------------------------------------------------------------------------
+def cmd_serve(args) -> int:
+    from .web import server as web
+
+    host = args.host
+    if not web.is_loopback(host):
+        print(
+            f"error: refusing to listen on {host!r} — the job API is unauthenticated "
+            "and must stay on loopback (127.0.0.1 / localhost / ::1)",
+            file=sys.stderr,
+        )
+        return 1
+    if args.work:
+        import os
+
+        os.environ["REELFORGE_WORK"] = str(Path(args.work).expanduser().resolve())
+    return web.main(host=host, port=args.port)
+
+
+# --------------------------------------------------------------------------
+# assets (Phase J) — local SFX/meme library
+# --------------------------------------------------------------------------
+def cmd_assets(args) -> int:
+    from . import config as cfg_mod
+    from .engine import assets as as_mod
+
+    root = cfg_mod.asset_dir()
+    if args.action == "path":
+        print(root)
+        return 0
+    if not root.is_dir():
+        print(f"asset library: {root} (empty — drop files there or set REELFORGE_ASSET_DIR)")
+        return 0
+
+    t = _tick("index")
+    index = as_mod.load_index(root)
+    t(f"{len(index)} assets")
+
+    if args.action == "list":
+        print()
+        for a in as_mod.describe(index)[: args.limit]:
+            print(a)
+        return 0
+
+    hits = as_mod.search(" ".join(args.query), root=root, kind=args.kind, limit=args.limit)
+    if not hits:
+        print(f"no assets matched: {' '.join(args.query)!r}", file=sys.stderr)
+        return 1
+    print()
+    for a in hits:
+        print(f"  {a.kind:<5}  {a.name}  [{', '.join(a.tags[:6])}]")
     return 0

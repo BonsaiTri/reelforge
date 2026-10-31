@@ -69,6 +69,21 @@ _executor = None  # ThreadPoolExecutor, created in create_app
 _listener_registered = False
 
 
+LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1"}
+
+
+def is_loopback(host: str | None) -> bool:
+    """True for loopback literals only — no DNS lookups, no wildcards."""
+    if not host:
+        return False
+    h = host.strip().lower()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    if h in LOOPBACK_NAMES:
+        return True
+    return h.startswith("127.")
+
+
 def _ensure_listener() -> None:
     global _listener_registered
     if not _listener_registered:
@@ -277,12 +292,21 @@ def create_app(
 app = create_app()
 
 
-def main() -> None:
+def main(host: str | None = None, port: int | None = None) -> int:
+    """Run the job API. Loopback only: the API is unauthenticated and can read
+    and write local files through `source_path`, so binding it to a public
+    interface would be a footgun."""
     import uvicorn
 
-    host = os.environ.get("REELFORGE_WEB_HOST", "127.0.0.1")
-    port = int(os.environ.get("REELFORGE_WEB_PORT", "8787"))
+    host = host or os.environ.get("REELFORGE_WEB_HOST", "127.0.0.1")
+    if not is_loopback(host):
+        raise ValueError(
+            f"refusing to listen on {host!r}: the job API is unauthenticated "
+            "and must stay on loopback (127.0.0.1 / localhost / ::1)"
+        )
+    port = int(port or os.environ.get("REELFORGE_WEB_PORT", "8787"))
     uvicorn.run(app, host=host, port=port)
+    return 0
 
 
 if __name__ == "__main__":
