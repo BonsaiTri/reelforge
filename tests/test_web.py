@@ -214,3 +214,30 @@ def test_options_come_from_the_cli_tables(tmp_path, monkeypatch):
     assert o["asr_qualities"] == list(ASR_QUALITIES)
     assert o["asr_backends"] == list(ASR_BACKENDS)
     assert o["presets"] == sorted(q.stem for q in PRESET_DIR.glob("*.json"))
+
+
+def test_old_jobs_are_pruned(tmp_path, monkeypatch):
+    """A long desktop session must not grow _JOBS forever."""
+    from reelforge.web import server as web_server
+
+    client = _client(tmp_path, monkeypatch)
+    ids = []
+    for _ in range(3):
+        r = client.post("/run", files={"file": ("clip.mp4", b"x", "video/mp4")}, data={"mode": "short"})
+        ids.append(r.json()["id"])
+        _wait_terminal(client, ids[-1])
+
+    # `_JOBS` is module state shared by every app in the process, so this
+    # asserts about *our* jobs rather than the global count.
+    web_server.prune_jobs(keep=2)
+    listed = {j["id"] for j in client.get("/jobs").json()["jobs"]}
+    assert len(listed & set(ids)) <= 2
+
+    # A running job is never pruned.
+    job = web_server.WebJob(id="live-one", status="running")
+    with web_server._JOBS_LOCK:
+        web_server._JOBS["live-one"] = job
+    web_server.prune_jobs(keep=0)
+    assert "live-one" in web_server._JOBS
+    with web_server._JOBS_LOCK:
+        web_server._JOBS.pop("live-one", None)

@@ -156,31 +156,58 @@ def _validate_form(mode: str | None, target: str | None, retain: str | None, crf
 def _worker(job: WebJob) -> None:
     _tls.job = job
     try:
-        result = pipeline.run(
-            job.input_path,
-            job.output,
-            **{k: v for k, v in job.args.items() if v is not None},
-            cancel_event=job.cancel,
+        try:
+            result = pipeline.run(
+                job.input_path,
+                job.output,
+                **{k: v for k, v in job.args.items() if v is not None},
+                cancel_event=job.cancel,
+            )
+        except Cancelled:
+            job.status = "cancelled"
+            job.stage = "cancelled"
+            return
+        except PipelineError as exc:
+            job.status = "failed"
+            job.error = str(exc)
+            return
+        except Exception as exc:  # noqa: BLE001
+            job.status = "failed"
+            job.error = f"{type(exc).__name__}: {exc}"
+            return
+        if isinstance(result, tuple):  # (Edl, Job)
+            _edl_obj, pj = result
+            job.edl = Path(pj.edl) if pj.edl else None
+            job.manifest = (
+                Path(pj.manifest_path) if getattr(pj, "manifest_path", None) else None
+            )
+        else:  # render-only path returned a Path
+            job.output = Path(result)
+        job.progress = 1.0
+        job.status = "completed"
+        job.stage = "done"
+    finally:
+        # The pool threads are long-lived: without this, `_tls.job` kept every
+        # finished job and its log alive for the life of the process.
+        _tls.job = None
+        prune_jobs()
+
+
+MAX_JOBS = 100
+
+
+def prune_jobs(*, keep: int = MAX_JOBS) -> None:
+    """Forget the oldest finished jobs beyond `keep`; never drop a live one."""
+    with _JOBS_LOCK:
+        excess = len(_JOBS) - keep
+        if excess <= 0:
+            return
+        finished = sorted(
+            (j for j in _JOBS.values() if j.status != "running"),
+            key=lambda j: j.started,
         )
-    except Cancelled:
-        job.status = "cancelled"
-        return
-    except PipelineError as exc:
-        job.status = "failed"
-        job.error = str(exc)
-        return
-    except Exception as exc:  # noqa: BLE001
-        job.status = "failed"
-        job.error = f"{type(exc).__name__}: {exc}"
-        return
-    if isinstance(result, tuple):  # (Edl, Job)
-        edl_obj, pj = result
-        job.edl = Path(pj.edl) if pj.edl else None
-        job.manifest = Path(pj.manifest_path) if getattr(pj, "manifest_path", None) else None
-    else:  # render-only path returned a Path
-        job.output = Path(result)
-    job.progress = 1.0
-    job.status = "completed"
+        for job in finished[:excess]:
+            _JOBS.pop(job.id, None)
 
 
 def _user_data_dir() -> Path:
