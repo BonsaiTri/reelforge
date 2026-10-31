@@ -217,7 +217,7 @@ def test_options_come_from_the_cli_tables(tmp_path, monkeypatch):
 
 
 def test_old_jobs_are_pruned(tmp_path, monkeypatch):
-    """A long desktop session must not grow _JOBS forever."""
+    """Finished jobs must be forgotten AND their disk reclaimed."""
     from reelforge.web import server as web_server
 
     client = _client(tmp_path, monkeypatch)
@@ -227,17 +227,82 @@ def test_old_jobs_are_pruned(tmp_path, monkeypatch):
         ids.append(r.json()["id"])
         _wait_terminal(client, ids[-1])
 
-    # `_JOBS` is module state shared by every app in the process, so this
-    # asserts about *our* jobs rather than the global count.
-    web_server.prune_jobs(keep=2)
-    listed = {j["id"] for j in client.get("/jobs").json()["jobs"]}
-    assert len(listed & set(ids)) <= 2
+    registry = client.app.state.registry
+    dirs = {}
+    for job_id in ids:
+        job = registry.get(job_id)
+        dirs[job_id] = Path(job.work_dir)
+        assert dirs[job_id].is_dir()
 
-    # A running job is never pruned.
-    job = web_server.WebJob(id="live-one", status="running")
-    with web_server._JOBS_LOCK:
-        web_server._JOBS["live-one"] = job
-    web_server.prune_jobs(keep=0)
-    assert "live-one" in web_server._JOBS
-    with web_server._JOBS_LOCK:
-        web_server._JOBS.pop("live-one", None)
+    registry.keep = 1
+    registry.prune()
+    listed = {j["id"] for j in client.get("/jobs").json()["jobs"]} & set(ids)
+    assert len(listed) <= 1
+    gone = [j for j in ids if j not in listed]
+    assert gone, "expected at least one pruned job"
+    # The job's upload + render are gigabytes; dropping the dict entry alone
+    # left them on disk forever.
+    for job_id in gone:
+        assert not dirs[job_id].exists()
+
+    # A live job is never pruned and never deleted.
+    live = web_server.WebJob(id="live-one", status="running", work_dir=tmp_path / "live")
+    (tmp_path / "live").mkdir()
+    registry.add(live)
+    registry.keep = 0
+    registry.prune()
+    assert registry.get("live-one") is live
+    assert (tmp_path / "live").is_dir()
+    registry.jobs.pop("live-one", None)
+
+
+def test_state_is_per_app(tmp_path, monkeypatch):
+    """Two apps in one process must not see each other's jobs."""
+    a = _client(tmp_path / "a", monkeypatch)
+    b = _client(tmp_path / "b", monkeypatch)
+    assert a.app.state.registry is not b.app.state.registry
+
+    job = b.post("/run", files={"file": ("clip.mp4", b"x", "video/mp4")}, data={"mode": "short"}).json()["id"]
+    _wait_terminal(b, job)
+    assert a.get(f"/jobs/{job}").status_code == 404
+    assert a.get(f"/edl/{job}").status_code == 404
+    assert {j["id"] for j in a.get("/jobs").json()["jobs"]}.isdisjoint({job})
+
+
+def test_output_is_always_mp4(tmp_path, monkeypatch):
+    """A .webm/.avi input must not force the renderer into a container that
+    rejects h264+aac."""
+    client = _client(tmp_path, monkeypatch)
+    for name in ("clip.webm", "clip.avi", "clip.mpg"):
+        r = client.post("/run", files={"file": (name, b"x", "video/x-msvideo")}, data={"mode": "short"})
+        assert r.status_code == 200, r.text
+        snap = _wait_terminal(client, r.json()["id"])
+        assert str(snap["output"]).endswith("output.mp4"), snap["output"]
+
+
+def test_queued_job_can_be_cancelled(tmp_path, monkeypatch):
+    """A job waiting for a pool slot still answers cancel, and then cancels."""
+    from reelforge.web import server as web_server
+
+    client = _client(tmp_path, monkeypatch)
+    registry = client.app.state.registry
+    job = web_server.WebJob(id="queued-1", status="queued", work_dir=tmp_path / "q")
+    (tmp_path / "q").mkdir()
+    registry.add(job)
+    try:
+        r = client.post("/jobs/queued-1/cancel")
+        assert r.status_code == 200, r.text
+        assert job.cancel.is_set()
+        # The worker honours an event set while the job was still queued.
+        assert job.status == "queued"
+    finally:
+        registry.jobs.pop("queued-1", None)
+
+
+def test_oversize_body_is_rejected_before_spooling(tmp_path, monkeypatch):
+    """The streaming check alone lets Starlette spool the whole body to /tmp."""
+    client = _client(tmp_path, monkeypatch, max_upload_mb=1)
+    headers = {"content-length": str(5 * 1024 * 1024), "content-type": "multipart/form-data; boundary=x"}
+    r = client.post("/run", content=b"", headers=headers)
+    assert r.status_code == 413
+    assert "limit" in r.json()["detail"]

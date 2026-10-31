@@ -515,13 +515,17 @@ def run_short(
             )
             job.detail("asr", prepared.info)
             job.stage_done("transcribe")
+            cancel.check()
             proxy = proxy_mod.analysis_proxy(m, cache)
             job.stage_done("proxy")
+            cancel.check()
             log(f"proxy {proxy.name}")
             signals = sig_mod.build(m, stt.extract_audio(m, cache), proxy, cache)
             job.stage_done("signals")
+            cancel.check()
             scenes = scenes_mod.detect(proxy, cache=cache)
             job.stage_done("scenes")
+            cancel.check()
             cands = cand_mod.build(
                 signals=signals,
                 transcript=tr,
@@ -533,6 +537,7 @@ def run_short(
                 source_digest=m.digest,
             )
             job.stage_done("candidates")
+            cancel.check()
             log(f"candidates {len(cands)} windows")
             if not cands:
                 raise PipelineError("no clip candidates — nothing to cut")
@@ -548,6 +553,7 @@ def run_short(
                 verbose=not quiet,
             )
             job.stage_done("plan")
+            cancel.check()
             _finish(
                 edl,
                 job,
@@ -647,18 +653,22 @@ def run_longform(
             )
             job.detail("asr", prepared.info)
             job.stage_done("transcribe")
+            cancel.check()
             proxy = proxy_mod.analysis_proxy(m, cache)
             job.stage_done("proxy")
+            cancel.check()
             log(f"proxy {proxy.name}")
             audio = stt.extract_audio(m, cache)
             signals = sig_mod.build(m, audio, proxy, cache)
             job.stage_done("signals")
+            cancel.check()
             silence: list = []
             if fmt.trim_silence:
                 overall = trim_mod.speech_ratio(tr.words, 0.0, m.duration)
                 if overall >= 0.55:
                     silence = trim_mod.silence_spans(audio, cache=cache)
                     job.stage_done("silence")
+                    cancel.check()
                     log(f"silence {len(silence)} dead-air span(s) ({overall:.0%} speech)")
                 else:
                     log(f"silence skipped (only {overall:.0%} speech)")
@@ -675,6 +685,7 @@ def run_longform(
                 verbose=not quiet,
             )
             job.stage_done("plan")
+            cancel.check()
             _finish(
                 edl,
                 job,
@@ -771,6 +782,7 @@ def render_from_edl(
         try:
             _render(src, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf, preview=False, log=log, cancel=cancel)
             job.stage_done("render")
+            cancel.check()
             job.complete()
         except Cancelled:
             job.interrupt()

@@ -98,7 +98,12 @@ def kill_stale_app() -> None:
 
 def run(cmd: list[str], **kw) -> None:
     log("$ " + " ".join(cmd))
-    proc = subprocess.run(cmd, **kw)
+    try:
+        proc = subprocess.run(cmd, **kw)
+    except OSError as exc:
+        # A missing dpkg-deb/iscc/hdiutil used to escape as a raw traceback
+        # instead of the one-line `error: ...` the CLI promises.
+        raise PackageError(f"cannot run {cmd[0]!r}: {exc}") from exc
     if proc.returncode != 0:
         raise PackageError(f"command failed ({proc.returncode}): {' '.join(cmd)}")
 
@@ -115,10 +120,14 @@ def _pyinstaller() -> str:
         return str(local)
     try:
         import PyInstaller  # noqa: F401
-
-        return str(Path(sys.executable).parent / "pyinstaller")
     except ImportError:
         pass
+    else:
+        # Importable but with no console script next to the interpreter (a
+        # `pip install --user` layout, or a venv whose Scripts dir is not on
+        # PATH): returning a path that does not exist turned into
+        # FileNotFoundError instead of a build.
+        return f"{sys.executable} -m PyInstaller"
     exe = shutil.which("pyinstaller")
     if exe:
         return exe
@@ -384,7 +393,7 @@ def stage_deb_tree(app_dir: Path, *, deb_root: Path | None = None) -> Path:
                 f"Version: {VERSION}",
                 "Section: video",
                 "Priority: optional",
-                "Architecture: amd64",
+                f"Architecture: {host_arch()}",
                 f"Installed-Size: {size_kb}",
                 "Maintainer: ReelForge <noreply@example.com>",
                 "Description: Turn long videos into short-form or longform edits.",
@@ -401,16 +410,28 @@ def stage_deb_tree(app_dir: Path, *, deb_root: Path | None = None) -> Path:
 def make_linux_bundles(app_dir: Path) -> list[Path]:
     """A portable tarball plus a .deb, both built from the same onedir bundle."""
     out: list[Path] = []
-    tarball = DIST / f"ReelForge-{VERSION}-linux-x86_64.tar.gz"
+    tarball = DIST / f"ReelForge-{VERSION}-linux-{host_arch()}.tar.gz"
     with tarfile.open(tarball, "w:gz") as tf:
         tf.add(app_dir, arcname=APP_NAME)
     out.append(tarball)
 
     deb_root = stage_deb_tree(app_dir)
-    deb = DIST / f"reelforge_{VERSION}_amd64.deb"
+    deb = DIST / f"reelforge_{VERSION}_{host_arch()}.deb"
     run(["dpkg-deb", "--root-owner-group", "-Zxz", "--build", str(deb_root), str(deb)])
     out.append(deb)
     return out
+
+
+def host_arch() -> str:
+    """dpkg architecture for this machine (an arm64 runner is not amd64)."""
+    machine = (os.environ.get("REELFORGE_DEB_ARCH") or platform.machine()).lower()
+    if machine in {"x86_64", "amd64", "x64"}:
+        return "amd64"
+    if machine in {"aarch64", "arm64", "armv8", "armv8l"}:
+        return "arm64"
+    if machine.startswith("armv7") or machine in {"armhf", "armv7l"}:
+        return "armhf"
+    return machine or "amd64"
 
 
 def host_target() -> str:
@@ -536,7 +557,7 @@ def main(argv: list[str] | None = None) -> int:
             write_checksums([p for p in artifacts if p.is_file()])
         log("done: " + ", ".join(p.name for p in artifacts if p.is_file()))
         return 0
-    except PackageError as exc:
+    except (PackageError, OSError, subprocess.SubprocessError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

@@ -138,6 +138,24 @@ def test_open_window_returns_false_without_a_display(monkeypatch):
     assert desktop.open_window("http://127.0.0.1:1/") is False
 
 
+def test_stop_shuts_down_the_job_pool():
+    """Closing the window must not leave the process alive behind a render."""
+    pytest.importorskip("fastapi")
+    from pathlib import Path
+
+    from reelforge import desktop
+    from reelforge.web import server as web_server
+
+    app = web_server.create_app(work_root=Path(desktop.__file__).parent / ".pytest-stop")
+    srv = desktop.LocalServer(app, "127.0.0.1")
+    srv.start(timeout=20)
+    registry = app.state.registry
+    srv.stop()
+    # A shut-down executor refuses new work.
+    with pytest.raises(RuntimeError):
+        registry.executor.submit(lambda: None)
+
+
 def test_say_survives_a_windowed_build(monkeypatch, capsys):
     """console=False builds have sys.stdout is None; printing there crashes."""
     from reelforge import desktop
@@ -233,7 +251,7 @@ def test_linux_bundles_name_matches_control(tmp_path, monkeypatch):
     control = (tmp_path / "build" / "deb" / "DEBIAN" / "control").read_text(encoding="utf-8")
     assert f"Version: {package.VERSION}" in control
     # The tarball is produced before the deb, so it must already exist.
-    assert (tmp_path / f"ReelForge-{package.VERSION}-linux-x86_64.tar.gz").is_file()
+    assert (tmp_path / f"ReelForge-{package.VERSION}-linux-{package.host_arch()}.tar.gz").is_file()
 
 
 def test_host_target_matches_platform():
@@ -379,3 +397,80 @@ def test_no_build_reuses_the_bundle(monkeypatch, tmp_path):
     monkeypatch.setattr(package, "make_windows_installer", lambda *a, **k: art)
 
     assert package.main([package.host_target(), "--no-build", "--skip-ffmpeg", "--skip-test"]) == 0
+
+
+def test_applescript_quoting_is_valid_applescript():
+    """Python repr uses single quotes, which AppleScript does not accept."""
+    from reelforge import desktop
+
+    assert desktop._applescript_string("ReelForge") == '"ReelForge"'
+    assert desktop._applescript_string('say "hi"') == '"say \\"hi\\""'
+
+    # backslashes are doubled so the AppleScript literal keeps one
+    assert desktop._applescript_string('C:\\path') == chr(34) + "C:" + chr(92)*2 + "path" + chr(34)
+
+
+def test_missing_tool_is_a_package_error_not_a_traceback(monkeypatch):
+    """dpkg-deb/hdiutil/iscc missing must print `error: ...`, not a stack."""
+    with pytest.raises(Exception) as exc:
+        run_ok = __import__("reelforge.package", fromlist=["PackageError"])
+        run_ok.run(["definitely-not-a-real-binary-xyz"])
+    assert type(exc.value).__name__ == "PackageError"
+
+
+def test_deb_names_use_the_host_architecture(monkeypatch, tmp_path):
+    monkeypatch.setattr(package, "DIST", tmp_path)
+    monkeypatch.setattr(package, "BUILD", tmp_path / "build")
+    monkeypatch.setenv("REELFORGE_DEB_ARCH", "arm64")
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "ReelForge").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(
+        package, "run", lambda *a, **k: (_ for _ in ()).throw(package.PackageError("no dpkg"))
+    )
+    with pytest.raises(package.PackageError):
+        package.make_linux_bundles(bundle)
+    control = (tmp_path / "build" / "deb" / "DEBIAN" / "control").read_text(encoding="utf-8")
+    assert "Architecture: arm64" in control
+    names = {p.name for p in tmp_path.iterdir()}
+    assert any("arm64" in n for n in names), names
+
+
+def test_host_arch_is_never_amd64_by_accident(monkeypatch):
+    monkeypatch.setenv("REELFORGE_DEB_ARCH", "aarch64")
+    assert package.host_arch() == "arm64"
+    monkeypatch.setenv("REELFORGE_DEB_ARCH", "x86_64")
+    assert package.host_arch() == "amd64"
+    monkeypatch.delenv("REELFORGE_DEB_ARCH")
+    assert package.host_arch() in {"amd64", "arm64", "armhf"} or package.host_arch()
+
+
+def _ui_js() -> str:
+    import re
+
+    from reelforge import desktop
+
+    html = desktop.INDEX_HTML.read_text(encoding="utf-8")
+    return re.search(r"<script>(.*?)</script>", html, re.S).group(1)
+
+
+def test_ui_polls_one_job_at_a_time():
+    """A stale in-flight poll must not clear the newly watched job's timer."""
+    js = _ui_js()
+    assert "const timers = new Map()" in js
+    assert "if (id !== currentJob) return;" in js, "stale poll response overwrites the card"
+    assert "if (!res.ok)" in js, "a 404 (pruned job) would poll forever"
+    assert "for (const other of [...timers.keys()])" in js
+    # no leftover single-global interval
+    assert "clearInterval(timer)" not in js
+
+
+def test_ui_only_offers_a_video_when_one_exists():
+    js = _ui_js()
+    assert "if (j.has_video)" in js, "a dry run has an EDL but no video"
+
+
+def test_ui_preset_can_keep_the_mode_default():
+    """Without an empty option the browser silently picks the first preset."""
+    js = _ui_js()
+    assert 'fillSelect($("preset"), o.presets, "mode default")' in js

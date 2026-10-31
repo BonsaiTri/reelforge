@@ -117,6 +117,16 @@ class LocalServer:
 
     def stop(self) -> None:
         self._server.should_exit = True
+        # Retire the job pool first. ThreadPoolExecutor's workers are
+        # non-daemon and an atexit hook joins them, so closing the window while
+        # a render is running left ReelForge.exe alive in Task Manager until the
+        # pipeline finished (or forever, if a stage hung).
+        try:
+            registry = getattr(self._server.config.app.state, "registry", None)
+            if registry is not None:
+                registry.shutdown()
+        except (AttributeError, RuntimeError):
+            pass
         self._thread.join(timeout=10.0)
 
     def __enter__(self) -> "LocalServer":
@@ -154,6 +164,17 @@ def ui_available() -> bool:
     return INDEX_HTML.is_file()
 
 
+def _applescript_string(text: str) -> str:
+    """Quote `text` as an AppleScript string literal.
+
+    Python's repr is not usable here: it emits single quotes, which are not
+    string delimiters in AppleScript, so `display dialog 'ReelForge'` is a
+    syntax error — and because osascript was called with check=False the
+    failure was invisible and the packaged app died with no message at all.
+    """
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def _alert(title: str, message: str) -> None:
     """Best-effort message box for a windowed build, which has no console.
 
@@ -178,12 +199,19 @@ def _alert(title: str, message: str) -> None:
         try:
             import subprocess
 
+            # The quoting lives in _applescript_string(); see its docstring.
             script = (
-                f'display dialog {message!r} with title {title!r} '
-                'buttons {"OK"} default button "OK" with icon caution'
+                "display dialog " + _applescript_string(message)
+                + " with title " + _applescript_string(title)
+                + ' buttons {"OK"} default button "OK" with icon caution'
             )
-            subprocess.run(["osascript", "-e", script], timeout=60, check=False)
-            return
+            proc = subprocess.run(
+                ["osascript", "-e", script], timeout=60, check=False,
+                capture_output=True, text=True,
+            )
+            if proc.returncode == 0:
+                return
+            _say(f"[reelforge] osascript failed: {(proc.stderr or '').strip()}")
         except Exception:  # noqa: BLE001 - no osascript, no display
             pass
     for tool, argv in (

@@ -256,7 +256,10 @@ const $ = (id) => document.getElementById(id);
 const api = (path) => path;
 let selected = null;
 let currentJob = null;
-let timer = null;
+// One interval per watched job. A single global `timer` was a bug: a slow
+// poll() for job A could resolve after the user switched to job B and
+// clearInterval() B's timer, freezing B's progress and overwriting its log.
+const timers = new Map();
 
 function toast(msg) {
   const el = document.createElement("div");
@@ -277,7 +280,7 @@ async function loadOptions() {
     const o = await (await fetch(api("/api/options"))).json();
     fillSelect($("mode"), o.modes);
     fillSelect($("aspect"), o.aspects);
-    fillSelect($("preset"), o.presets);
+    fillSelect($("preset"), o.presets, "mode default");
     fillSelect($("profile"), o.profiles);
     fillSelect($("subtitle_engine"), o.subtitle_engines);
     fillSelect($("asr_backend"), o.asr_backends);
@@ -372,30 +375,58 @@ $("cancel").onclick = async () => {
 };
 
 // ---- polling ------------------------------------------------------------
+function stopWatch(id) {
+  const t = timers.get(id);
+  if (t) {
+    clearInterval(t);
+    timers.delete(id);
+  }
+}
+
 function watch(id) {
+  // Stop every other job's polling: only one job owns the card.
+  for (const other of [...timers.keys()]) if (other !== id) stopWatch(other);
   currentJob = id;
   $("jobcard").classList.remove("hidden");
   $("jobid").textContent = id;
   $("player").classList.add("hidden");
   $("dl-video").classList.add("hidden");
   $("dl-edl").classList.add("hidden");
-  $("log").innerHTML = "";
-  if (timer) clearInterval(timer);
-  timer = setInterval(() => poll(id), 900);
+  $("log").textContent = "";
+  $("status").textContent = "";
+  $("prog").style.width = "0%";
+  stopWatch(id);
+  timers.set(id, setInterval(() => poll(id), 900));
   poll(id);
 }
 
 async function poll(id) {
   let j;
-  try { j = await (await fetch(api("/jobs/" + id))).json(); }
-  catch { return; }
+  try {
+    const res = await fetch(api("/jobs/" + id));
+    if (!res.ok) {
+      // 404 after the server pruned the job, or a restart: stop polling
+      // instead of hammering a dead id forever.
+      if (id === currentJob) {
+        stopWatch(id);
+        $("status").textContent = "job " + id + " is gone (server restarted?)";
+      } else {
+        stopWatch(id);
+      }
+      return;
+    }
+    j = await res.json();
+  } catch { return; }
+  if (id !== currentJob) return;  // switched away while the request was in flight
   $("status").textContent =
     (j.stage ? j.stage + " · " : "") + j.status + (j.elapsed ? " · " + j.elapsed + "s" : "");
   $("prog").style.width = Math.round((j.progress || 0) * 100) + "%";
 
   const log = $("log");
-  const atBottom = log.scrollTop + $("log").clientHeight >= $("log").scrollHeight - 24;
-  $("log").innerHTML = "";
+  // scrollHeight must be read before the container is emptied, or the
+  // measurement is always 0 and the pane never auto-scrolls.
+  const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 24;
+  log.textContent = "";
   for (const line of j.log || []) {
     const d = document.createElement("div");
     d.textContent = line;
@@ -411,20 +442,24 @@ async function poll(id) {
   if (atBottom) log.scrollTop = log.scrollHeight;
 
   if (j.status === "completed") {
-    clearInterval(timer);
+    stopWatch(id);
     $("prog").style.width = "100%";
-    const v = $("dl-video");
-    v.href = api("/preview/" + id);
-    v.classList.remove("hidden");
     const e = $("dl-edl");
     e.href = api("/edl/" + id);
     e.classList.remove("hidden");
-    const p = $("player");
-    p.src = api("/preview/" + id) + "?t=" + Date.now();
-    p.classList.remove("hidden");
+    // A dry run completes with an EDL and no media: offering a video link
+    // there is a guaranteed 404.
+    if (j.has_video) {
+      const v = $("dl-video");
+      v.href = api("/preview/" + id);
+      v.classList.remove("hidden");
+      const p = $("player");
+      p.src = api("/preview/" + id) + "?t=" + Date.now();
+      p.classList.remove("hidden");
+    }
     refreshJobs();
   } else if (j.status === "failed" || j.status === "cancelled") {
-    clearInterval(timer);
+    stopWatch(id);
     refreshJobs();
   }
 }
@@ -433,8 +468,15 @@ async function refreshJobs() {
   try {
     const { jobs } = await (await fetch(api("/jobs"))).json();
     const box = $("jobs");
-    if (!jobs.length) { box.innerHTML = '<div class="muted">No jobs yet.</div>'; return; }
-    box.innerHTML = "";
+    if (!jobs.length) {
+      box.textContent = "";
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = "No jobs yet.";
+      box.appendChild(empty);
+      return;
+    }
+    box.textContent = "";
     for (const j of jobs) {
       const row = document.createElement("div");
       row.className = "job";

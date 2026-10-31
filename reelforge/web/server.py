@@ -15,15 +15,17 @@ Run:  python -m reelforge.web.server  (or import create_app() from a host)
 
 from __future__ import annotations
 
+import mimetypes
 import os
 import shutil
 import threading
 import time
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from .. import pipeline
 from ..logging import on_progress
@@ -37,7 +39,9 @@ _ALLOWED_EXT = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".ts", ".m2ts",
 @dataclass
 class WebJob:
     id: str
-    status: str = "running"  # running | completed | failed | cancelled
+    # queued: accepted, waiting for a pool slot. The distinction matters: a
+    # queued job has no pipeline running, so "cancel" must not claim it did.
+    status: str = "queued"  # queued | running | completed | failed | cancelled
     stage: str = "queued"
     log: list = field(default_factory=list)
     input_path: Path | None = None
@@ -50,34 +54,104 @@ class WebJob:
     args: dict = field(default_factory=dict)
     progress: float = 0.0
     started: float = field(default_factory=time.monotonic)
+    # Writers (pipeline progress listener, cancel endpoint, worker) and readers
+    # (snapshot) share this lock: the log is truncated and sliced concurrently.
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     @property
     def elapsed(self) -> float:
         return time.monotonic() - self.started
 
+    @property
+    def has_video(self) -> bool:
+        return bool(self.output) and Path(self.output).is_file()
+
     def snapshot(self) -> dict:
-        return {
-            "id": self.id,
-            "status": self.status,
-            "stage": self.stage,
-            "log": self.log[-200:],
-            "error": self.error,
-            "input": str(self.input_path) if self.input_path else None,
-            "output": str(self.output) if self.output else None,
-            "edl": str(self.edl) if self.edl else None,
-            "manifest": str(self.manifest) if self.manifest else None,
-            # The UI shows these instead of guessing from log text.
-            "progress": self.progress,
-            "elapsed": round(self.elapsed, 1),
-            "args": {k: v for k, v in self.args.items() if k != "work_dir"},
-        }
+        with self.lock:
+            return {
+                "id": self.id,
+                "status": self.status,
+                "stage": self.stage,
+                "log": list(self.log[-200:]),
+                "error": self.error,
+                "input": str(self.input_path) if self.input_path else None,
+                "output": str(self.output) if self.output else None,
+                "edl": str(self.edl) if self.edl else None,
+                "manifest": str(self.manifest) if self.manifest else None,
+                # The UI shows these instead of guessing from log text.
+                "progress": self.progress,
+                "elapsed": round(self.elapsed, 1),
+                "args": {k: v for k, v in self.args.items() if k != "work_dir"},
+                # A dry run completes with an EDL and no media; the UI must not
+                # offer a video that will 404.
+                "has_video": self.has_video,
+            }
 
 
 _tls = threading.local()
-_JOBS: dict[str, WebJob] = {}
-_JOBS_LOCK = threading.Lock()
-_executor = None  # ThreadPoolExecutor, created in create_app
-_listener_registered = False
+
+# Per-app state, not module state. These used to be module globals, which meant
+# a second `create_app()` (the desktop window plus `reelforge serve`, or a test
+# fixture) served the *first* app's jobs — including /edl and /preview paths
+# from a different work root — and silently ignored its own max_workers.
+MAX_JOBS = 100
+
+
+class JobRegistry:
+    """Jobs + worker pool for one app instance."""
+
+    def __init__(self, max_workers: int, *, keep: int = MAX_JOBS) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.jobs: dict[str, WebJob] = {}
+        self.lock = threading.Lock()
+        self.keep = keep
+        self.executor = ThreadPoolExecutor(
+            max_workers=max_workers, thread_name_prefix="reelforge-web"
+        )
+
+    def add(self, job: WebJob) -> None:
+        with self.lock:
+            self.jobs[job.id] = job
+
+    def get(self, job_id: str) -> WebJob | None:
+        with self.lock:
+            return self.jobs.get(job_id)
+
+    def recent(self, limit: int = 50) -> list[WebJob]:
+        with self.lock:
+            jobs = sorted(self.jobs.values(), key=lambda j: j.started, reverse=True)
+        return jobs[:limit]
+
+    def prune(self) -> None:
+        """Forget old finished jobs and delete the disk they occupy.
+
+        Pruning only the dict left every job's upload, intermediate files and
+        render on disk forever — about 1 GB per job in a long session.
+        """
+        with self.lock:
+            excess = len(self.jobs) - self.keep
+            if excess <= 0:
+                return
+            finished = sorted(
+                (j for j in self.jobs.values() if j.status not in ("queued", "running")),
+                key=lambda j: j.started,
+            )
+            dropped = finished[:excess]
+            for job in dropped:
+                self.jobs.pop(job.id, None)
+        for job in dropped:
+            if job.work_dir:
+                shutil.rmtree(job.work_dir, ignore_errors=True)
+
+    def shutdown(self) -> None:
+        """Stop the pool so closing the window actually exits the process.
+
+        ThreadPoolExecutor registers an atexit hook that joins its non-daemon
+        threads: without this, closing the GUI left ReelForge.exe running until
+        the current render finished (or forever, if a stage hung).
+        """
+        self.executor.shutdown(wait=False, cancel_futures=True)
 
 
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1"}
@@ -121,18 +195,22 @@ def _ensure_listener() -> None:
         _listener_registered = True
 
 
+_listener_registered = False
+
+
 def _route_progress(stage: str, msg: str) -> None:
     """Progress listener: route (stage, msg) to the job on the current thread."""
     job = getattr(_tls, "job", None)
     if job is None:
         return
-    job.stage = stage
-    fraction = _STAGE_PROGRESS.get(stage.split()[0].lower())
-    if fraction is not None:
-        job.progress = fraction
-    job.log.append(f"[{stage}] {msg}")
-    if len(job.log) > 500:
-        del job.log[: len(job.log) - 500]
+    with job.lock:
+        job.stage = stage
+        fraction = _STAGE_PROGRESS.get(stage.split()[0].lower())
+        if fraction is not None and fraction > job.progress:
+            job.progress = fraction
+        job.log.append(f"[{stage}] {msg}")
+        if len(job.log) > 500:
+            del job.log[: len(job.log) - 500]
 
 
 def _validate_form(mode: str | None, target: str | None, retain: str | None, crf: str | None) -> None:
@@ -153,9 +231,18 @@ def _validate_form(mode: str | None, target: str | None, retain: str | None, crf
             raise HTTPException(400, f"{name} out of range")
 
 
-def _worker(job: WebJob) -> None:
+def _worker(job: WebJob, registry: "JobRegistry") -> None:
     _tls.job = job
     try:
+        with job.lock:
+            if job.status == "queued":
+                job.status = "running"
+            # A cancel that arrived while the job sat in the queue must not be
+            # forgotten just because the work had not started yet.
+            cancelled_early = job.cancel.is_set()
+        if cancelled_early:
+            _settle(job, "cancelled", stage="cancelled")
+            return
         try:
             result = pipeline.run(
                 job.input_path,
@@ -164,50 +251,48 @@ def _worker(job: WebJob) -> None:
                 cancel_event=job.cancel,
             )
         except Cancelled:
-            job.status = "cancelled"
-            job.stage = "cancelled"
+            _settle(job, "cancelled", stage="cancelled")
             return
         except PipelineError as exc:
-            job.status = "failed"
-            job.error = str(exc)
+            _settle(job, "failed", error=str(exc))
             return
         except Exception as exc:  # noqa: BLE001
-            job.status = "failed"
-            job.error = f"{type(exc).__name__}: {exc}"
+            _settle(job, "failed", error=f"{type(exc).__name__}: {exc}")
             return
         if isinstance(result, tuple):  # (Edl, Job)
             _edl_obj, pj = result
-            job.edl = Path(pj.edl) if pj.edl else None
-            job.manifest = (
-                Path(pj.manifest_path) if getattr(pj, "manifest_path", None) else None
-            )
+            with job.lock:
+                job.edl = Path(pj.edl) if pj.edl else None
+                job.manifest = (
+                    Path(pj.manifest_path) if getattr(pj, "manifest_path", None) else None
+                )
         else:  # render-only path returned a Path
-            job.output = Path(result)
-        job.progress = 1.0
-        job.status = "completed"
-        job.stage = "done"
+            with job.lock:
+                job.output = Path(result)
+        _settle(job, "completed", stage="done", progress=1.0)
     finally:
         # The pool threads are long-lived: without this, `_tls.job` kept every
         # finished job and its log alive for the life of the process.
         _tls.job = None
-        prune_jobs()
+        registry.prune()
 
 
-MAX_JOBS = 100
-
-
-def prune_jobs(*, keep: int = MAX_JOBS) -> None:
-    """Forget the oldest finished jobs beyond `keep`; never drop a live one."""
-    with _JOBS_LOCK:
-        excess = len(_JOBS) - keep
-        if excess <= 0:
-            return
-        finished = sorted(
-            (j for j in _JOBS.values() if j.status != "running"),
-            key=lambda j: j.started,
-        )
-        for job in finished[:excess]:
-            _JOBS.pop(job.id, None)
+def _settle(
+    job: WebJob,
+    status: str,
+    *,
+    stage: str | None = None,
+    error: str | None = None,
+    progress: float | None = None,
+) -> None:
+    with job.lock:
+        job.status = status
+        if stage is not None:
+            job.stage = stage
+        if error is not None:
+            job.error = error
+        if progress is not None:
+            job.progress = progress
 
 
 def _user_data_dir() -> Path:
@@ -224,9 +309,6 @@ def create_app(
     max_workers: int | None = None,
 ) -> FastAPI:
     """Build the FastAPI app (factory for tests and embedding)."""
-    from concurrent.futures import ThreadPoolExecutor
-
-    global _executor
     if work_root is not None:
         work_root = Path(work_root).expanduser()
     else:
@@ -244,12 +326,34 @@ def create_app(
     max_workers = int(os.environ.get("REELFORGE_WEB_WORKERS", max_workers or 2))
     work_root.mkdir(parents=True, exist_ok=True)
 
-    if _executor is None:
-        _executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="reelforge-web")
     _ensure_listener()
+    registry = JobRegistry(max_workers)
 
-    app = FastAPI(title="ReelForge", version="1.2.0")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        registry.shutdown()
+
+    app = FastAPI(title="ReelForge", version="1.2.0", lifespan=lifespan)
     app.state.work_root = work_root
+    app.state.registry = registry
+
+    @app.middleware("http")
+    async def _reject_oversize(request, call_next):
+        """Refuse a huge POST before Starlette spools it to the temp dir.
+
+        The per-file streaming check in /run only bounds the copy into the job
+        directory: python-multipart has already written the whole body to a
+        SpooledTemporaryFile by then, so a 20 GB upload fills /tmp first and
+        learns about the limit afterwards.
+        """
+        if request.url.path == "/run":
+            raw = request.headers.get("content-length")
+            if raw and raw.isdigit() and int(raw) > max_bytes + (1 << 20):
+                return JSONResponse(
+                    {"detail": f"upload exceeds {max_upload_mb} MB limit"}, status_code=413
+                )
+        return await call_next(request)
 
     @app.get("/health")
     def health() -> dict:
@@ -361,15 +465,21 @@ def create_app(
                     if size > max_bytes:
                         fh.close()
                         src.unlink(missing_ok=True)
+                        # The job dir has no _JOBS entry, so nothing else will
+                        # ever clean it up: one orphan per rejected upload.
+                        shutil.rmtree(job_dir, ignore_errors=True)
                         raise HTTPException(413, f"upload exceeds {max_upload_mb} MB limit")
                     fh.write(chunk)
         except HTTPException:
+            shutil.rmtree(job_dir, ignore_errors=True)
             raise
         except Exception as exc:  # noqa: BLE001
             shutil.rmtree(job_dir, ignore_errors=True)
             raise HTTPException(400, f"could not store upload: {exc}")
 
-        out_name = f"output{src.suffix}"
+        # Always mp4: ffmpeg picks the muxer from the extension, and h264+aac
+        # in a .webm/.avi/.mpg container is a hard failure, not a preference.
+        out_name = "output.mp4"
         job = WebJob(
             id=job_id,
             input_path=src,
@@ -400,42 +510,39 @@ def create_app(
                 "diarize": None if diarize is None else diarize in _TRUE,
             },
         )
-        with _JOBS_LOCK:
-            _JOBS[job_id] = job
-        _executor.submit(_worker, job)
+        registry.add(job)
+        registry.executor.submit(_worker, job, registry)
         return {"id": job_id, "status": job.status, "work_dir": str(job_dir)}
 
     @app.get("/jobs")
     def list_jobs() -> dict:
         """Recent jobs, newest first — what the desktop app shows on open."""
-        with _JOBS_LOCK:
-            jobs = sorted(_JOBS.values(), key=lambda j: j.started, reverse=True)
-        return {"jobs": [j.snapshot() for j in jobs[:50]]}
+        return {"jobs": [j.snapshot() for j in registry.recent(50)]}
 
     @app.get("/jobs/{job_id}")
     def get_job(job_id: str) -> dict:
-        with _JOBS_LOCK:
-            job = _JOBS.get(job_id)
+        job = registry.get(job_id)
         if job is None:
             raise HTTPException(404, f"unknown job: {job_id}")
         return job.snapshot()
 
     @app.post("/jobs/{job_id}/cancel")
     def cancel_job(job_id: str) -> dict:
-        with _JOBS_LOCK:
-            job = _JOBS.get(job_id)
+        job = registry.get(job_id)
         if job is None:
             raise HTTPException(404, f"unknown job: {job_id}")
-        if job.status != "running":
-            raise HTTPException(409, f"job is {job.status}, not running")
-        job.cancel.set()
-        job.stage = "cancelling"
+        with job.lock:
+            # A queued job can be cancelled too: the worker checks the event
+            # before it starts the pipeline.
+            if job.status not in ("queued", "running"):
+                raise HTTPException(409, f"job is {job.status}, not running")
+            job.cancel.set()
+            job.stage = "cancelling"
         return {"id": job_id, "status": "cancelling"}
 
     @app.get("/edl/{job_id}")
     def get_edl(job_id: str) -> FileResponse:
-        with _JOBS_LOCK:
-            job = _JOBS.get(job_id)
+        job = registry.get(job_id)
         if job is None:
             raise HTTPException(404, f"unknown job: {job_id}")
         if job.edl is None or not Path(job.edl).is_file():
@@ -444,14 +551,14 @@ def create_app(
 
     @app.get("/preview/{job_id}")
     def get_preview(job_id: str) -> FileResponse:
-        with _JOBS_LOCK:
-            job = _JOBS.get(job_id)
+        job = registry.get(job_id)
         if job is None:
             raise HTTPException(404, f"unknown job: {job_id}")
         out = job.output
         if out is None or not Path(out).is_file():
             raise HTTPException(404, "preview not available yet")
-        return FileResponse(out, media_type="video/mp4", filename=out.name)
+        mime = mimetypes.guess_type(out.name)[0] or "application/octet-stream"
+        return FileResponse(out, media_type=mime, filename=out.name)
 
     return app
 

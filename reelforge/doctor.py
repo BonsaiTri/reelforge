@@ -1,4 +1,4 @@
-"""Environment report — what this installation can actually do.
+"""Environment report: what this installation can actually do.
 
 The GUI opens with this report and the CLI exposes it as `reelforge doctor`.
 Every line answers one question: "will this feature work here, and if not, what
@@ -77,19 +77,20 @@ def _module(name: str) -> bool:
 
 
 def _binary(name: str) -> str | None:
-    # Bundled builds ship FFmpeg next to the executable (or in _internal/), so
-    # that is checked first — the packaged app must not silently depend on a
-    # system install it was built to avoid needing. Mirrors engine.ffmpeg._find,
-    # otherwise `doctor` reports a different binary than the renderer uses.
-    from .engine.ffmpeg import _bundled_candidates  # local import: cheap + avoids cycles
+    """Resolve a binary with the *engine's* resolver, or None.
 
-    for cand in _bundled_candidates(name):
-        if cand.is_file():
-            return str(cand)
-    override = os.environ.get("REELFORGE_" + name.upper())
-    if override and Path(override).expanduser().is_file():
-        return str(Path(override).expanduser())
-    return shutil.which(name)
+    This used to reimplement the search (bundled -> override -> PATH) and got
+    it subtly wrong: `engine.ffmpeg._find` checks the override first and also
+    looks in Homebrew's keg-only `ffmpeg-full` prefix, so on macOS the doctor
+    card could report the PATH ffmpeg ("libass OK") while the renderer used a
+    different build and every caption burn-in failed. One resolver, one answer.
+    """
+    from .engine.ffmpeg import FFError, _find  # local import: avoids a cycle
+
+    try:
+        return _find(name)
+    except FFError:
+        return None
 
 
 def _run(cmd: list[str], *, timeout: float = 10.0) -> tuple[int, str]:
@@ -233,14 +234,16 @@ def check_ui() -> list[Check]:
         Check(
             "desktop",
             OK if has_view else DEGRADED,
-            "native window (pywebview)" if has_view else "no pywebview — opens in the browser instead",
+            "native window (pywebview)"
+            if has_view
+            else "no pywebview - opens in the browser instead",
         )
     )
     return out
 
 
 def check_disk(work_dir: Path | None = None) -> Check:
-    # Probe the directory the app will actually write to — for a packaged app
+    # Probe the directory the app will actually write to: for a packaged app
     # that is the per-user data dir, not the install directory.
     from . import config as _cfg
 
@@ -302,7 +305,7 @@ def format_report(data: dict) -> str:
     if data["ready"]:
         lines.append("Ready to edit. Missing optional rows only disable those features.")
     else:
-        lines.append(f"Not ready — blocking: {', '.join(data['blocking'])}")
+        lines.append(f"Not ready - blocking: {', '.join(data['blocking'])}")
     return "\n".join(lines)
 
 
