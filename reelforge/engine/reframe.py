@@ -32,6 +32,7 @@ from typing import Sequence
 DEFAULT_STRIDE = 15
 DETECTION_HEIGHT = 540
 DEFAULT_STEP = 0.25
+MAX_PIECEWISE_KEYS = 48  # one if() per key; ffmpeg's av_expr parser broke at 141, accepted 61
 MIN_CONFIDENCE = 0.25
 HOLD_MARGIN = 0.15  # seconds of padding at both ends of a track
 
@@ -281,6 +282,32 @@ def quantise(
     return keys
 
 
+def _decimate_keys(
+    keys: list[tuple[float, float, float]], max_keys: int = MAX_PIECEWISE_KEYS
+) -> list[tuple[float, float, float]]:
+    """Keep the per-clip key list under the ffmpeg expression depth limit.
+
+    Depth grows with the key count (one nested `if()` per key). 61 keys
+    renders fine; 141 keys makes ffmpeg fail with `Missing ')' or too many
+    args` (av_expr parser limit). We keep the first and last key and sample
+    the rest evenly, so a 35 s clip at 0.25 s steps (141 keys) becomes 48
+    keys at ~0.73 s effective resolution. X and Y stay in sync because the
+    decimation happens on the combined (t, x, y) list.
+    """
+    n = len(keys)
+    if n <= max_keys:
+        return keys
+    idxs = [0] + [
+        round(i * (n - 1) / (max_keys - 1)) for i in range(1, max_keys - 1)
+    ] + [n - 1]
+    out: list[tuple[float, float, float]] = []
+    for i in idxs:
+        k = keys[i]
+        if not out or k != out[-1]:
+            out.append(k)
+    return out
+
+
 def _piecewise(keys: Sequence[tuple[float, float]]) -> str:
     """`if(lt(t,1.0),A,if(lt(t,2.0),B,C))` — ffmpeg's crop expression dialect."""
     if not keys:
@@ -305,6 +332,7 @@ def crop_filter(
         out_h=track.out_h,
         step=step,
     )
+    keys = _decimate_keys(keys)
     xs = _piecewise([(t, x) for t, x, _y in keys])
     ys = _piecewise([(t, y) for t, _x, y in keys])
     crop_w, crop_h = window_size(track.src_w, track.src_h, track.out_w, track.out_h)

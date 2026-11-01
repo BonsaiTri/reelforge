@@ -248,3 +248,22 @@ def test_track_serialises_for_the_manifest():
     payload = json.loads(json.dumps(track.as_dict()))
     assert payload["samples"][0]["cx"] == 960.0
     assert payload["src"] == [1920, 1080]
+
+
+def test_crop_filter_caps_expression_depth_at_48_keys():
+    # Regression: a 35 s clip at 0.25 s steps produced 141 nested if() keys
+    # per axis, which breaks ffmpeg's av_expr parser ("Missing ')' or too
+    # many args"). Keys must be decimated to MAX_PIECEWISE_KEYS, keeping the
+    # first and last key so clip start/end framing is exact.
+    samples = tuple(
+        rf.CropSample(i * 0.25, 960.0 + 0.5 * i, 540.0) for i in range(142)
+    )
+    track = rf.CropTrack(
+        samples=samples, src_w=1920, src_h=1080, out_w=1080, out_h=1920
+    )
+    vf = rf.crop_filter(track, start=0.0, end=35.0)
+    n = vf.count("if(lt(t,")
+    assert n <= 2 * (rf.MAX_PIECEWISE_KEYS - 1), "depth cap violated"
+    assert n >= rf.MAX_PIECEWISE_KEYS - 1, "too much detail dropped"
+    # Both axes must start at the first key (t=0.000).
+    assert vf.count("lt(t,0.000),") == 2

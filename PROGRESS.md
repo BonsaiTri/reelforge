@@ -45,10 +45,11 @@
 - F9: transcribe log no longer prints the default Voxtral model name when faster-whisper actually ran (falls back to `auto`).
 - Verified: py_compile clean; layering smoke tests (clean/file/env/precedence/corrupt-file); CLI tri-state parse checks; `config show/set/unset` live; full suite **316 passed, 1 skipped**.
 
-### Phase 8 — E2E 🔄
+### Phase 8 — E2E ✅
 - Run #1 (pre-fix code) DONE exit 0: 1127 words (faster-whisper int8), DeepFilterNet clean, YOLO reframe 3041 keyframes, 4-clip EDL, 1080×1920 60fps H.264+AAC 60.08 s output — build/e2e_full/E2E_REPORT.md. Its alignment stage OOM-skipped (pre-fix whole-audio emissions).
-- Run #2 (post-fix code, fresh work dir) launched 01:17 → build/e2e2/ (poll build/e2e2/DONE).
-- Git checkpoint: commit 88cfed8 (all fixes on disk).
+- Run #2 (post-fix code) DONE: alignment **OK — 206 ms resolution (chunked, no OOM)**, 517 words, LLM 10-clip EDL (97.0 s), YOLO 3041 keyframes, render PASS → `build/e2e2/out/final.mp4` 121,211,857 B, h264 1080×1920 + aac, 97.05 s.
+- NEW BUG FOUND + FIXED in run #2: ffmpeg render failed `Missing ')' or too many args` — 35 s clip @ 0.25 s step produced 141 nested `if(lt(t,…))` keys per crop axis, past the av_expr parser limit (61 ok, 141 fail). Fix: `reframe.MAX_PIECEWISE_KEYS = 48` + `_decimate_keys()` (first+last kept, x/y stay in sync) + regression test `test_crop_filter_caps_expression_depth_at_48_keys`.
+- Run #3 (INSTALLED app, clean location) via `POST /run` on 60 s slice: DeepFilterNet clean, 38 words, YOLO `reframe 74 keyframes, ok`, render → 28.61 s 1080×1920 output — fully independent of the dev venv.
 - Test assets built: build/test_assets/{noisy.wav, speech_20s.wav, clip2m.mp4}.
 
 ## 2026-11-01
@@ -58,9 +59,12 @@
   - researcher (read-only) settings audit → build/settings_audit.md
   - worker full-media E2E (media/2025-12-08 00-43-10.mp4, 25.7 min, all repaired features) → build/e2e_full/E2E_REPORT.md
 
-### Pending
-- Phase 8: run #2 results (alignment fix in a full run) → E2E_REPORT.md update; settings re-verification on installed app.
-- Phase 9: back up dist\ReelForge-Setup-0.1.0.exe (done: build/installer-backup/) → rebuild `python -m reelforge.package windows` (Inno Setup 6 ISCC) → clean-install verification (installed doctor, 4 features, CPU fallback, model caching, settings.json/env layering).
-- Phase 10: TEST_REPORT.md, BUILD_REPORT.md, final report.
-- Phase 9: back up dist\ReelForge-Setup-0.1.0.exe → rebuild `python -m reelforge.package windows` (Inno Setup 6 ISCC) → clean-install verification (installed /api/doctor, 4 features, CPU fallback).
-- Phase 10: TEST_REPORT.md, BUILD_REPORT.md, final report.
+### Phase 9 — Installer rebuild ✅
+- Old 203.9 MB installer backed up (build/installer-backup/). Full rebuild `python -m reelforge.package windows` → 472.8 MB dist\ReelForge-Setup-0.1.0.exe (AI stacks + bundled ffmpeg in the installer; models still download-to-cache on first use, not bundled).
+- Silent install hung on EVERY attempt (deterministic 4,427,264 B temp staging, CPU 0) → root cause: `PrivilegesRequiredOverridesAllowed=dialog` in reelforge.iss forced the interactive "Select Setup Install Mode" dialog despite `/SILENT`. Fixed (line removed; per-user `PrivilegesRequired=lowest` kept), ISCC-only re-compile (310.8 s, `--no-build --skip-test --skip-ffmpeg`). A follow-on "Error creating log file" stall was a test-side bad `/LOG` path (nonexistent dir) — dropped `/LOG`.
+- Clean silent install to `C:\Users\BonsaiWindow\reelforge-clean-test`: completed < 15 s; installed doctor (headless `--no-window --port 8765`, `GET /api/doctor`): align/clean/reframe/asr/ffmpeg/llm all OK, `blocking: []`, diarize honestly `degraded` (whisperx importable — original bug fixed — but pyannote model HF-gated, no token on this box).
+- Installed-app E2E job: see Phase 8 Run #3 (DeepFilterNet + faster-whisper + YOLO reframe + 9:16 render, work dir `%LOCALAPPDATA%\ReelForge\work`).
+
+### Phase 10 — Final reports ✅
+- TEST_REPORT.md, BUILD_REPORT.md, E2E_REPORT.md finalized (317 passed / 1 skipped; three real-media runs; installed-app verification; root-cause table incl. installer dialog + crop-depth bugs).
+- Remaining honest gaps: live diarization NOT TESTED (no HF token for the gated pyannote model), hyperframes NOT TESTED, multi-person media NOT TESTED, GPU path not on this box.

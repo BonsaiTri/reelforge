@@ -271,7 +271,7 @@ def _transcribe(
     stt.purge_vram(log=log)
     log(
         f"transcribe {len(tr.words)} words ({tr.language}) "
-        f"{model or getattr(backend, 'model_id', '') or 'auto'} {time.monotonic() - t0:.1f}s"
+        f"{getattr(backend, 'model_id', '') or model or 'auto'} {time.monotonic() - t0:.1f}s"
     )
     return tr, prepared
 
