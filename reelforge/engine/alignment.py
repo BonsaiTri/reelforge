@@ -276,8 +276,26 @@ class Wav2Vec2Aligner:
         return mapping
 
     # -- posteriors -------------------------------------------------------
-    def emissions(self, audio_path: str | Path) -> tuple[list[int], float]:
-        """Arg-max CTC token id per 20 ms frame, plus the frame duration."""
+    def emissions(
+        self,
+        audio_path: str | Path,
+        *,
+        chunk_seconds: float = 30.0,
+        overlap_seconds: float = 2.0,
+    ) -> tuple[list[int], float]:
+        """Arg-max CTC token id per 20 ms frame, plus the frame duration.
+
+        The audio is processed in overlapping chunks (default 30 s with 2 s
+        overlap). Running the encoder over a whole long recording at once
+        allocates multi-gigabyte attention intermediates (a ~26 min clip OOM'd
+        at ~5 GB on CPU); chunking keeps peak memory bounded to one window
+        while producing the same per-frame arg-max sequence on the 20 ms
+        frame grid. The global frame count per chunk is measured from the
+        model output itself (the feature extractor's boundary padding is not
+        exactly linear), and chunks are stitched by trimming each chunk's
+        leading frames back to the running timeline, so the global frame
+        index `k` still corresponds to ~`k * frame_seconds` of audio.
+        """
         self._ensure_loaded()
         import soundfile as sf
         import torch
@@ -285,14 +303,47 @@ class Wav2Vec2Aligner:
         samples, rate = sf.read(str(audio_path), dtype="float32", always_2d=False)
         if rate != 16000:
             raise AlignmentError(f"alignment needs 16 kHz mono WAV, got {rate} Hz")
-        inputs = self._processor(samples, sampling_rate=rate, return_tensors="pt")
-        inputs = {k: v for k, v in inputs.items() if torch.is_tensor(v)}
-        if self.device:
-            inputs = {k: v.to(self.device) for k, v in inputs.items()}
-        with torch.inference_mode():
-            logits = self._model(**inputs).logits
-        ids = logits.argmax(dim=-1)[0].tolist()
-        return ids, self.frame_seconds
+        total = int(samples.shape[-1])
+        if total <= 0:
+            return [], self.frame_seconds
+
+        chunk_len = max(int(chunk_seconds * rate), int(overlap_seconds * rate) + rate)
+        step = max(chunk_len - int(overlap_seconds * rate), 1)
+
+        global_ids: list[int] = []
+        fps: float | None = None
+        for start in range(0, total, step):
+            end = min(total, start + chunk_len)
+            seg = samples[start:end]
+            inputs = self._processor(seg, sampling_rate=rate, return_tensors="pt")
+            inputs = {k: v for k, v in inputs.items() if torch.is_tensor(v)}
+            if self.device:
+                inputs = {k: v.to(self.device) for k, v in inputs.items()}
+            with torch.inference_mode():
+                logits = self._model(**inputs).logits
+            ids = logits.argmax(dim=-1)[0].tolist()
+            if not ids:
+                continue
+            if fps is None:
+                # Measured, not assumed: the feature extractor's window/hop
+                # boundary math is not exactly linear in sample count.
+                fps = len(ids) * rate / (end - start)
+                global_ids.extend(ids)
+                continue
+            # Where should this chunk's first frame sit on the global grid?
+            expected_start = int(round(start / rate * fps))
+            skip = expected_start - len(global_ids)
+            skip = max(0, min(skip, len(ids) - 1))
+            global_ids.extend(ids[skip:])
+            if self.log:
+                frac = end / total
+                self.log(f"alignment chunk {frac:.0%} done")
+        if not global_ids:
+            return [], self.frame_seconds
+        # Recompute the effective frame duration from the measured rate so the
+        # word-window math in align_with_emissions matches the real grid.
+        frame_seconds = (total / rate) / len(global_ids)
+        return global_ids, frame_seconds
 
     # -- align ------------------------------------------------------------
     def align(

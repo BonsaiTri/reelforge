@@ -455,7 +455,9 @@ def plan(
         d = cache.dir_for(
             "reframe",
             {"src": cache.fingerprint(Path(video)), "out": [out_w, out_h],
-             "stride": stride, "h": detection_height, "v": 2},
+             "stride": stride, "h": detection_height,
+             "conf": getattr(detector, "conf", MIN_CONFIDENCE),
+             "model": getattr(detector, "model_path", None), "v": 3},
         )
         hit = Path(d) / "track.json"
         if hit.is_file():

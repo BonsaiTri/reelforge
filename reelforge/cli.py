@@ -43,25 +43,40 @@ def _add_analysis(p: argparse.ArgumentParser) -> None:
 
 
 def _add_features(p: argparse.ArgumentParser, *, audio: bool = True) -> None:
-    """Rev-18 feature flags shared by the editing commands."""
+    """Rev-18 feature flags shared by the editing commands.
+
+    Every flag defaults to ``None`` so the env layer (REELFORGE_*) and the
+    user settings file (``reelforge config set``) are consulted when the flag
+    is absent; only an explicit value overrides them.
+    """
     p.add_argument("--preset", "--style", dest="preset", default=None,
                    help="caption/style preset: gaming-hud | doc-clean | shorts-punchy, or a path")
-    p.add_argument("--asr-quality", default="balanced", choices=("high", "balanced", "fast"),
-                   help="Voxtral precision: high=float32, balanced=int8, fast=float16")
+    p.add_argument("--asr-quality", default=None,
+                   choices=("high", "balanced", "fast"),
+                   help="ASR precision: high=float32, balanced=int8, fast=float16 (default: env or balanced)")
     p.add_argument("--asr-backend", default=None,
                    choices=("auto", "voxtral", "faster-whisper", "whisperx"),
-                   help="transcription backend (default auto: first one that can run)")
-    p.add_argument("--subtitle-engine", default="ass", choices=("ass", "hyperframes"),
+                   help="transcription backend (default auto: first one that can run; env REELFORGE_ASR_BACKEND)")
+    p.add_argument("--subtitle-engine", default=None, choices=("ass", "hyperframes"),
                    help="ass (libass, default) or hyperframes (Node + Chrome WebM overlays)")
     p.add_argument("--alignment", default="auto", choices=("auto", "fine", "coarse"),
                    help="force fine (wav2vec2 CTC, <=30ms) or coarse (model timestamps)")
-    p.add_argument("--diarize", action="store_true", help="label speakers and caption per speaker")
-    p.add_argument("--diarization-engine", default="whisperx", choices=("whisperx", "pyannote", "none"))
-    p.add_argument("--auto-reframe", action="store_true",
-                   help="track the subject and crop per frame (YOLO)")
+    p.add_argument("--diarize", action=argparse.BooleanOptionalAction, default=None,
+                   help="speaker diarization: --diarize / --no-diarize (default: env)")
+    p.add_argument("--diarization-engine", default=None,
+                   choices=("whisperx", "pyannote", "none"),
+                   help="diarization engine (default: env or whisperx)")
+    p.add_argument("--auto-reframe", action=argparse.BooleanOptionalAction, default=None,
+                   help="track the subject and crop per frame (YOLO); --auto-reframe / --no-auto-reframe")
+    p.add_argument("--reframe-stride", type=int, default=None,
+                   help="auto-reframe detection stride in frames (default 15; higher = faster, less smooth)")
+    p.add_argument("--reframe-confidence", type=float, default=None,
+                   help="auto-reframe minimum detection confidence 0-1 (default 0.25)")
+    p.add_argument("--reframe-model", default=None,
+                   help="auto-reframe YOLO weights path (default: bundled yolov8n)")
     if audio:
-        p.add_argument("--clean-audio", action="store_true",
-                       help="denoise the normalized 16 kHz WAV (DeepFilterNet)")
+        p.add_argument("--clean-audio", action=argparse.BooleanOptionalAction, default=None,
+                       help="denoise the normalized 16 kHz WAV (DeepFilterNet); --clean-audio / --no-clean-audio")
     p.add_argument("--llm", default=None, help="force an LLM endpoint (URL) instead of discovery")
 
 
@@ -107,7 +122,7 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--json", action="store_true")
     st.add_argument("--asr-backend", default=None,
                     choices=("auto", "voxtral", "faster-whisper", "whisperx"))
-    st.add_argument("--asr-quality", default="balanced", choices=("high", "balanced", "fast"))
+    st.add_argument("--asr-quality", default=None, choices=("high", "balanced", "fast"))
     st.add_argument("--alignment", default="auto", choices=("auto", "fine", "coarse"))
     st.set_defaults(func="cmd_transcribe")
 
@@ -174,6 +189,12 @@ def build_parser() -> argparse.ArgumentParser:
     sd = sub.add_parser("doctor", help="what this install can do, and how to fix gaps")
     sd.add_argument("--json", action="store_true")
     sd.set_defaults(func="cmd_doctor")
+
+    scf = sub.add_parser("config", help="show or edit persistent user settings")
+    scf.add_argument("action", choices=("show", "set", "unset"))
+    scf.add_argument("key", nargs="?")
+    scf.add_argument("value", nargs="?")
+    scf.set_defaults(func="cmd_config")
 
     sv = sub.add_parser("serve", help="local web job API (127.0.0.1 only)")
     sv.add_argument("--host", default="127.0.0.1", help="must be a loopback address")

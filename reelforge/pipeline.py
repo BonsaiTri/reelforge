@@ -24,7 +24,7 @@ from pathlib import Path
 
 from . import edl as edl_mod
 from . import format as fmt_mod
-from .config import DEFAULT_ASR_MODEL, default_work_dir
+from .config import FeatureSettings, default_work_dir
 from .engine import captions as cap
 from .engine import candidates as cand_mod
 from .engine import director
@@ -271,7 +271,7 @@ def _transcribe(
     stt.purge_vram(log=log)
     log(
         f"transcribe {len(tr.words)} words ({tr.language}) "
-        f"{model or getattr(backend, 'model_id', '') or DEFAULT_ASR_MODEL} {time.monotonic() - t0:.1f}s"
+        f"{model or getattr(backend, 'model_id', '') or 'auto'} {time.monotonic() - t0:.1f}s"
     )
     return tr, prepared
 
@@ -383,6 +383,9 @@ def _finish(
     cancel: CancelController,
     subtitle_engine: str = "ass",
     auto_reframe: bool = False,
+    reframe_stride: int = 15,
+    reframe_confidence: float = 0.25,
+    reframe_model: str | None = None,
     media=None,
 ):
     """EDL save, dry-run stop, subtitles, final render, job complete."""
@@ -434,6 +437,9 @@ def _finish(
             out_w=out_w,
             out_h=out_h,
             cache=cache,
+            stride=reframe_stride,
+            detector=rf._YoloDetector(model_path=reframe_model,
+                                      conf=reframe_confidence),
         )
         job.detail("reframe", track.as_dict())
         if track.ok:
@@ -476,6 +482,9 @@ def run_short(
     settings=None,
     subtitle_engine: str = "ass",
     auto_reframe: bool = False,
+    reframe_stride: int = 15,
+    reframe_confidence: float = 0.25,
+    reframe_model: str | None = None,
     clean_audio: bool | None = None,
     diarize: bool | None = None,
     asr_quality: str | None = None,
@@ -579,6 +588,9 @@ def run_short(
                 cancel=cancel,
                 subtitle_engine=subtitle_engine,
                 auto_reframe=auto_reframe,
+                reframe_stride=reframe_stride,
+                reframe_confidence=reframe_confidence,
+                reframe_model=reframe_model,
                 media=m,
             )
             return edl, job
@@ -612,6 +624,9 @@ def run_longform(
     settings=None,
     subtitle_engine: str = "ass",
     auto_reframe: bool = False,
+    reframe_stride: int = 15,
+    reframe_confidence: float = 0.25,
+    reframe_model: str | None = None,
     clean_audio: bool | None = None,
     diarize: bool | None = None,
     asr_quality: str | None = None,
@@ -711,6 +726,9 @@ def run_longform(
                 cancel=cancel,
                 subtitle_engine=subtitle_engine,
                 auto_reframe=auto_reframe,
+                reframe_stride=reframe_stride,
+                reframe_confidence=reframe_confidence,
+                reframe_model=reframe_model,
                 media=m,
             )
             return edl, job
@@ -822,14 +840,31 @@ def run(
     quiet: bool = False,
     cancel_event: "threading.Event | None" = None,
     settings=None,
-    subtitle_engine: str = "ass",
-    auto_reframe: bool = False,
+    subtitle_engine: str | None = None,
+    auto_reframe: bool | None = None,
     clean_audio: bool | None = None,
     diarize: bool | None = None,
     asr_quality: str | None = None,
     asr_backend: str | None = None,
+    reframe_stride: int | None = None,
+    reframe_confidence: float | None = None,
+    reframe_model: str | None = None,
 ):
     """Dispatch by mode. Returns (Edl, Job) for run pipelines, Path for renders."""
+    # None = "not given": resolve against the feature-settings layer
+    # (user settings file < env < explicit value) so CLI, web and API agree.
+    if settings is None:
+        settings = FeatureSettings.from_env()
+    if subtitle_engine is None:
+        subtitle_engine = settings.subtitle_engine
+    if auto_reframe is None:
+        auto_reframe = settings.auto_reframe
+    if reframe_stride is None:
+        reframe_stride = settings.reframe_stride
+    if reframe_confidence is None:
+        reframe_confidence = settings.reframe_confidence
+    if reframe_model is None:
+        reframe_model = settings.reframe_model
     if mode == "short":
         return run_short(
             media,
@@ -857,6 +892,9 @@ def run(
             diarize=diarize,
             asr_quality=asr_quality,
             asr_backend=asr_backend,
+            reframe_stride=reframe_stride,
+            reframe_confidence=reframe_confidence,
+            reframe_model=reframe_model,
         )
     if mode == "longform":
         return run_longform(
@@ -884,5 +922,8 @@ def run(
             diarize=diarize,
             asr_quality=asr_quality,
             asr_backend=asr_backend,
+            reframe_stride=reframe_stride,
+            reframe_confidence=reframe_confidence,
+            reframe_model=reframe_model,
         )
     raise PipelineError(f"unknown mode: {mode!r} (expected short|longform)")

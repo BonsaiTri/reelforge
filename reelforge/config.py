@@ -1,7 +1,8 @@
 """Central configuration for ReelForge.
 
 Precedence everywhere: CLI arguments > environment variables > user
-config file (~/.config/reelforge) > built-in defaults.
+settings (settings.json in the user data dir; ~/.config/reelforge/llm.json
+for the LLM endpoint) > built-in defaults.
 
 Machine-specific endpoints (local LLM servers, ASR device) live here,
 never in engine code. Importing this module is side-effect free.
@@ -191,9 +192,43 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+USER_SETTINGS_FILENAME = "settings.json"
+
+
+def user_settings_path() -> Path:
+    """Persistent user settings written by ``reelforge config set``."""
+    return user_data_dir() / USER_SETTINGS_FILENAME
+
+
+def load_user_settings() -> dict:
+    """Read the user settings file; tolerate a missing or corrupt file."""
+    path = user_settings_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_user_settings(values: dict) -> Path:
+    """Merge ``values`` into the user settings file and return its path."""
+    path = user_settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    current = load_user_settings()
+    current.update(values)
+    path.write_text(json.dumps(current, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return path
+
+
 @dataclass(frozen=True)
 class FeatureSettings:
-    """Everything the flag-gated extensions read, resolved once from env."""
+    """Everything the flag-gated extensions read, resolved once per run.
+
+    Resolution layering: built-in defaults < user settings file
+    (settings.json) < environment variables.
+    """
 
     asr_backend: str = "auto"
     asr_quality: str = "balanced"
@@ -204,24 +239,66 @@ class FeatureSettings:
     diarization_engine: str = "whisperx"
     auto_reframe: bool = False
     hyperframes_cli: str = "npx hyperframes"
+    # auto-reframe detection knobs (defaults match engine/reframe.py)
+    reframe_stride: int = 15
+    reframe_confidence: float = 0.25
+    reframe_model: str | None = None
 
     @classmethod
     def from_env(cls) -> "FeatureSettings":
-        quality = (os.environ.get("REELFORGE_ASR_QUALITY") or "balanced").lower()
-        backend = (os.environ.get("REELFORGE_ASR_BACKEND") or "auto").lower()
-        engine = (os.environ.get("REELFORGE_SUBTITLE_ENGINE") or "ass").lower()
-        precision = (os.environ.get("REELFORGE_ALIGNMENT_PRECISION") or "auto").lower()
+        """Layered resolution: built-in defaults < user settings file < env."""
+        user = load_user_settings()
+
+        def raw(field: str, env: str | None = None):
+            """First non-empty source: environment variable, then user file."""
+            if env is not None:
+                value = os.environ.get(env)
+                if value is not None and value.strip():
+                    return value
+            value = user.get(field)
+            if value is None:
+                return None
+            if isinstance(value, str) and not value.strip():
+                return None
+            return value
+
+        def text(field: str, env: str | None, default: str) -> str:
+            value = raw(field, env)
+            return default if value is None else str(value)
+
+        def choice(field: str, env: str | None, default: str, valid: tuple) -> str:
+            value = text(field, env, default).lower()
+            return value if value in valid else default
+
+        def boolean(field: str, env: str | None) -> bool:
+            value = raw(field, env)
+            if value is None:
+                return False
+            if isinstance(value, bool):
+                return value
+            return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+        def number(field: str, default, caster):
+            try:
+                return caster(raw(field))
+            except (TypeError, ValueError):
+                return default
+
+        # Legacy alias env only; the file value is handled by boolean() above.
         diar = (os.environ.get("REELFORGE_DIARIZATION_ENABLED") or "").strip().lower()
         return cls(
-            asr_backend=backend if backend in ASR_BACKENDS else "auto",
-            asr_quality=quality if quality in ASR_QUALITIES else "balanced",
-            subtitle_engine=engine if engine in SUBTITLE_ENGINES else "ass",
-            alignment_precision=precision if precision in ALIGNMENT_PRECISIONS else "auto",
-            clean_audio=_env_bool("REELFORGE_AUDIO_CLEAN"),
-            diarize=_env_bool("REELFORGE_DIARIZATION") or diar in {"1", "true", "yes", "on"},
-            diarization_engine=(os.environ.get("REELFORGE_DIARIZATION_ENGINE") or "whisperx").lower(),
-            auto_reframe=_env_bool("REELFORGE_AUTO_REFRAME"),
-            hyperframes_cli=os.environ.get("HYPERFRAMES_CLI_PATH") or "npx hyperframes",
+            asr_backend=choice("asr_backend", "REELFORGE_ASR_BACKEND", "auto", ASR_BACKENDS),
+            asr_quality=choice("asr_quality", "REELFORGE_ASR_QUALITY", "balanced", ASR_QUALITIES),
+            subtitle_engine=choice("subtitle_engine", "REELFORGE_SUBTITLE_ENGINE", "ass", SUBTITLE_ENGINES),
+            alignment_precision=choice("alignment_precision", "REELFORGE_ALIGNMENT_PRECISION", "auto", ALIGNMENT_PRECISIONS),
+            clean_audio=boolean("clean_audio", "REELFORGE_AUDIO_CLEAN"),
+            diarize=boolean("diarize", "REELFORGE_DIARIZATION") or diar in {"1", "true", "yes", "on"},
+            diarization_engine=text("diarization_engine", "REELFORGE_DIARIZATION_ENGINE", "whisperx").lower(),
+            auto_reframe=boolean("auto_reframe", "REELFORGE_AUTO_REFRAME"),
+            hyperframes_cli=text("hyperframes_cli", "HYPERFRAMES_CLI_PATH", "npx hyperframes"),
+            reframe_stride=number("reframe_stride", 15, int),
+            reframe_confidence=number("reframe_confidence", 0.25, float),
+            reframe_model=text("reframe_model", "REELFORGE_REFRAME_MODEL", "") or None,
         )
 
     def needs_fine_alignment(self) -> bool:

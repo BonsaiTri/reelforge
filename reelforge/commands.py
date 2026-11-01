@@ -37,12 +37,12 @@ def _settings(args):
         kw["subtitle_engine"] = args.subtitle_engine
     if getattr(args, "diarization_engine", None):
         kw["diarization_engine"] = args.diarization_engine
-    if getattr(args, "diarize", False):
-        kw["diarize"] = True
-    if getattr(args, "clean_audio", False):
-        kw["clean_audio"] = True
-    if getattr(args, "auto_reframe", False):
-        kw["auto_reframe"] = True
+    # BooleanOptionalAction flags: None = not given (keep env layer),
+    # True/False = explicit and wins.
+    for name in ("diarize", "clean_audio", "auto_reframe"):
+        value = getattr(args, name, None)
+        if value is not None:
+            kw[name] = bool(value)
     alignment = getattr(args, "alignment", "auto")
     if alignment in ("fine", "coarse"):
         kw["alignment_precision"] = alignment
@@ -308,6 +308,17 @@ def _prepare(args, cache, fmt):
     if diar.get("status") not in (None, "disabled"):
         print(f"  diarization           {diar['status']} ({diar.get('speakers', 0)} speakers)")
 
+    # Explicit --reframe-* flags beat env/file values (same rule as cmd_run's preset).
+    from dataclasses import replace as _replace
+
+    overrides = {}
+    for name in ("reframe_stride", "reframe_confidence", "reframe_model"):
+        value = getattr(args, name, None)
+        if value is not None:
+            overrides[name] = value
+    if overrides:
+        settings = _replace(settings, **overrides)
+
     ctx = SimpleNamespace(
         media=media, audio=audio, transcript=transcript, candidates=None, silence=[], signals=None,
         settings=settings, asr=prepared.info,
@@ -421,7 +432,10 @@ def _reframe_vf(cache, media, out_w, out_h, settings):
     if not settings.auto_reframe:
         return None
     track = rf.plan(
-        media.path, src_w=media.width, src_h=media.height, out_w=out_w, out_h=out_h, cache=cache
+        media.path, src_w=media.width, src_h=media.height, out_w=out_w, out_h=out_h,
+        cache=cache, stride=settings.reframe_stride,
+        detector=rf._YoloDetector(model_path=settings.reframe_model,
+                                  conf=settings.reframe_confidence),
     )
     if not track.ok:
         print(f"  auto-reframe          static crop ({track.status}: {track.reason})")
@@ -676,6 +690,9 @@ def cmd_run(args) -> int:
         diarize=args.diarize,
         asr_quality=args.asr_quality,
         asr_backend=args.asr_backend,
+        reframe_stride=args.reframe_stride,
+        reframe_confidence=args.reframe_confidence,
+        reframe_model=args.reframe_model,
     )
     print()
     print(outline(edl))
@@ -770,4 +787,119 @@ def cmd_assets(args) -> int:
     print()
     for a in hits:
         print(f"  {a.kind:<5}  {a.name}  [{', '.join(a.tags[:6])}]")
+    return 0
+
+
+def cmd_config(args) -> int:
+    """Show or edit the persistent user settings (settings.json)."""
+    import os
+
+    from .config import (
+        ALIGNMENT_PRECISIONS,
+        ASR_BACKENDS,
+        ASR_QUALITIES,
+        SUBTITLE_ENGINES,
+        FeatureSettings,
+        load_user_settings,
+        save_user_settings,
+        user_settings_path,
+    )
+
+    DIAR_ENGINES = ("whisperx", "pyannote", "none")
+    SPEC = {
+        "asr_backend": ("choice", ASR_BACKENDS),
+        "asr_quality": ("choice", ASR_QUALITIES),
+        "subtitle_engine": ("choice", SUBTITLE_ENGINES),
+        "alignment_precision": ("choice", ALIGNMENT_PRECISIONS),
+        "diarization_engine": ("choice", DIAR_ENGINES),
+        "clean_audio": ("bool", None),
+        "diarize": ("bool", None),
+        "auto_reframe": ("bool", None),
+        "hyperframes_cli": ("text", None),
+        "reframe_stride": ("int", None),
+        "reframe_confidence": ("float", None),
+        "reframe_model": ("text", None),
+    }
+    ENV_NAMES = {
+        "asr_backend": "REELFORGE_ASR_BACKEND",
+        "asr_quality": "REELFORGE_ASR_QUALITY",
+        "subtitle_engine": "REELFORGE_SUBTITLE_ENGINE",
+        "alignment_precision": "REELFORGE_ALIGNMENT_PRECISION",
+        "diarization_engine": "REELFORGE_DIARIZATION_ENGINE",
+        "clean_audio": "REELFORGE_AUDIO_CLEAN",
+        "diarize": "REELFORGE_DIARIZATION",
+        "auto_reframe": "REELFORGE_AUTO_REFRAME",
+        "hyperframes_cli": "HYPERFRAMES_CLI_PATH",
+        "reframe_model": "REELFORGE_REFRAME_MODEL",
+    }
+
+    def source_of(key: str) -> str:
+        env = ENV_NAMES.get(key)
+        if env and (os.environ.get(env) or "").strip():
+            return f"env {env}"
+        if key in load_user_settings():
+            return "settings.json"
+        return "default"
+
+    if args.action == "show":
+        eff = FeatureSettings.from_env()
+        print(f"user settings file: {user_settings_path()}")
+        print("effective settings (CLI > env > settings.json > default):")
+        for key in SPEC:
+            print(f"  {key:<20} = {getattr(eff, key)!s:<14} ({source_of(key)})")
+        return 0
+
+    key, value = args.key, args.value
+    if key not in SPEC:
+        print(f"error: unknown setting {key!r} (known: {', '.join(SPEC)})", file=sys.stderr)
+        return 2
+
+    if args.action == "unset":
+        user = load_user_settings()
+        if key in user:
+            user.pop(key, None)
+            user_settings_path().write_text(
+                json.dumps(user, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
+        print(f"{key}: unset (now {source_of(key)})")
+        return 0
+
+    if value is None:
+        print(f"error: {args.action} needs a value: reelforge config set {key} <value>", file=sys.stderr)
+        return 2
+    kind, valid = SPEC[key]
+    if kind == "choice":
+        parsed = value.lower()
+        if parsed not in valid:
+            print(f"error: {key} must be one of {', '.join(valid)}", file=sys.stderr)
+            return 2
+    elif kind == "bool":
+        if value.strip().lower() not in {"1", "true", "yes", "on", "0", "false", "no", "off"}:
+            print(f"error: {key} must be a boolean (true/false)", file=sys.stderr)
+            return 2
+        parsed = value.strip().lower() in {"1", "true", "yes", "on"}
+    elif kind == "int":
+        try:
+            parsed = int(value)
+        except ValueError:
+            parsed = -1
+        if parsed <= 0:
+            print(f"error: {key} must be a positive integer", file=sys.stderr)
+            return 2
+    elif kind == "float":
+        try:
+            parsed = float(value)
+        except ValueError:
+            parsed = -1.0
+        if not (0 < parsed <= 1):
+            print(f"error: {key} must be a number between 0 and 1", file=sys.stderr)
+            return 2
+    else:  # text
+        if not value.strip():
+            print(f"error: {key} must not be empty", file=sys.stderr)
+            return 2
+        parsed = value.strip()
+
+    path = save_user_settings({key: parsed})
+    print(f"{key} = {parsed} (saved to {path})")
     return 0

@@ -39,3 +39,7 @@ Thumbs.db
 # Local run artifacts / scratch caches
 work-test-cache/
 *.edl.json.bak
+
+# Session / user media
+.pi/
+media/

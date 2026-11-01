@@ -191,7 +191,7 @@ def test_plan_caches_track_and_reuses_it(tmp_path, monkeypatch):
     d = cache.dir_for(
         "reframe",
         {"src": cache.fingerprint(video), "out": [1080, 1920], "stride": 15,
-         "h": rf.DETECTION_HEIGHT, "v": 2},
+         "h": rf.DETECTION_HEIGHT, "conf": rf.MIN_CONFIDENCE, "model": None, "v": 3},
     )
     assert json.loads((Path(d) / "track.json").read_text())["status"] == "ok"
 
@@ -233,7 +233,7 @@ def test_a_corrupt_track_file_is_a_miss(tmp_path, monkeypatch):
     d = cache.dir_for(
         "reframe",
         {"src": cache.fingerprint(video), "out": [1080, 1920], "stride": 15,
-         "h": rf.DETECTION_HEIGHT, "v": 2},
+         "h": rf.DETECTION_HEIGHT, "conf": rf.MIN_CONFIDENCE, "model": None, "v": 3},
     )
     (Path(d) / "track.json").write_text("{not json", encoding="utf-8")
 
