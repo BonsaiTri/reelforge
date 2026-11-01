@@ -31,8 +31,11 @@ import pytest
 
 pytestmark = pytest.mark.integration
 
+if os.environ.get("REELFORGE_IT") != "1":
+    pytest.skip("opt-in only: set REELFORGE_IT=1 for live model tests", allow_module_level=True)
+
 REPO = Path(__file__).resolve().parents[2]
-MEDIA = REPO / "media" / "2025-12-08 00-43-10.mp4"
+MEDIA = REPO / "test media" / "2025-12-08 00-43-10.mp4"
 ASSETS = REPO / "build" / "test_assets"
 
 

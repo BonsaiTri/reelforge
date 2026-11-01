@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -85,6 +86,7 @@ class LLM:
         self._alive: list[Provider] | None = None
         self._model_cache: dict[str, str] = {}
         self._dead: set[str] = set()
+        self._lock = threading.Lock()
 
     # -- discovery -------------------------------------------------------
     @classmethod
@@ -97,18 +99,25 @@ class LLM:
         Resolution order (plan rev-18 §3.1): explicit CLI/env > local probe
         (llama.cpp -> Ollama -> vLLM -> LM Studio) > cloud API fallbacks.
         """
-        if self._discovered or not self._discover_enabled:
+        if self._discovered:
             return
-        self._discovered = True
-        self.providers = discover_providers(self.work_dir)
+        with self._lock:
+            if self._discovered or not self._discover_enabled:
+                return
+            # Block other callers until discovery has actually populated
+            # self.providers — a racing caller proceeding with [] would
+            # poison available()'s liveness cache ("no LLM reachable").
+            self.providers = discover_providers(self.work_dir)
+            self._discovered = True
 
     def invalidate_discovery(self) -> None:
         """Drop the cached endpoint (connection error on the active one)."""
-        self._discovered = False
-        self.providers = []
-        self._alive = None
-        self._dead.clear()
-        self._model_cache.clear()
+        with self._lock:
+            self._discovered = False
+            self.providers = []
+            self._alive = None
+            self._dead.clear()
+            self._model_cache.clear()
         clear_discovery_cache(self.work_dir)
 
     def _post(self, provider: Provider, path: str, payload: dict, timeout: float) -> dict:
@@ -151,27 +160,37 @@ class LLM:
         added seconds of dead air per attempt for nothing (a provider that
         answered a minute ago is still the right one), and a dead endpoint is
         re-tried only after `invalidate_discovery()`.
+
+        Concurrency: if lazy discovery is still running in another thread
+        (``self.providers`` not yet populated) this returns an empty list
+        WITHOUT caching it, so the next call re-probes once discovery lands.
+        Caching ``[]`` there would make every later call fail with "no LLM
+        reachable" until a manual invalidate.
         """
         log = _get_logger("llm")
         self._ensure_providers()
-        if self._alive is None:
-            alive: list[Provider] = []
-            for p in self.providers:
-                if p.name in self._dead:
-                    continue
-                try:
-                    self._get(p, "/models", timeout=4.0)
-                    alive.append(p)
-                except (urllib.error.URLError, OSError, ValueError, LLMError) as exc:
-                    self._dead.add(p.name)
-                    log.warn(f"provider {p.name} unavailable: {exc}")
-            self._alive = alive
-        return [p for p in self._alive if p.name not in self._dead]
+        with self._lock:
+            if self._alive is None:
+                if not self.providers:
+                    return []
+                alive: list[Provider] = []
+                for p in self.providers:
+                    if p.name in self._dead:
+                        continue
+                    try:
+                        self._get(p, "/models", timeout=4.0)
+                        alive.append(p)
+                    except (urllib.error.URLError, OSError, ValueError, LLMError) as exc:
+                        self._dead.add(p.name)
+                        log.warn(f"provider {p.name} unavailable: {exc}")
+                self._alive = alive
+            return [p for p in self._alive if p.name not in self._dead]
 
     def mark_dead(self, provider: Provider) -> None:
         """The active endpoint just failed: drop it and re-resolve next time."""
-        self._dead.add(provider.name)
-        self._alive = None
+        with self._lock:
+            self._dead.add(provider.name)
+            self._alive = None
 
     # -- chat ------------------------------------------------------------
     def chat(

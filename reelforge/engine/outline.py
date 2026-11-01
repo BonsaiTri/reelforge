@@ -276,7 +276,7 @@ _REDUCE_SYSTEM = """You are structuring a long-form video edit. You get a list o
 timestamped sections with a one-line summary and a quality score.
 
 Return ONLY JSON:
-{"chapters": [{"title": "short chapter title, 2-6 words", "first_section": 0}]}
+{{"chapters": [{{"title": "short chapter title, 2-6 words", "first_section": 0}}]}}
 
 Rules:
 - Chapters group CONSECUTIVE sections. Aim for one chapter per {n} sections or per \

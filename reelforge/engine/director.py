@@ -83,8 +83,21 @@ def _split_long(span: Span, max_len: float) -> list[Span]:
     return [Span(span.start + i * step, span.start + (i + 1) * step) for i in range(n)]
 
 
-def _merge_close(spans: list[Span], gap: float = 0.4) -> list[Span]:
-    return trim_mod.merge(spans, gap=gap)
+def _merge_close(
+    spans: list[Span], gap: float = 0.4, max_len: float | None = None
+) -> list[Span]:
+    """Merge close spans, then re-split anything the merge made too long.
+
+    Split pieces are exactly adjacent (0.0 s gap), so an unguarded merge fuses
+    them back into the original long span and hands the EDL a clip wider than
+    the format's max_clip (ValueError at validation time). Passing max_len
+    keeps the "every span <= max_len" invariant no matter how many times the
+    planner merges.
+    """
+    merged = trim_mod.merge(spans, gap=gap)
+    if max_len is not None:
+        merged = [piece for s in merged for piece in _split_long(s, max_len)]
+    return merged
 
 
 # --------------------------------------------------------------------------
@@ -188,18 +201,20 @@ def plan_longform(
     )
 
     # Keep-spans in source order.
+    # Keep-spans in source order. Merge close spans first, then split so no
+    # clip exceeds the format's max_clip — merging after a bare split would
+    # re-fuse the adjacent pieces into the original long span.
     segs: list[Span] = []
     for p in plans:
-        for s in p.segments:
-            segs.extend(_split_long(s, fmt.max_clip))
-    segs = _merge_close(sorted(segs, key=lambda s: s.start))
+        segs.extend(p.segments)
+    segs = _merge_close(sorted(segs, key=lambda s: s.start), max_len=fmt.max_clip)
 
     # Remove dead air inside the retained spans (the cheapest quality win there is).
     if fmt.trim_silence and silence:
         trimmed: list[Span] = []
         for s in segs:
             trimmed.extend(trim_mod.subtract(s.start, s.end, silence, min_keep=fmt.min_clip * 0.5))
-        segs = _merge_close(sorted(trimmed, key=lambda s: s.start))
+        segs = _merge_close(sorted(trimmed, key=lambda s: s.start), max_len=fmt.max_clip)
 
     segs = [s for s in segs if s.duration >= min(fmt.min_clip, 1.0)]
     if not segs:
@@ -232,7 +247,7 @@ def plan_longform(
             total += piece.duration
             topped += piece.duration
         if topped:
-            segs = _merge_close(sorted(segs, key=lambda sp: sp.start))
+            segs = _merge_close(sorted(segs, key=lambda sp: sp.start), max_len=fmt.max_clip)
             total = sum(sp.duration for sp in segs)
             if verbose:
                 print(
