@@ -21,7 +21,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
+import time
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
@@ -37,9 +40,74 @@ STATUS_NO_DETECTOR = "no-detector"
 STATUS_NO_MEDIA = "no-media"
 STATUS_NO_SUBJECT = "no-subject"
 
+DEFAULT_WEIGHTS_FILENAME = "yolov8n.pt"
+# The official ultralytics asset release — the same URL the ultralytics
+# package itself downloads when it is handed `yolov8n.pt` on first use.
+YOLO_WEIGHTS_URL = "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolov8n.pt"
+
 
 class ReframeError(RuntimeError):
     """Detection failed in a way the caller should surface."""
+
+
+def default_weights_path() -> Path:
+    """Where the model lives for every install.
+
+    The user data dir is writable even when the app runs from Program Files
+    (the packaged GUI's CWD is read-only; a CWD-relative `yolov8n.pt` is
+    exactly how the packaged app lost its weights).
+    """
+    from .. import config  # late import: keeps this module dependency-free
+
+    return Path(config.user_data_dir()) / "models" / DEFAULT_WEIGHTS_FILENAME
+
+
+def ensure_weights(log=None) -> Path:
+    """Return a path to `yolov8n.pt`, downloading it on first use.
+
+    The download is atomic (partial file + rename) so a killed first run
+    never leaves a half-weights file that ultralytics would load as a
+    broken model. Raises `ReframeError` on any failure — callers degrade
+    to the static centre crop instead of crashing.
+    """
+    dest = default_weights_path()
+    if dest.is_file():
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".part")
+    if log:
+        log(f"downloading {DEFAULT_WEIGHTS_FILENAME} -> {dest} (~6 MB)")
+    total = 0
+    last_log = [0.0]
+
+    def _progress(n: int) -> None:
+        if log:
+            now = time.monotonic()
+            if now - last_log[0] >= 2.0:
+                last_log[0] = now
+                log(f"weights {n / (1024 * 1024):.0f} MB ...")
+
+    try:
+        with urllib.request.urlopen(
+            urllib.request.Request(YOLO_WEIGHTS_URL, headers={"User-Agent": "reelforge"}),
+            timeout=600,
+        ) as resp:
+            with open(tmp, "wb") as fh:
+                while True:
+                    chunk = resp.read(1024 * 256)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    total += len(chunk)
+                    _progress(total)
+    except Exception as exc:
+        tmp.unlink(missing_ok=True)
+        raise ReframeError(f"could not download {DEFAULT_WEIGHTS_FILENAME}: {type(exc).__name__}: {exc}") from exc
+    if total < 1_000_000:  # yolov8n.pt is ~6.2 MB; anything smaller is a proxy/error page
+        tmp.unlink(missing_ok=True)
+        raise ReframeError(f"downloaded weights are {total} bytes — refusing to keep {DEFAULT_WEIGHTS_FILENAME}")
+    os.replace(tmp, dest)
+    return dest
 
 
 @dataclass(frozen=True)
@@ -260,7 +328,12 @@ def static_filter(src_w: int, src_h: int, out_w: int, out_h: int) -> str:
 # detector availability
 # --------------------------------------------------------------------------
 def detector_available() -> tuple[bool, str]:
-    """`(False, reason)` when ultralytics/cv2 are missing or no model resolves."""
+    """`(False, reason)` when ultralytics/cv2 are missing.
+
+    A missing *weight file* is not a failure here: `ensure_weights` downloads
+    it on first use, so this stays a cheap import probe (doctor runs it
+    before the app starts).
+    """
     try:
         import cv2  # noqa: F401
     except Exception as exc:  # pragma: no cover - depends on the install
@@ -275,15 +348,23 @@ def detector_available() -> tuple[bool, str]:
 class _YoloDetector:
     """Thin lazy wrapper so a missing torch never leaks out of `detect()`."""
 
-    def __init__(self, model_path: str | Path = "yolov8n.pt", *, conf: float = MIN_CONFIDENCE) -> None:
-        self.model_path = str(model_path)
+    def __init__(self, model_path: str | Path | None = None, *, conf: float = MIN_CONFIDENCE) -> None:
+        self.model_path = str(model_path or default_weights_path())
         self.conf = conf
         self._model = None
 
     def _ensure(self):
         if self._model is None:
+            # ultralytics writes its settings next to its config dir; point
+            # that at the user data dir so a read-only packaged-app CWD can
+            # never break first use.
+            from .. import config
+
+            os.environ.setdefault("YOLO_CONFIG_DIR", str(Path(config.user_data_dir()) / "yolo"))
             from ultralytics import YOLO
 
+            if self.model_path == str(default_weights_path()) and not Path(self.model_path).is_file():
+                ensure_weights()  # raises ReframeError (actionable) on failure
             self._model = YOLO(self.model_path)
         return self._model
 
@@ -389,12 +470,22 @@ def plan(
     if not ok:
         return CropTrack(samples=(), src_w=src_w, src_h=src_h, out_w=out_w, out_h=out_h,
                          status=STATUS_NO_DETECTOR, reason=reason, stride=stride)
+    # NOTE: the yolov8n.pt download is NOT done here. It happens in
+    # `_YoloDetector._ensure()` on the first real detection, so a mocked
+    # `detect` (unit tests) or an explicit custom `detector` never triggers a
+    # network call. A failed download raises ReframeError out of `detect()`
+    # and is mapped to STATUS_NO_DETECTOR below.
     if not Path(video).expanduser().is_file():
         return CropTrack(samples=(), src_w=src_w, src_h=src_h, out_w=out_w, out_h=out_h,
                          status=STATUS_NO_MEDIA, reason=f"video not found: {video}", stride=stride)
     try:
         raw = detect(video, out_w=out_w, out_h=out_h, stride=stride,
                      detection_height=detection_height, detector=detector)
+    except ReframeError as exc:
+        # A weights-download failure (or an unreadable video) is a detector
+        # problem, not a "nobody in the shot" problem — report it as such.
+        return CropTrack(samples=(), src_w=src_w, src_h=src_h, out_w=out_w, out_h=out_h,
+                         status=STATUS_NO_DETECTOR, reason=str(exc), stride=stride)
     except Exception as exc:  # pragma: no cover - depends on weights/GPU
         return CropTrack(samples=(), src_w=src_w, src_h=src_h, out_w=out_w, out_h=out_h,
                          status=STATUS_NO_SUBJECT, reason=str(exc), stride=stride)
@@ -427,8 +518,11 @@ def _read_track(path: Path) -> CropTrack | None:
         return None
 
 
-def yolo_weights_present(model_path: str | Path = "yolov8n.pt") -> bool:
-    """Weights are never bundled — report whether the user has them locally."""
-    p = Path(model_path).expanduser()
+def yolo_weights_present(model_path: str | Path | None = None) -> bool:
+    """Weights are never bundled — report whether they exist locally (the
+    default location is the user data dir, where `ensure_weights` writes).
+    A `yolo` CLI on PATH also counts: ultralytics resolves stock model ids
+    through its own cache in that case."""
+    p = Path(model_path if model_path is not None else default_weights_path()).expanduser()
     return p.is_file() or bool(shutil.which("yolo"))
 

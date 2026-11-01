@@ -79,8 +79,40 @@ for _pkg in ("webview", "clr", "pythonnet", "PyQt5", "PyQt6", "PySide2", "PySide
         else:
             _hidden += collect_submodules(_pkg)
 
-# Optional heavy extras (ASR, reframe) are *not* bundled: the app works without
-# them and the doctor screen explains what to install.
+# The AI extras ARE bundled now. The old policy ("the app works without them
+# and doctor tells you what to pip install") was dead code in a packaged
+# onedir install: there is no pip, no venv, no site-packages the user can
+# touch — every "pip install reelforge[align|diarize|clean|reframe]" hint was
+# impossible to follow, so the four features were permanently missing from
+# every installed copy. Weights are still first-run downloads (see the header
+# note and reelforge.spec): this collects code, not model files.
+for _pkg in (
+    "torch",
+    "torchaudio",
+    "torchvision",
+    "transformers",
+    "safetensors",
+    "ctranslate2",
+    "faster_whisper",
+    "whisperx",
+    "pyannote.audio",
+    "pyannote.core",
+    "pyannote.database",
+    "asteroid",
+    "midas",
+    "ultralytics",
+    "df",
+    "soundfile",
+    "scipy",
+    "numba",
+    "librosa",
+):
+    if _installed(_pkg):
+        print(f"[reelforge-gui.spec] collecting {_pkg}")
+        _d, _b, _h = collect_all(_pkg)
+        _datas += _d
+        _binaries += _b
+        _hidden += _h
 
 a = Analysis(
     # A launcher outside the package: see packaging/entry_desktop.py for why.
@@ -91,6 +123,10 @@ a = Analysis(
     hiddenimports=_hidden,
     hookspath=[],
     runtime_hooks=[],
+    # matplotlib stays excluded: verified empirically (2026-10-31) that
+    # ultralytics 8.4 imports AND runs predict() without it — it is only
+    # needed if you pass save=True / plotting kwargs, which ReelForge never
+    # does (it reads res.boxes only).
     excludes=[
         "matplotlib",
         "IPython",

@@ -208,6 +208,7 @@ class Wav2Vec2Aligner:
         self.log = log
         self._model = None
         self._processor = None
+        self._vocab: dict[str, int] = {}
 
     # -- availability -----------------------------------------------------
     @staticmethod
@@ -231,8 +232,48 @@ class Wav2Vec2Aligner:
         if self.device:
             self._model = self._model.to(self.device)
         self._model.eval()
+        self._vocab = self._build_vocab()
         if self.log:
-            self.log(f"alignment model loaded: {self.model_id}")
+            self.log(f"alignment model loaded: {self.model_id} "
+                     f"({len(self._vocab)} alignment tokens)")
+
+    def _build_vocab(self) -> dict[str, int]:
+        """char -> CTC token id from the loaded processor's vocabulary.
+
+        wav2vec2-base-960h's 32-class CTC space is *uppercase*: E=5, T=6,
+        ... Z=31, apostrophe=27, word boundary '|'=4, blank=0 — not
+        a=1..z=26. The old ASCII positional heuristic therefore never
+        matched real emissions and the "refined" timings were silently
+        left at their ASR estimates. Building the map from the tokenizer's
+        vocabulary (and storing both cases) is what makes forced
+        alignment actually precise; chars absent from the model vocab stay
+        absent so those words keep their ASR timing instead of faking a
+        refinement.
+        """
+        tok = getattr(self._processor, "tokenizer", self._processor)
+        vocab: dict[str, int] = {}
+        get_vocab = getattr(tok, "get_vocab", None)
+        if callable(get_vocab):
+            try:
+                vocab = {str(k): int(v) for k, v in get_vocab().items()}
+            except Exception:
+                vocab = {}
+        if not vocab:
+            t2i = getattr(tok, "token2id", None)
+            if isinstance(t2i, dict):
+                vocab = {str(k): int(v) for k, v in t2i.items()}
+        if not vocab:
+            i2t = getattr(tok, "id2token", None)
+            if isinstance(i2t, dict):
+                vocab = {str(ch): int(tid) for tid, ch in i2t.items()}
+        mapping: dict[str, int] = {}
+        for ch, tid in vocab.items():
+            if len(ch) != 1:
+                continue
+            mapping.setdefault(ch, tid)
+            mapping.setdefault(ch.upper(), tid)
+            mapping.setdefault(ch.lower(), tid)
+        return mapping
 
     # -- posteriors -------------------------------------------------------
     def emissions(self, audio_path: str | Path) -> tuple[list[int], float]:
@@ -262,7 +303,13 @@ class Wav2Vec2Aligner:
         language: str | None = None,
     ) -> tuple[list[Word], AlignmentReport]:
         frame_ids, frame_seconds = self.emissions(audio_path)
-        return align_with_emissions(words, frame_ids, frame_seconds, model=self.model_id)
+        # `__getitem__` raises KeyError for characters outside the model's
+        # single-letter vocab; `align_with_emissions` treats that as "unmatched"
+        # and keeps the original timing (no invented precision).
+        return align_with_emissions(
+            words, frame_ids, frame_seconds, model=self.model_id,
+            vocabulary=self._vocab.__getitem__,
+        )
 
 
 def align_with_emissions(

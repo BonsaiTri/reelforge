@@ -19,6 +19,14 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# NOTE: the check below diffs `sys.modules` against a *pre-import baseline*
+# rather than testing membership absolutely. PEP 420 namespace packages
+# (pyannote.*, shipped with `nspkg.pth` files) auto-register their top-level
+# namespace at interpreter STARTUP — before any reelforge import — so an
+# absolute `in sys.modules` test would false-positive on `pyannote` even
+# though ReelForge never imports it. Baseline-diffing measures exactly the
+# thing the gate is for: did importing the module/command pull in a heavy
+# optional stack?
 HEAVY = [
     "torch",
     "transformers",
@@ -43,13 +51,14 @@ code = cli.main(["--help"])
 
 MODULES_SCRIPT = """
 import json, sys
+base = set(sys.modules)
 sys.argv = ["reelforge"] + {argv!r}
 import reelforge.cli as cli
 try:
     code = cli.main(sys.argv[1:])
 except SystemExit as exc:
     code = exc.code or 0
-heavy = [m for m in {heavy!r} if m in sys.modules]
+heavy = [m for m in {heavy!r} if m in sys.modules and m not in base]
 print("RESULT " + json.dumps({{"code": code, "heavy": heavy}}))
 """
 
@@ -103,8 +112,9 @@ def test_import_reelforge_package_is_lazy():
     mods = ", ".join(ENGINE_MODULES)
     script = (
         "import json, sys; "
+        "base = set(sys.modules); "
         f"from reelforge.engine import {mods}; "
-        f"heavy = [m for m in {HEAVY!r} if m in sys.modules and m not in ('numpy', 'PIL')]; "
+        f"heavy = [m for m in {HEAVY!r} if m in sys.modules and m not in base and m not in ('numpy', 'PIL')]; "
         "print('RESULT ' + json.dumps(heavy))"
     )
     proc = subprocess.run([sys.executable, "-c", script], cwd=str(ROOT),
@@ -130,8 +140,9 @@ def test_engine_modules_import_without_optional_stacks():
     mods = ", ".join(ENGINE_MODULES)
     script = (
         "import json, sys; "
+        "base = set(sys.modules); "
         f"from reelforge.engine import {mods}; "
-        f"heavy = [m for m in {HEAVY!r} if m in sys.modules and m not in ('numpy', 'PIL')]; "
+        f"heavy = [m for m in {HEAVY!r} if m in sys.modules and m not in base and m not in ('numpy', 'PIL')]; "
         "print('RESULT ' + json.dumps(heavy))"
     )
     proc = subprocess.run([sys.executable, "-c", script], cwd=str(ROOT),

@@ -510,16 +510,52 @@ def _transcribe_backend_names() -> tuple[str, ...]:
 
 
 def _first_usable_backend() -> str:
-    """voxtral if torch is importable, else faster-whisper, else whisperx, else
-    voxtral anyway (so the error message tells the user what to install)."""
+    """The best backend that can actually run on this machine, in order:
+
+    * `voxtral` only when CUDA is available — the 4B model is impractically
+      slow on CPU (minutes per minute of audio), which is exactly the failure
+      mode auto-selection must not create. With the [align] extra installed
+      torch is importable on CPU-only boxes, so without this gate every
+      unflagged job silently picked the 4B model and crawled.
+    * `faster-whisper` (CTranslate2 int8) — fast on CPU, already cached in the
+      HF cache for `base`.
+    * `whisperx` (wraps faster-whisper; needed for diarization anyway).
+    * `voxtral` last, so the resulting error tells the user what to install.
+    """
     import importlib.util
 
-    if importlib.util.find_spec("torch") is not None:
-        return "voxtral"
+    def _spec(name: str) -> bool:
+        return importlib.util.find_spec(name) is not None
+
+    if _spec("torch"):
+        import torch  # heavy, but torch is present only in installs that run models
+
+        if torch.cuda.is_available():
+            return "voxtral"
     for name in ("faster_whisper", "whisperx"):
-        if importlib.util.find_spec(name) is not None:
+        if _spec(name):
             return "faster-whisper" if name == "faster_whisper" else "whisperx"
     return "voxtral"
+
+
+# Model ids the CTranslate2 backends actually accept (Whisper sizes, plus the
+# CTranslate2 community conversions). Anything else — most notably the
+# Voxtral HF name that is the CLI default — must be remapped, or
+# `WhisperModel("mistralai/Voxtral-...")` fails on first use.
+_WHISPER_MODEL_IDS = frozenset({
+    "tiny", "base", "small", "medium", "large",
+    "large-v1", "large-v2", "large-v3", "turbo", "turbo-v2",
+    "distil-large-v2", "distil-large-v3",
+})
+
+
+def _whisper_model_id(model: str | None, fallback: str) -> tuple[str, bool]:
+    """Resolve a model id for the CTranslate2 backends; (id, was_remapped)."""
+    if model:
+        base = model.split("/")[-1].lower()
+        if base in _WHISPER_MODEL_IDS:
+            return base, False
+    return fallback, bool(model)
 
 
 def make_backend_for_quality(
@@ -531,20 +567,18 @@ def make_backend_for_quality(
 ) -> TranscribeBackend:
     """Resolve `--asr-backend` / `--asr-quality` to a concrete backend.
 
-    `voxtral` is the default and only fully bundled backend. `faster-whisper`
-    and `whisperx` are optional extras; when the package is absent the
-    Voxtral backend is used and the reason is reported, never a hard crash.
+    `voxtral` is the default on CUDA installs; CPU-only installs auto-select
+    `faster-whisper` (see `_first_usable_backend`). When a backend package is
+    absent the Voxtral backend is used and the reason is reported, never a
+    hard crash.
     """
     s = _config.FeatureSettings.from_env()
     name = (backend_name or s.asr_backend or "auto").lower()
     q = (quality or s.asr_quality or "balanced").lower()
 
     if name in {"", "auto"}:
-        # Nothing chosen: pick the first backend that can actually run here.
-        # Voxtral is the default only when torch is present, otherwise a
-        # torch-less install (the desktop bundle ships CTranslate2, not torch)
-        # would fail every job with "needs PyTorch" while a working
-        # faster-whisper sat next to it unused.
+        # Nothing chosen: pick the first backend that can actually run here
+        # (CUDA-gated — see _first_usable_backend).
         name = _first_usable_backend()
         if name != "voxtral" and log:
             log(f"asr backend auto-selected: {name}")
@@ -564,7 +598,13 @@ def make_backend_for_quality(
             if log:
                 log(f"asr backend '{name}' selected")
             # Both wrap Whisper (CTranslate2 / faster-whisper inside whisperx).
-            model_id = model or ("base" if name == "faster-whisper" else "small")
+            # The CLI default model id is the Voxtral HF name — remap it to a
+            # real Whisper size, otherwise WhisperModel() fails on first use.
+            model_id, remapped = _whisper_model_id(
+                model, "base" if name == "faster-whisper" else "small"
+            )
+            if remapped and log:
+                log(f"asr model '{model}' is not a Whisper id — using '{model_id}' for {name}")
             return _WhisperCTranslateBackend(model_id, name=name, log=log)
 
     return make_backend(model, quality=q)

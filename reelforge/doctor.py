@@ -170,32 +170,83 @@ def check_asr() -> list[Check]:
                 f"torch={'yes' if _module('torch') else 'no'})",
             )
         )
-    if _module("torchaudio") or _module("ctc_forced_aligner") or _module("whisperx"):
-        out.append(Check("align", OK, "word alignment available"))
+    # align: the forced aligner is Wav2Vec2Aligner (engine/alignment.py) —
+    # it needs torch + transformers (CTC Viterbi over wav2vec2 emissions),
+    # not torchaudio or any `ctc_forced_aligner` package (which never existed).
+    align_parts = []
+    for name, pip_name in (("torch", "torch"), ("transformers", "transformers"), ("soundfile", "soundfile")):
+        if not _module(name):
+            align_parts.append(pip_name)
+    if align_parts:
+        out.append(
+            Check(
+                "align",
+                DEGRADED,
+                f"no forced aligner ({' + '.join(align_parts)} missing); using ASR timestamps. "
+                "Fix: pip install 'reelforge[align]'",
+            )
+        )
     else:
-        out.append(Check("align", DEGRADED, "no forced aligner; using ASR timestamps"))
-    out.append(
-        Check(
-            "diarize",
-            OK if _module("whisperx") else MISSING,
-            "whisperx" if _module("whisperx") else "whisperx not importable",
+        model_cached = _hf_model_present("facebook/wav2vec2-base-960h")
+        note = "" if model_cached else " (model auto-downloads on first use, ~1.1 GB)"
+        out.append(Check("align", OK, f"Wav2Vec2 forced alignment (CTC Viterbi){note}"))
+    # diarize: whisperx is importable, but the pyannote speaker model is
+    # GATED on the Hugging Face hub — without a token it can never run.
+    if _module("whisperx"):
+        if os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_TOKEN"):
+            out.append(Check("diarize", OK, "whisperx + HF token (pyannote speaker-diarization-3.1)"))
+        else:
+            out.append(
+                Check(
+                    "diarize",
+                    DEGRADED,
+                    "whisperx installed, but no HF_TOKEN: the pyannote speaker model is "
+                    "gated on the Hugging Face hub. Set HF_TOKEN (or HUGGINGFACE_TOKEN) "
+                    "after accepting the pyannote/speaker-diarization-3.1 license.",
+                )
+            )
+    else:
+        out.append(
+            Check("diarize", MISSING, "whisperx not importable. Fix: pip install 'reelforge[diarize]'")
         )
-    )
-    out.append(
-        Check(
-            "clean",
-            OK if _module("df.enhance") or _module("deepfilternet") else MISSING,
-            "DeepFilterNet" if _module("df.enhance") or _module("deepfilternet") else "DeepFilterNet not installed",
+    # clean: DeepFilterNet via the `df` python API (not an external binary).
+    if _module("df.enhance"):
+        out.append(Check("clean", OK, "DeepFilterNet (df.enhance, models ship with the package)"))
+    else:
+        out.append(
+            Check("clean", MISSING, "DeepFilterNet not installed. Fix: pip install 'reelforge[clean]'")
         )
-    )
-    out.append(
-        Check(
-            "reframe",
-            OK if _module("ultralytics") else MISSING,
-            "ultralytics" if _module("ultralytics") else "ultralytics (YOLO) not installed",
+    # reframe: ultralytics import + weight presence (auto-download on first use).
+    if _module("ultralytics"):
+        from .engine import reframe  # local import: keeps startup cheap
+
+        if reframe.yolo_weights_present():
+            out.append(Check("reframe", OK, f"ultralytics (YOLO) + {reframe.DEFAULT_WEIGHTS_FILENAME}"))
+        else:
+            out.append(
+                Check(
+                    "reframe",
+                    OK,
+                    f"ultralytics (YOLO); {reframe.DEFAULT_WEIGHTS_FILENAME} auto-downloads "
+                    f"on first use (~6 MB) into {reframe.default_weights_path().parent}",
+                )
+            )
+    else:
+        out.append(
+            Check("reframe", MISSING, "ultralytics (YOLO) not installed. Fix: pip install 'reelforge[reframe]'")
         )
-    )
     return out
+
+
+def _hf_model_present(repo_id: str) -> bool:
+    """True when a HF repo's weights are already in the local cache (fast,
+    offline check — used to announce first-use cost up front; never a
+    network call). Mirrors the layout VoxtralTranscriber probes."""
+    from . import config  # local import: keeps startup cheap
+
+    hub = config.default_hf_cache() / f"models--{repo_id.replace('/', '--')}"
+    snaps = hub / "snapshots"
+    return snaps.is_dir() and any(snaps.iterdir())
 
 
 def check_llm() -> Check:

@@ -113,15 +113,22 @@ def clean_audio(
     api = _python_api()
     try:
         if api is not None:  # pragma: no cover - optional dependency
+            import torch
             import soundfile as sf
+            from df.io import resample
 
             enhance, init_df = api
             model, state, _ = init_df()
             noisy, rate = sf.read(str(audio), dtype="float32", always_2d=False)
             if rate != NORMALIZED_SAMPLE_RATE:
                 raise CleanError(f"DeepFilterNet got {rate} Hz audio")
-            enhanced = enhance(model, state, noisy)
-            sf.write(str(out), enhanced, NORMALIZED_SAMPLE_RATE, subtype="PCM_16")
+            # The DF `enhance` API takes/returns torch Tensors of shape [C, T]
+            # at its native 48 kHz, so resample 16 kHz -> 48 kHz, denoise,
+            # then resample back to the normalized rate.
+            t = torch.from_numpy(noisy).unsqueeze(0)
+            enhanced = enhance(model, state, resample(t, rate, 48000))
+            enhanced = resample(enhanced, 48000, rate)
+            sf.write(str(out), enhanced.cpu().numpy().squeeze(0), NORMALIZED_SAMPLE_RATE, subtype="PCM_16")
         else:
             exe = shutil.which("deep-filter") or shutil.which("deepFilter")
             if not exe:
