@@ -127,6 +127,10 @@ packaging + CI). Feature phases after that:
 | F2 | TTS voiceover + music ducking |
 | F4 | review UI, `.otio` / OpenReel export (job API shipped in Phase D) |
 
+The single-prompt generator path (script -> voice -> shot list -> artifacts -> post,
+phases K0-K11) is specified in [PLAN-GENERATOR.md](PLAN-GENERATOR.md); it subsumes F2
+into a full generation pipeline and reuses every stage in §2 from `spine` onward.
+
 Shipped beyond the original A–E plan: F (lazy LLM discovery), G (HyperFrames
 overlays), H (diarization + denoise), I (auto-reframe), J (asset library).
 
