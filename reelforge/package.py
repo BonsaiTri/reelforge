@@ -53,9 +53,16 @@ VERSION = _read_version()
 # Static FFmpeg builds: Windows and Linux have portable archives; macOS has no
 # official static build, so the .app expects a system FFmpeg (Homebrew) and the
 # doctor explains it.
+# Pinned to a specific BtbN autobuild (the one the moving `latest` tag
+# pointed at when this was written) so rebuilds of the installer pull the
+# same FFmpeg. BtbN tags each asset with its exact ffmpeg commit
+# (N-128352 = commit ec887b13a8); bump both URLs together to a newer
+# autobuild tag, or override per-run with REELFORGE_FFMPEG_URL.
+_FFMPEG_BUILD = "autobuild-2026-11-03-12-50"
+_FFMPEG_TAG = "ffmpeg-N-128352-gec887b13a8"
 FFMPEG_URLS = {
-    "win32": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
-    "linux": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz",
+    "win32": f"https://github.com/BtbN/FFmpeg-Builds/releases/download/{_FFMPEG_BUILD}/{_FFMPEG_TAG}-win64-gpl.zip",
+    "linux": f"https://github.com/BtbN/FFmpeg-Builds/releases/download/{_FFMPEG_BUILD}/{_FFMPEG_TAG}-linux64-gpl.tar.xz",
 }
 
 
@@ -93,7 +100,10 @@ def kill_stale_app() -> None:
     if os.name == "nt":
         subprocess.run(["taskkill", "/F", "/T", "/IM", name], capture_output=True)
     else:
-        subprocess.run(["pkill", "-f", name], capture_output=True)
+        # -x matches the exact process name, not the full command line: `pkill -f
+        # ReelForge` would also kill an unrelated process that merely mentions
+        # ReelForge in its argv (an editor, a test harness, ...).
+        subprocess.run(["pkill", "-x", name], capture_output=True)
 
 
 def run(cmd: list[str], **kw) -> None:
@@ -338,7 +348,9 @@ def fetch_ffmpeg(dest: Path | None = None) -> Path:
     no separate FFmpeg install. Skipped (with a warning) on macOS, which has no
     portable static build."""
     key = "win32" if os.name == "nt" else sys.platform
-    url = FFMPEG_URLS.get(key)
+    # The default `latest` tag floats; REELFORGE_FFMPEG_URL pins an exact build
+    # for reproducible installers (e.g. a specific BtbN release asset URL).
+    url = os.environ.get("REELFORGE_FFMPEG_URL", FFMPEG_URLS.get(key))
     if url is None:
         log(f"no portable FFmpeg for {sys.platform}; the app will use the system build")
         return Path()

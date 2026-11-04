@@ -179,12 +179,14 @@ class LocalServer:
         import uvicorn
 
         self.host = host
-        self.port = port or pick_port(host)
-        self.url = f"http://{host}:{self.port}/"
+        # An explicit port is honoured; None lets the OS pick (uvicorn binds 0).
+        # We do NOT resolve the port ourselves: a check-then-bind race would let
+        # another process grab the port between our probe and uvicorn's bind.
+        self.port = port
         config = uvicorn.Config(
             app,
             host=host,
-            port=self.port,
+            port=port or 0,
             log_level=os.environ.get("REELFORGE_LOG_LEVEL", "warning"),
             access_log=False,
         )
@@ -193,8 +195,36 @@ class LocalServer:
             target=self._server.run, name="reelforge-desktop", daemon=True
         )
 
+    @property
+    def url(self) -> str:
+        """The bound URL; `port` is resolved by `start()` once uvicorn binds."""
+        if self.port is None:
+            raise DesktopError("server not started yet (no bound port)")
+        return f"http://{self.host}:{self.port}/"
+
+    def _wait_bound(self, *, timeout: float = 30.0) -> None:
+        """Resolve `self.port` from uvicorn's actually-bound socket.
+
+        The OS assigns the ephemeral port exactly once, inside uvicorn's own
+        bind, so there is no window in which another process can take it.
+        """
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not self._thread.is_alive() and self.port is None:
+                raise DesktopError("uvicorn exited before binding a socket")
+            try:
+                sockets = self._server.servers[0].sockets
+                if sockets:
+                    self.port = int(sockets[0].getsockname()[1])
+                    return
+            except (AttributeError, IndexError):
+                pass
+            time.sleep(0.01)
+        raise DesktopError("uvicorn never bound a socket")
+
     def start(self, *, timeout: float = 30.0) -> "LocalServer":
         self._thread.start()
+        self._wait_bound(timeout=timeout)
         wait_until_ready(self.url, timeout=timeout)
         return self
 

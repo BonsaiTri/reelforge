@@ -153,10 +153,16 @@ def cut_clip(
 def concat(parts: list[Path], out: Path) -> Path:
     listing = out.with_suffix(".txt")
     listing.write_text("".join(f"file '{p.as_posix()}'\n" for p in parts))
-    ff.ffmpeg(
-        ["-f", "concat", "-safe", "0", "-i", listing, "-c", "copy", "-movflags", "+faststart", out],
-        loglevel="warning",
-    )
+    try:
+        ff.ffmpeg(
+            ["-f", "concat", "-safe", "0", "-i", listing, "-c", "copy", "-movflags", "+faststart", out],
+            loglevel="warning",
+        )
+    finally:
+        # Build scratch: the concat listing is removed once the mux is done so
+        # it doesn't linger in the work dir (or shadow `out` on a later render
+        # that reuses the same output name).
+        listing.unlink(missing_ok=True)
     return out
 
 

@@ -42,6 +42,11 @@ jobs:
       - name: Build wheel + sdist
         run: uv build
 
+      - name: "Wheel contains runtime data (UI + presets)"
+        # `uv build` succeeds even when data files are missing from the wheel;
+        # a missing index.html once shipped a blank GUI page. Gate it here.
+        run: uv run python -c "import glob,zipfile; ws=glob.glob('dist/*.whl'); assert ws,'no wheel built'; n=set(zipfile.ZipFile(ws[0]).namelist()); assert any(x=='reelforge/web/ui/index.html' for x in n),'wheel missing reelforge/web/ui/index.html'; assert any(x.startswith('reelforge/presets/') and x.endswith('.json') for x in n),'wheel missing reelforge/presets/*.json'; print('wheel runtime data ok')"
+
       - name: Build PyInstaller onedir
         run: |
           uv pip install pyinstaller

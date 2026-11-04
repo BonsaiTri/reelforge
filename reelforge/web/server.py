@@ -33,6 +33,7 @@ from ..pipeline import Cancelled, PipelineError
 
 _CHUNK = 1 << 20
 _TRUE = {"1", "true", "True", "yes", "on"}
+_FALSE = {"0", "false", "False", "no", "off"}
 _ALLOWED_EXT = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".ts", ".m2ts", ".mpg", ".mpeg"}
 
 
@@ -248,9 +249,35 @@ def _route_progress(stage: str, msg: str) -> None:
             del job.log[: len(job.log) - 500]
 
 
-def _validate_form(mode: str | None, target: str | None, retain: str | None, crf: str | None) -> None:
+def _validate_form(
+    mode: str | None,
+    target: str | None,
+    retain: str | None,
+    crf: str | None,
+    preset: str | None = None,
+    profile: str | None = None,
+    aspect: str | None = None,
+    subtitle_engine: str | None = None,
+    asr_backend: str | None = None,
+    asr_quality: str | None = None,
+    no_captions: str | None = None,
+    dry_run: str | None = None,
+    auto_reframe: str | None = None,
+    clean_audio: str | None = None,
+    diarize: str | None = None,
+) -> None:
     if mode not in (None, "short", "longform"):
         raise HTTPException(400, f"mode must be short or longform, got {mode!r}")
+    if preset:
+        # Style.load would happily treat a path-like value as a file and
+        # parse it as a style preset: whitelist bundled preset names.
+        from ..engine.captions import PRESET_DIR
+
+        available = sorted(q.stem for q in PRESET_DIR.glob("*.json"))
+        if preset not in available:
+            raise HTTPException(
+                400, f"unknown preset: {preset!r} (available: {', '.join(available)})"
+            )
     for name, raw, lo, hi in (
         ("target", target, 0.0, 3600.0),
         ("retain", retain, 0.0, 1.0),
@@ -264,6 +291,38 @@ def _validate_form(mode: str | None, target: str | None, retain: str | None, crf
             raise HTTPException(400, f"{name} must be a number")
         if not (lo < v <= hi if name != "crf" else 0 <= v <= hi):
             raise HTTPException(400, f"{name} out of range")
+    # Enum-typed fields: reject unknown values here with a 400 instead of
+    # letting a bogus backend/engine/profile fail deep inside the pipeline.
+    from ..cli import ASPECTS, PROFILES
+    from ..config import ASR_BACKENDS, ASR_QUALITIES, SUBTITLE_ENGINES
+
+    for name, value, allowed in (
+        ("profile", profile, PROFILES),
+        ("aspect", aspect, ASPECTS),
+        ("subtitle_engine", subtitle_engine, SUBTITLE_ENGINES),
+        ("asr_backend", asr_backend, ASR_BACKENDS),
+        ("asr_quality", asr_quality, ASR_QUALITIES),
+    ):
+        if value is None or value == "":
+            continue
+        if value not in allowed:
+            raise HTTPException(
+                400, f"invalid {name}: {value!r} (expected one of {', '.join(allowed)})"
+            )
+    # Boolean switches: the GUI sends "1"/"true" and "0"/"false"; reject
+    # anything that isn't a recognizable spelling.
+    for name, value in (
+        ("no_captions", no_captions),
+        ("dry_run", dry_run),
+        ("auto_reframe", auto_reframe),
+        ("clean_audio", clean_audio),
+        ("diarize", diarize),
+    ):
+        # An empty string means "unset" (clients other than the GUI may omit
+        # the value as "" rather than not sending the field at all).
+        if value is None or value == "" or value in _TRUE or value in _FALSE:
+            continue
+        raise HTTPException(400, f"{name} must be a true/false switch, got {value!r}")
 
 
 def _worker(job: WebJob, registry: "JobRegistry") -> None:
@@ -478,7 +537,11 @@ def create_app(
     ) -> dict:
         if file.filename and Path(file.filename).suffix.lower() not in _ALLOWED_EXT:
             raise HTTPException(400, f"unsupported video extension: {file.filename!r}")
-        _validate_form(mode, target, retain, crf)
+        _validate_form(
+            mode, target, retain, crf, preset,
+            profile, aspect, subtitle_engine, asr_backend, asr_quality,
+            no_captions, dry_run, auto_reframe, clean_audio, diarize,
+        )
 
         # `mkdir(exist_ok=True)` on a short random id could silently adopt an
         # existing job directory and overwrite its input/manifest. Claim a fresh
@@ -614,7 +677,12 @@ def main(host: str | None = None, port: int | None = None) -> int:
             f"refusing to listen on {host!r}: the job API is unauthenticated "
             "and must stay on loopback (127.0.0.1 / localhost / ::1)"
         )
-    port = int(port or os.environ.get("REELFORGE_WEB_PORT", "8787"))
+    # `port or ...` would drop an explicit 0 (pick an ephemeral port) and fall
+    # back to the env default; only an unset port should consult the env.
+    if port is None:
+        port = int(os.environ.get("REELFORGE_WEB_PORT", "8787"))
+    else:
+        port = int(port)
     # Built here, not at import: `create_app()` owns a ThreadPoolExecutor, and a
     # module-level instance leaked that pool (never shut down) for every process
     # that merely imported the module — including the test suite.

@@ -60,6 +60,12 @@ jobs:
       - name: Install FFmpeg (macOS)
         if: runner.os == 'macOS'
         run: brew install ffmpeg
+      # The Windows runner ships no ffmpeg on PATH; the smoke-clip gate below
+      # invokes bare `ffmpeg` to synthesize the test input, so install it here
+      # (the bundle's own staged FFmpeg is not on the runner PATH).
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y
 
       - name: Sync dependencies (web + desktop + packaging)
         run: uv sync --extra web --extra desktop --extra package --extra dev

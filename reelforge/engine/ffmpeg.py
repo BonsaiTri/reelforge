@@ -191,4 +191,12 @@ def ffprobe(path: str | Path) -> dict:
         ],
         timeout=PROBE_TIMEOUT,
     )
-    return json.loads(proc.stdout or "{}")
+    try:
+        return json.loads(proc.stdout or "{}")
+    except ValueError as exc:
+        # ffprobe exited 0 but emitted truncated/malformed JSON (e.g. a probe
+        # killed mid-write): surface a real FFError instead of a raw
+        # JSONDecodeError deep in the pipeline.
+        raise FFError(
+            f"ffprobe returned no parseable JSON for {path}: {exc}"
+        ) from exc

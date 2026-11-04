@@ -140,7 +140,18 @@ def clean_audio(
             if proc.returncode != 0:
                 tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-5:]
                 return CleanReport(STATUS_FAILED, audio, reason="deep-filter failed: " + " | ".join(tail))
+            # The CLI names its output `<stem>_DeepFilterNet<N>.wav`; the exact
+            # suffix varies by DeepFilterNet version. Prefer the expected name,
+            # else adopt the most recently written wav in the dir (excluding the
+            # input) so a version bump doesn't read as "no usable output".
             produced = out.parent / f"{audio.stem}_DeepFilterNet3.wav"
+            if not produced.is_file():
+                candidates = [
+                    p for p in out.parent.glob("*.wav")
+                    if p.is_file() and p != audio and p != out
+                ]
+                if candidates:
+                    produced = max(candidates, key=lambda p: p.stat().st_mtime)
             if produced.is_file() and produced != out:
                 shutil.move(str(produced), str(out))
     except subprocess.TimeoutExpired:

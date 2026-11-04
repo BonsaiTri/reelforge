@@ -238,24 +238,31 @@ class MLXTranscriber:
 # --------------------------------------------------------------------------
 # Voxtral backend (Transformers) — default
 # --------------------------------------------------------------------------
-def _read_audio(path: Path) -> "tuple":  # (samples: list[int], samplerate: int)
+def _read_audio(path: Path) -> "tuple":  # (samples: np.ndarray int16, samplerate: int)
     """Read 16 kHz mono audio via soundfile, falling back to the stdlib wave
-    module (pipeline audio is always 16 kHz mono PCM)."""
+    module (pipeline audio is always 16 kHz mono PCM). Returns a numpy array
+    - a Python list of ~25M ints is about a gigabyte of garbage for 26
+    minutes of audio, and every consumer below wants an array anyway."""
     try:
         import soundfile as sf
 
         data, rate = sf.read(path, dtype="int16", always_2d=False)
-        return [int(x) for x in data], int(rate)
+        return np.asarray(data, dtype=np.int16), int(rate)
     except (ImportError, OSError):
         with wave.open(str(path)) as w:
             frames = w.readframes(w.getnframes())
-            data = list(int.from_bytes(frames[i : i + 2], "little", signed=True) for i in range(0, len(frames) - 1, 2))
+            data = np.frombuffer(frames[: len(frames) - len(frames) % 2], dtype=np.int16, count=-1)
             return data, w.getframerate()
 
 
-# A timestamp token emitted by the realtime model: "[1.234]" optionally
-# followed by a unit ("1.234s"). Anything else is a word token.
-_TS = re.compile(r"\[?([0-9]{1,4}(?:\.[0-9]{1,3})?)\s*(?:s|sec|secs|seconds)?\]?")
+# Timestamps the realtime model can emit:
+#   "[12.34]"  - bracketed token (the model's native form)
+#   "12.34s"   - number plus explicit unit, as one token
+# A bare number is a *word* (a spoken year, a count): treating it as a
+# timestamp would swallow it and pin the next word at start=2025.0,
+# corrupting every later timing.
+_TS_BRACKET = re.compile(r"([0-9]{1,4}(?:\.[0-9]{1,3})?)")
+_TS_UNIT = re.compile(r"([0-9]{1,4}(?:\.[0-9]{1,3})?)(?:s|sec|secs|seconds)\b")
 
 
 def _parse_voxtral_text(text: str, duration: float) -> list[Word]:
@@ -268,11 +275,14 @@ def _parse_voxtral_text(text: str, duration: float) -> list[Word]:
     raw: list[Word] = []
     for tok in tokens:
         if tok.startswith("["):
-            m = _TS.fullmatch(tok.strip("[]"))
+            m = _TS_BRACKET.fullmatch(tok.strip("[]"))
             if m:
-                pending = float(m.group(1))
+                t = float(m.group(1))
+                # A timestamp beyond the end of the window is not a timestamp.
+                if duration <= 0 or t < duration:
+                    pending = t
             continue
-        m = _TS.fullmatch(tok)
+        m = _TS_UNIT.fullmatch(tok)
         if m:
             pending = float(m.group(1))
             continue
@@ -315,6 +325,21 @@ def _parse_voxtral_text(text: str, duration: float) -> list[Word]:
         out.append(replace(w, start=start, end=end, provenance="estimated"))
         prev_end = max(prev_end, end)
     return repair_words(out)
+
+
+# One encoder pass covers at most this much audio; longer input is split
+# into windows (see VoxtralTranscriber._generate_window).
+_VOXTRAL_WINDOW_SECONDS = 60.0
+
+
+def _voxtral_windows(audio: "np.ndarray", rate: int):
+    """(offset_seconds, window) pairs, at most _VOXTRAL_WINDOW_SECONDS each;
+    short audio is a single window."""
+    step = int(_VOXTRAL_WINDOW_SECONDS * rate)
+    for i in range(0, len(audio), step):
+        window = audio[i : i + step]
+        if window.size:
+            yield i / rate, window
 
 
 class VoxtralTranscriber:
@@ -392,7 +417,12 @@ class VoxtralTranscriber:
                 "  uv sync --extra asr   (or: uv pip install reelforge[asr])"
             ) from exc
 
-        dev = self.device or ("auto")
+        dev = self.device or "auto"
+        if dev == "auto":
+            # "auto" passed to .to() below would silently fall back to CPU -
+            # exactly the GPU machines that chose Voxtral. Resolve it here,
+            # where we can confirm CUDA.
+            dev = "cuda" if torch.cuda.is_available() else "cpu"
         quantize = self.resolved_dtype() == "int8"
         dtype = {
             "float32": torch.float32,
@@ -432,11 +462,10 @@ class VoxtralTranscriber:
                 "If the weights already exist, make sure they are under "
                 f"{self.hf_cache} (set REELFORGE_HF_CACHE to override)."
             ) from exc
-        if dev != "auto":
-            try:
-                self._model = self._model.to(dev)
-            except Exception as exc:
-                raise TranscribeError(f"Could not move model to device '{dev}': {exc}") from exc
+        try:
+            self._model = self._model.to(dev)
+        except Exception as exc:
+            raise TranscribeError(f"Could not move model to device '{dev}': {exc}") from exc
         if quantize:
             # `balanced`: CPU-quantized weights keep a 4B model usable on a
             # 4-core machine without a GPU.
@@ -458,6 +487,27 @@ class VoxtralTranscriber:
         except Exception:
             return "cpu"
 
+    # -- windowed generation ------------------------------------------------
+    def _generate_window(self, window: "np.ndarray", rate: int, offset: float) -> list[Word]:
+        """Transcribe one audio window and shift its words to absolute time."""
+        import torch
+
+        window_dur = len(window) / rate
+        inputs = self._processor(window, sampling_rate=rate, return_tensors="pt")
+        inputs = {k: v.to(self._model.device) for k, v in inputs.items() if torch.is_tensor(v)}
+        n_in = int(inputs.get("input_ids", torch.zeros((1, 0), dtype=torch.long)).shape[-1])
+        # Output cadence is ~12.5 tokens per second of audio: 2x headroom,
+        # 1k floor, 32k cap (the old fixed 4096 silently truncated anything
+        # past ~5.5 minutes).
+        max_new = min(32768, max(1024, int(window_dur * 25.0)))
+        with torch.inference_mode():
+            gen = self._model.generate(**inputs, max_new_tokens=max_new, do_sample=False)
+        new_ids = gen[0][n_in:]
+        decoded = self._processor.batch_decode(new_ids, skip_special_tokens=True)
+        text = decoded[0] if isinstance(decoded, (list, tuple)) else str(decoded)
+        words = _parse_voxtral_text(text, window_dur)
+        return [replace(w, start=w.start + offset, end=w.end + offset) for w in words]
+
     # -- transcribe ---------------------------------------------------------
     def transcribe(self, audio_path: Path, *, language: str | None = None) -> Transcript:
         self._ensure_loaded()
@@ -467,22 +517,20 @@ class VoxtralTranscriber:
 
         samples, rate = _read_audio(audio_path)
         dur = audio_seconds(audio_path) or (len(samples) / max(1, rate))
+        audio = np.asarray(samples, dtype=np.float32) / 32768.0
+        # The 4B encoder's activations scale with input length; one forward
+        # pass over the whole recording is what pushed multi-GB intermediate
+        # tensors (and VRAM OOM) on long audio. Chunk it, like the alignment
+        # module does.
         try:
-            audio = np.asarray(samples, dtype=np.float32) / 32768.0
-            inputs = self._processor(audio, sampling_rate=rate, return_tensors="pt")
-            inputs = {k: v.to(self._model.device) for k, v in inputs.items() if torch.is_tensor(v)}
-            n_in = int(inputs.get("input_ids", torch.zeros((1, 0), dtype=torch.long)).shape[-1])
-            with torch.inference_mode():
-                gen = self._model.generate(**inputs, max_new_tokens=4096, do_sample=False)
-            new_ids = gen[0][n_in:]
-            decoded = self._processor.batch_decode(new_ids, skip_special_tokens=True)
-            text = decoded[0] if isinstance(decoded, (list, tuple)) else str(decoded)
+            words: list[Word] = []
+            for offset, window in _voxtral_windows(audio, rate):
+                words.extend(self._generate_window(window, rate, offset))
         except TranscribeError:
             raise
         except Exception as exc:
             raise TranscribeError(f"Voxtral inference failed: {exc}") from exc
 
-        words = _parse_voxtral_text(text, dur)
         return Transcript(
             language=language or "en",
             duration=dur,
@@ -637,9 +685,11 @@ class _WhisperCTranslateBackend:
                 from faster_whisper import WhisperModel
 
                 self._model = WhisperModel(self.model_id, device=device, compute_type=compute)
+        detected: str | None = None
         if self.name == "whisperx":
             raw = self._model.transcribe(str(audio_path), language=language)
             words, segments = _normalise_whisperx(raw)
+            detected = str(raw.get("language") or "") or None
         else:
             # The pipeline already decoded and normalized to 16 kHz mono PCM;
             # handing the path over again re-decodes it through PyAV, which is
@@ -649,8 +699,9 @@ class _WhisperCTranslateBackend:
                 audio, language=language, word_timestamps=True
             )
             words, segments = _normalise_faster_whisper(list(segs), info)
+            detected = str(getattr(info, "language", None) or "") or None
         return Transcript(
-            language=language or "en",
+            language=language or detected or "en",
             duration=audio_seconds(audio_path),
             words=tuple(words),
             segments=tuple(segments),

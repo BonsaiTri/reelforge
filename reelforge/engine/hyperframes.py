@@ -177,8 +177,13 @@ def segments_from_cues(cues: Sequence) -> tuple[Segment, ...]:
 
 def _overlay_argv(cli: str, *, chrome: str, segment: Segment, style: str, width: int, height: int,
                   out: Path, spec: Path) -> list[str]:
+    parts = cli.split()
+    if parts and parts[0] == "npx":
+        # --yes: npx must not prompt to install the package (a prompt would
+        # hang until the per-segment timeout and the whole plan falls back).
+        parts = [parts[0], "--yes", *parts[1:]]
     return [
-        *cli.split(),
+        *parts,
         "render",
         "--input", str(spec),
         "--chrome", chrome,
@@ -190,6 +195,25 @@ def _overlay_argv(cli: str, *, chrome: str, segment: Segment, style: str, width:
         "--run-format", "webm",
         "--output", str(out),
     ]
+
+
+def _overlay_usable(out: Path) -> bool:
+    """A cached overlay is usable only if it exists, is non-trivial, and is a
+    decodable video. A size check alone misses a .webm truncated by an
+    interrupted render (the CLI writes `out` directly, not atomically)."""
+    if not Cache.hit(out, min_bytes=512):
+        return False
+    from . import ffmpeg as ff
+
+    try:
+        ff.ffprobe_bin()
+    except ff.FFError:
+        return True  # no probe available; trust the size check
+    try:
+        info = ff.ffprobe(out)
+    except Exception:
+        return False  # ffprobe could not decode it: treat as a cache miss
+    return any(s.get("codec_type") == "video" for s in (info.get("streams") or []))
 
 
 def render_segment(
@@ -210,7 +234,7 @@ def render_segment(
     # Name by content key only: the index made two identical segments write two
     # identical files, so dedupe never happened and the render compiled twice.
     out = d / f"{key}.webm"
-    if Cache.hit(out, min_bytes=512):
+    if _overlay_usable(out):
         return out
 
     spec = d / "segment.json"
@@ -222,11 +246,12 @@ def render_segment(
     )
     if runner is not None:  # injected in tests
         runner(argv, out)
-        if not Cache.hit(out, min_bytes=512):
+        if not _overlay_usable(out):
             raise HyperFramesError(f"hyperframes produced no usable overlay at {out}")
         return out
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL)
     except FileNotFoundError as exc:
         raise HyperFramesError(f"hyperframes CLI not runnable: {exc}") from exc
     except subprocess.TimeoutExpired as exc:
@@ -234,7 +259,7 @@ def render_segment(
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-6:]
         raise HyperFramesError("hyperframes failed (exit %d):\n%s" % (proc.returncode, "\n".join(tail)))
-    if not Cache.hit(out, min_bytes=512):
+    if not _overlay_usable(out):
         raise HyperFramesError(f"hyperframes produced no usable overlay at {out}")
     return out
 

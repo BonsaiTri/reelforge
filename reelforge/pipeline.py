@@ -556,7 +556,7 @@ def run_short(
             log(f"candidates {len(cands)} windows")
             if not cands:
                 raise PipelineError("no clip candidates — nothing to cut")
-            llm = llm or LLM()
+            llm = llm or LLM(llm_url=getattr(settings, "llm_url", None))
             edl = director.plan_short(
                 media=m,
                 candidates=cands,
@@ -693,7 +693,7 @@ def run_longform(
                     log(f"silence {len(silence)} dead-air span(s) ({overall:.0%} speech)")
                 else:
                     log(f"silence skipped (only {overall:.0%} speech)")
-            llm = llm or LLM()
+            llm = llm or LLM(llm_url=getattr(settings, "llm_url", None))
             edl = director.plan_longform(
                 media=m,
                 transcript=tr,

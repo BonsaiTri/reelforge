@@ -79,8 +79,11 @@ switch ($Target) {
     }
     "app-onefile" {
         Step "Building PyInstaller onefile app"
-        & uv run pyinstaller reelforge.spec --noconfirm --onefile
+        # onefile is selected inside the spec (PyInstaller rejects --onefile with a .spec).
+        $env:REELFORGE_ONEFILE = "1"
+        & uv run pyinstaller reelforge.spec --noconfirm
         if ($LASTEXITCODE -ne 0) { Write-Error "pyinstaller failed."; exit 1 }
+        Remove-Item Env:\REELFORGE_ONEFILE
         Step "Smoke test: --help"
         & .\dist\reelforge.exe --help
         if ($LASTEXITCODE -ne 0) { Write-Error "smoke test failed."; exit 1 }

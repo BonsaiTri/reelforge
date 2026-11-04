@@ -8,6 +8,7 @@ after a 1080p render costs minutes.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -70,7 +71,12 @@ class Edl:
 
     def save(self, path: str | Path) -> Path:
         p = Path(path).expanduser()
-        p.write_text(self.to_json())
+        p.parent.mkdir(parents=True, exist_ok=True)
+        # Atomic write: a crash mid-save must not leave a truncated JSON that
+        # Edl.load later chokes on (matches Cache.write_atomic_text).
+        tmp = p.with_suffix(p.suffix + ".tmp")
+        tmp.write_text(self.to_json())
+        os.replace(tmp, p)
         return p
 
     @classmethod
@@ -113,9 +119,13 @@ def from_obj(obj: dict, *, mode: str | None = None) -> Edl:
             raise ValueError(
                 f"clip {i}: end ({end:.2f}s) is past the end of the source ({src_duration:.2f}s)"
             )
+        # The planner may keep clips as short as 1.0 s after silence trimming
+        # (director.plan_longform filters at min(fmt.min_clip, 1.0)), so the
+        # validation must match that floor or valid plans are rejected.
         dur = end - start
-        if dur < min_clip:
-            raise ValueError(f"clip {i}: {dur:.2f}s is shorter than the {min_clip:g}s minimum")
+        floor = min(min_clip, 1.0)
+        if dur < floor:
+            raise ValueError(f"clip {i}: {dur:.2f}s is shorter than the {floor:g}s minimum")
         if dur > max_clip:
             raise ValueError(f"clip {i}: {dur:.1f}s is longer than the {max_clip:g}s maximum")
         clips.append(
@@ -151,6 +161,21 @@ def from_obj(obj: dict, *, mode: str | None = None) -> Edl:
             raise ValueError(
                 f"clips overlap: [{a.start:.2f}-{a.end:.2f}] and [{b.start:.2f}-{b.end:.2f}]"
             )
+
+    # Source-ordered formats (recap, longform) render chronologically. A
+    # non-chronological clip list is a plausible-but-wrong LLM edit, so reject
+    # it here -- before a render -- rather than letting it play out of order.
+    mode_eff = mode or str(obj.get("mode") or "short")
+    try:
+        from .format import FORMATS
+
+        fmt = FORMATS.get(mode_eff)
+        if fmt is not None and fmt.ordering == "source":
+            starts = [c.start for c in clips]
+            if starts != sorted(starts):
+                raise ValueError("clips must be in source (chronological) order for this format")
+    except ImportError:  # pragma: no cover
+        pass
 
     return Edl(
         source=source,

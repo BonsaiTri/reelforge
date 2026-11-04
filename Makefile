@@ -32,7 +32,8 @@ app:
 
 app-onefile:
 	uv pip install pyinstaller
-	uv run pyinstaller reelforge.spec --noconfirm --onefile
+	# onefile is selected inside the spec (PyInstaller rejects --onefile with a .spec).
+	REELFORGE_ONEFILE=1 uv run pyinstaller reelforge.spec --noconfirm
 
 # The desktop app: PyInstaller bundle + bundled FFmpeg, then self-test.
 desktop:

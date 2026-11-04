@@ -82,3 +82,42 @@ Verification:
 - Real 25.7-min media, local Qwen3.8-27B on :8000: `outline.plan` over 7 blocks — all `deg=False`, real cuts, 2 LLM chapters, 14.7 s. Production CLI dry-run (job-013): 7/7 blocks planned (q=2–4), **20 clips, 1281 s of 1541 s (83% retained), 5 LLM chapter titles** (before: 6 no-op 256.75 s clips, 100%, gist fallback).
 - **Settings sweep `build/sweep.sh`** (23 runs: 14 dry-run + 9 renders on the real media): **22/23 exit 0**. Dry-run group: target drives total (A1 t=60→76 s, A2 t=20→30 s), longform `--retain 0.5`→48% retained with 7 chapters, `--aspect 9:16`→EDL output 1080×1920, alignment coarse/fine, asr-quality fast, voxtral backend, no-captions, hyperframes subtitles, extra LLM note, explicit lang all plan cleanly. Render group: B1 baseline 72.8 MB h264 1920×1080 + aac, B2 no-captions, B3 9:16 auto-reframe → 1080×1920, B4 DeepFilterNet clean-audio, B5 crf=30 → 16.7 MB (vs 72.8 MB @ crf=18), B6 honest no-token diarize, B7 doc-clean preset, B8 vertical-short → 1080×1920, B9 ASR model override.
 - **A9 (`--asr-backend whisperx`) FAILS — honest, pre-existing third-party bug, unrelated to this work**: pyannote VAD checkpoint load under torch 2.8 default `torch.load(weights_only=True)` → `_pickle.UnpicklingError` (needs `weights_only=False` or a whisperx/pyannote upgrade). Default backend (faster-whisper) unaffected.
+
+## 2026-11-03 → 2026-11-04
+
+### Phase 12 — Improvement pass (three-delegate review + fixes) ✅
+Full re-review via three parallel read-only delegates (control flow / heavy engine / web+packaging+tests+CI) plus a live suite run. Baseline at start: **7 failed, 314 passed, 2 skipped** (regression vs Phase 10's all-green — env + 2 stale tests).
+
+**Test failures fixed (3 root causes):**
+1. `tests/unit/test_desktop_package.py` `test_all_is_scoped_to_this_host` — stale fake: returned a single `Path` from `make_linux_bundles` while `reelforge/package.py:630` does `artifacts.extend(...)` expecting a list. Fake now returns `[out]`.
+2. 5× `tests/test_captions.py` LayoutFits — environmental: `fc-match Helvetica` → NimbusSans substitute; `captions.resolve()` rejected it (filename lacks family name) and the top-level-only font globs missed the truetype/ subdirs → measurement fell back to approximation. `resolve()` now keeps the fc-match result as a `substitute` last resort (the ASS renderer resolves through the same fontconfig, so the substitute is what the user actually sees).
+3. `test_source_fallback_keeps_serving` — race: the test's fake `time.sleep` raised `Stop` on the *first* call, which lands inside `wait_until_ready()` before `webbrowser.open()`. Fake now raises only `if opened:`.
+
+**Critical product fixes (A–J):**
+- A. `transcribe.py` Voxtral `device="auto"` silently ran the 4B model on CPU on GPU machines (`.to("auto")` is a no-op). Now auto-resolves cuda/cpu and applies `.to(dev)` unconditionally.
+- B. `transcribe.py` Voxtral generated the whole recording in one call (`max_new_tokens=4096` fixed) → ~5.5 min silently truncated, VRAM OOM on long audio. Now 60-s windows (`_voxtral_windows`) with per-window budget `min(32768, max(1024, window_dur*25))` and word offsets shifted by the window start.
+- C. `transcribe.py` `_TS` ate bare numbers as timestamps: spoken "2025" vanished and the next word was pinned to start=2025.0. Bracketed form still parses (`_TS_BRACKET`, fullmatch); unbracketed now requires a `s|sec|secs|seconds` unit (`_TS_UNIT`). Out-of-range bracketed values ignored.
+- D. `transcribe.py` whisperx/faster-whisper detected language was discarded (always `language or "en"`). Now `language or detected or "en"`.
+- E. `transcribe.py` `_read_audio` returned `list[int]` (~1 GB for 26 min); now numpy int16.
+- F. `reframe.py` divided detection coords by `scale` even when the frame was *not* resized (scale ≥ 1, source < 540 px) → crop pulled toward top-left. Now divides only when resized.
+- G. `diarization.py` `model, meta = whisperx.load_model(...)` — installed whisperx returns one object, so diarization *always* raised TypeError. Removed (the pipeline loads its own ASR).
+- H. `diarization.py` cache read crashed on a truncated/invalid JSON file; now a cache miss.
+- I. `edl.py` `from_obj` rejected valid plans: planner legitimately keeps 1.0-s clips but `min_clip` (e.g. 3.0 recap) was enforced. Floor is now `min(min_clip, 1.0)`.
+- J. `web/server.py` `preset` form field: `Style.load` does `Path(str(name)).expanduser()` → `preset=/abs/path` was an **arbitrary file read**. Now validated against bundled preset stems (400 otherwise); CLI was already restricted.
+
+**Major fixes:**
+- `logging.py` warn/error never reached the log file in non-quiet runs (`console_only=not _quiet` skipped the file). Now `_emit` unconditionally mirrors to file.
+- `edl.py` `from_obj` enforces chronological order for `ordering == "source"` formats; `save()` is atomic (`os.replace` from `.tmp`).
+- `candidates.py` cache key ignored the transcript (a re-plan with new words reused stale candidates). Key now includes a sha256 transcript digest; cache version bumped.
+- `hyperframes.py` npx now gets `--yes` + `stdin=DEVNULL` (an interactive install prompt burned the 180-s per-segment timeout). Cached overlays are now ffprobe-verified (`_overlay_usable`) — a truncated `.webm` from an interrupted render is a cache miss, not a "hit".
+- `signals.py` motion loop: `try/finally proc.kill()` (a hung ffmpeg held the pipe across Ctrl+C).
+- `outline.py` `plan()`: sources < ~2 s produced zero blocks and failed deep with a misleading "no retained footage". Now an early `source is too short for long-form planning` error.
+- `commands.py` `cmd_render` dead `args.source` fallback branch removed.
+- `--llm` no longer mutates `os.environ`: `FeatureSettings.llm_url` field, `LLM(llm_url=...)` prepends an explicit provider, all call sites pass it through.
+- **onefile contradiction resolved** (Makefile/build.ps1 passed `--onefile` which PyInstaller *rejects* with a .spec; spec claimed the opposite). One mechanism: `REELFORGE_ONEFILE=1` env, matching `reelforge-gui.spec` and `package.py`.
+- `ci.yml`: wheel now gated for runtime data (`reelforge/web/ui/index.html` + `reelforge/presets/*.json`).
+- `web/server.py`: `--port 0` no longer swallowed by `port or env`; `/run` form now validates all enum fields (profile/aspect/subtitle_engine/asr_backends/asr_quality) and boolean spellings (400 with the allowed list).
+- `desktop.py` `pick_port` TOCTOU: uvicorn now binds itself (port 0) and `LocalServer._wait_bound()` reads the actually-bound socket — the OS assigns the port exactly once.
+- Hygiene: ffprobe JSON parse guarded (`engine/ffmpeg.py`); render concat listing unlinked in `finally`; `reframe.position_at` O(log n) via bisect; `scenes.py` docstring corrected (returns `[]`, not whole file); `logging.off_progress/off_stage` remove listeners; `audio_clean.py` CLI fallback globs for the produced `.wav` (suffix varies by DeepFilterNet version); `package.py` `kill_stale_app` uses `pkill -x` (was `-f`, could kill unrelated processes); `REELFORGE_FFMPEG_URL` env pins the exact FFmpeg build (default stays `latest`); `reelforge-gui.spec` plist version read from pyproject + `python_multipart` hidden imports; `gui-release.yml` Windows leg installs ffmpeg; `tests/test_web.py` +4 (invalid preset 400, traversal filename stays in work root, dry-run `has_video` false, worker-finally auto-prune).
+
+**Verification:** full suite **325 passed, 2 skipped, 0 failed** (was 7 failed / 314 passed). py_compile clean on all touched files.

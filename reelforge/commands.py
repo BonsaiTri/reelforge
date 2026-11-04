@@ -47,9 +47,10 @@ def _settings(args):
     if alignment in ("fine", "coarse"):
         kw["alignment_precision"] = alignment
     if getattr(args, "llm", None):
-        import os
-
-        os.environ["REELFORGE_LLM_URL"] = args.llm  # explicit wins over discovery
+        # Carry the explicit endpoint on the settings object (it is passed to
+        # LLM() at the call site) instead of mutating the process environment,
+        # which subprocesses and later from_env() calls would inherit invisibly.
+        kw["llm_url"] = args.llm
     return replace(s, **kw) if kw else s
 
 
@@ -466,7 +467,8 @@ def cmd_edit(args) -> int:
     if ctx.candidates is not None:
         _print_candidates(ctx.candidates)
 
-    llm = LLM()
+    settings = _settings(args)
+    llm = LLM(llm_url=settings.llm_url)
     t = _tick(f"director ({fmt.name})")
     if fmt.is_short:
         edl = director.plan_short(
@@ -556,8 +558,6 @@ def cmd_render(args) -> int:
     cache = Cache.default()
     edl = Edl.load(args.edl)
     src = Path(edl.source.get("path") or args.source or "").expanduser()
-    if not src.is_file() and args.source:
-        src = Path(args.source).expanduser()
     if not src.is_file():
         print(f"error: source not found: {src}", file=sys.stderr)
         return 1

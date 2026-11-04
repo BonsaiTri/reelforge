@@ -6,6 +6,7 @@ if the reel is bad you can usually see why here, before blaming the LLM.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -87,6 +88,20 @@ def _windows(scenes: list[tuple[float, float]], duration: float, min_len: float,
     return list(out.values())
 
 
+def _transcript_digest(transcript: Transcript) -> str:
+    """Content hash of the transcript *words*.
+
+    The cache key must fingerprint the words themselves, not the source audio:
+    the audio is unchanged when you swap --model / --asr-quality, but the words
+    (and the `text` / `speech` features computed from them) are not.
+    """
+    h = hashlib.sha256()
+    h.update(f"{transcript.language}|{transcript.model}|{transcript.backend}".encode("utf-8"))
+    for w in transcript.words:
+        h.update(f"{w.text}|{w.start:.3f}|{w.end:.3f}|{w.provenance}\0".encode("utf-8"))
+    return h.hexdigest()[:16]
+
+
 def build(
     *,
     signals: Signals,
@@ -110,7 +125,8 @@ def build(
             "max": max_len,
             "top": top,
             "src": source_digest,
-            "v": 2,
+            "tr": _transcript_digest(transcript),
+            "v": 3,
         },
     )
     out = d / "candidates.json"

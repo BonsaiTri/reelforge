@@ -15,7 +15,12 @@ def detect(
     min_scene: float = 0.6,
     fps: float = 10.0,
 ) -> list[tuple[float, float]]:
-    """Return [(start, end)] in seconds. Falls back to the whole file if none found."""
+    """Return [(start, end)] in seconds.
+
+    Returns [] when no cut is detected (a single static shot): the caller
+    (candidates._windows) still samples the whole file via its sliding grid,
+    so an empty list is handled downstream. An empty result is intentionally
+    not cached (see the min_bytes=3 below) so a re-run can retry detection."""
     d = cache.dir_for(
         "scenes",
         {"proxy": cache.digest_file(proxy), "thr": threshold, "min": min_scene, "v": 1},

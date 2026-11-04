@@ -329,7 +329,9 @@ def test_all_is_scoped_to_this_host(monkeypatch, tmp_path):
             calls.append(name)
             out = tmp_path / "art"
             out.write_text("x", encoding="utf-8")
-            return out
+            # make_linux_bundles returns a list (tarball + deb); the single
+            # fakes below extend() it into artifacts.
+            return [out] if name == "make_linux_bundles" else out
 
         return build
 
@@ -416,8 +418,11 @@ def test_source_fallback_keeps_serving(monkeypatch, tmp_path):
     class Stop(Exception):
         pass
 
+    # Raise only once the browser was opened: the first sleep happens inside
+    # wait_until_ready's readiness poll, before webbrowser.open is reached.
     def fake_sleep(_):
-        raise Stop
+        if opened:
+            raise Stop
 
     monkeypatch.setattr(desktop.time, "sleep", fake_sleep)
     with pytest.raises(Stop):

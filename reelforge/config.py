@@ -243,6 +243,9 @@ class FeatureSettings:
     reframe_stride: int = 15
     reframe_confidence: float = 0.25
     reframe_model: str | None = None
+    # Explicit LLM endpoint (--llm / $REELFORGE_LLM_URL), carried as a first-class
+    # setting instead of mutating the process environment.
+    llm_url: str | None = None
 
     @classmethod
     def from_env(cls) -> "FeatureSettings":
@@ -299,6 +302,7 @@ class FeatureSettings:
             reframe_stride=number("reframe_stride", 15, int),
             reframe_confidence=number("reframe_confidence", 0.25, float),
             reframe_model=text("reframe_model", "REELFORGE_REFRAME_MODEL", "") or None,
+            llm_url=text("llm_url", "REELFORGE_LLM_URL", "") or None,
         )
 
     def needs_fine_alignment(self) -> bool:

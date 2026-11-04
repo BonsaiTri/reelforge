@@ -364,3 +364,94 @@ def test_oversize_body_is_rejected_before_spooling(tmp_path, monkeypatch):
     r = client.post("/run", content=b"", headers=headers)
     assert r.status_code == 413
     assert "limit" in r.json()["detail"]
+
+
+def test_invalid_preset_rejected_before_spooling(tmp_path, monkeypatch):
+    """A preset that is not a bundled one must be a clean 400, not a 500 from
+    Style.load. (The old path-traversal: preset='/abs/path' read an arbitrary
+    file; it is now validated against the bundled preset stems.)"""
+    client = _client(tmp_path, monkeypatch)
+    r = client.post(
+        "/run",
+        files={"file": ("clip.mp4", b"x", "video/mp4")},
+        data={"mode": "short", "preset": "does-not-exist"},
+    )
+    assert r.status_code == 400, r.text
+    assert "preset" in r.json()["detail"]
+
+
+def test_traversal_filename_stays_inside_work_root(tmp_path, monkeypatch):
+    """An uploaded name containing ../ must not spool the file outside the
+    job directory. Only the suffix is taken from the client name."""
+    client = _client(tmp_path, monkeypatch)
+    r = client.post(
+        "/run",
+        files={"file": ("../evil.mp4", b"x", "video/mp4")},
+        data={"mode": "short"},
+    )
+    assert r.status_code == 200, r.text
+    job_dir = Path(r.json()["work_dir"])
+    assert job_dir.resolve().is_relative_to(tmp_path.resolve())
+    _wait_terminal(client, r.json()["id"])
+    inputs = list(job_dir.glob("input*"))
+    assert inputs, "expected a spooled input file in the job dir"
+    for p in inputs:
+        assert p.resolve().is_relative_to(job_dir.resolve())
+
+
+def test_dry_run_reports_no_video(tmp_path, monkeypatch):
+    """A dry-run job must not claim to have produced a video: has_video has to
+    be False even though the job completed."""
+
+    def fake_run(media, output, **kw):
+        output = Path(output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        edl_path = output.with_name(output.stem + ".edl.json")
+        edl_path.write_text(
+            json.dumps(
+                {
+                    "source": {"path": str(media), "duration": 1},
+                    "clips": [{"start": 0.0, "end": 1.0, "fit": "none"}],
+                    "output": {"aspect": "16:9"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        manifest = output.with_name("manifest.json")
+        manifest.write_text("{}")
+        if not kw.get("dry_run"):
+            output.write_bytes(b"fake-video")
+        return None, SimpleNamespace(edl=str(edl_path), manifest_path=str(manifest))
+
+    client = _client(tmp_path, monkeypatch)
+    monkeypatch.setattr(pipeline, "run", fake_run)
+    r = client.post(
+        "/run",
+        files={"file": ("clip.mp4", b"x", "video/mp4")},
+        data={"mode": "short", "dry_run": "1"},
+    )
+    assert r.status_code == 200, r.text
+    snap = _wait_terminal(client, r.json()["id"])
+    assert snap["status"] == "completed", snap
+    assert snap["has_video"] is False, snap
+
+
+def test_worker_finally_prunes_finished_jobs(tmp_path, monkeypatch):
+    """Pruning is a side effect of the worker finishing (registry.prune() in the
+    finally), not something that only happens if someone calls it by hand. With
+    keep=1, the two oldest finished job dirs must already be gone from disk."""
+    client = _client(tmp_path, monkeypatch)
+    registry = client.app.state.registry
+    registry.keep = 1
+    ids, dirs = [], {}
+    for _ in range(3):
+        r = client.post("/run", files={"file": ("clip.mp4", b"x", "video/mp4")}, data={"mode": "short"})
+        jid = r.json()["id"]
+        ids.append(jid)
+        dirs[jid] = Path(r.json()["work_dir"])
+        _wait_terminal(client, jid)
+    remaining = {j["id"] for j in client.get("/jobs").json()["jobs"]}
+    pruned = [i for i in ids if i not in remaining]
+    assert pruned, f"expected the worker to auto-prune; registry still holds {remaining}"
+    for i in pruned:
+        assert not dirs[i].exists(), f"pruned job dir {dirs[i]} still on disk"

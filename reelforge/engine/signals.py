@@ -131,16 +131,22 @@ def _motion_signals(proxy: Path, hz: float) -> tuple[np.ndarray, np.ndarray]:
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     assert proc.stdout is not None
     prev = None
-    while True:
-        buf = proc.stdout.read(frame_size)
-        if len(buf) < frame_size:
-            break
-        cur = np.frombuffer(buf, dtype=np.uint8).astype(np.float32)
-        bright.append(float(cur.mean()))
-        motion.append(0.0 if prev is None else float(np.abs(cur - prev).mean()))
-        prev = cur
-    proc.stdout.close()
-    proc.wait()
+    try:
+        while True:
+            buf = proc.stdout.read(frame_size)
+            if len(buf) < frame_size:
+                break
+            cur = np.frombuffer(buf, dtype=np.uint8).astype(np.float32)
+            bright.append(float(cur.mean()))
+            motion.append(0.0 if prev is None else float(np.abs(cur - prev).mean()))
+            prev = cur
+    finally:
+        # A hung ffmpeg would otherwise keep holding the pipe after a Ctrl+C
+        # (the first one only sets the cancel flag; the second raises here).
+        # proc.kill() is a no-op if it already exited cleanly.
+        proc.kill()
+        proc.stdout.close()
+        proc.wait()
 
     if not motion:
         return np.zeros(1, dtype=np.float32), np.zeros(1, dtype=np.float32)

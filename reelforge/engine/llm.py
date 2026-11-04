@@ -67,6 +67,7 @@ class LLM:
         timeout: float = 240.0,
         work_dir: str | Path | None = None,
         discover: bool | None = None,
+        llm_url: str | None = None,
     ) -> None:
         # Explicit providers win and disable discovery entirely (tests,
         # hermetic callers). Otherwise discovery runs on the first call.
@@ -74,6 +75,7 @@ class LLM:
         self.providers = providers or []
         self.timeout = timeout
         self.work_dir = Path(work_dir).expanduser() if work_dir else None
+        self.llm_url = llm_url
         # `discover=None` -> discover unless providers were injected;
         # `discover=True` -> always discover (used when a caller wants the
         # local endpoints even though it also passed a provider list);
@@ -109,6 +111,13 @@ class LLM:
             # poison available()'s liveness cache ("no LLM reachable").
             self.providers = discover_providers(self.work_dir)
             self._discovered = True
+            if self.llm_url:
+                # The settings-layer endpoint (--llm / $REELFORGE_LLM_URL) wins,
+                # with discovery's fallbacks still reachable behind it.
+                self.providers = [
+                    Provider(name="explicit", base_url=self.llm_url, timeout=240.0),
+                    *self.providers,
+                ]
 
     def invalidate_discovery(self) -> None:
         """Drop the cached endpoint (connection error on the active one)."""

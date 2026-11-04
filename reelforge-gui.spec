@@ -33,6 +33,21 @@ if os.path.isfile(_ROOT):
 print(f"[reelforge-gui.spec] root={_ROOT}")
 
 
+def _read_version() -> str:
+    """Single source of truth for the app version: pyproject.toml, so the
+    Info.plist, the wheel and `reelforge doctor` never drift apart."""
+    try:
+        for line in (os.path.join(_ROOT, "pyproject.toml")).open(encoding="utf-8"):
+            if line.startswith("version"):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return "0.0.0"
+
+
+_VERSION = _read_version()
+
+
 def _installed(name: str) -> bool:
     try:
         return importlib.util.find_spec(name) is not None
@@ -56,6 +71,11 @@ _binaries = []
 _hidden = [
     "reelforge.desktop",
     "reelforge.web.server",
+    # FastAPI parses the /run multipart upload through python-multipart; PyInstaller
+    # cannot see the runtime import, so the packaged GUI 500'd on every upload
+    # until this was listed.
+    "python_multipart",
+    "python_multipart.multipart",
     "uvicorn.logging",
     "uvicorn.loops.auto",
     "uvicorn.loops.asyncio",
@@ -187,7 +207,7 @@ if sys.platform == "darwin" and coll is not None:
         info_plist={
             "CFBundleName": "ReelForge",
             "CFBundleDisplayName": "ReelForge",
-            "CFBundleShortVersionString": "0.1.0",
+            "CFBundleShortVersionString": _VERSION,
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "11.0",
             # The app talks to localhost only; no network server entitlements

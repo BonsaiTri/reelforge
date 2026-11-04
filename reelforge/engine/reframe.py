@@ -19,6 +19,7 @@ ffmpeg evaluates per frame.
 
 from __future__ import annotations
 
+import bisect
 import json
 import math
 import os
@@ -209,8 +210,13 @@ def position_at(
     src_h: int,
     out_w: int,
     out_h: int,
+    ts: Sequence[float] | None = None,
 ) -> tuple[float, float]:
-    """Interpolate the subject path at `t` and convert to a clamped top-left."""
+    """Interpolate the subject path at `t` and convert to a clamped top-left.
+
+    `ts` (the sample times, precomputed by a caller that samples many points)
+    lets the segment lookup run in O(log n) instead of a linear scan per call.
+    """
     if not samples:
         return crop_top_left(src_w / 2.0, src_h / 2.0, src_w, src_h, out_w, out_h)
     if t <= samples[0].t:
@@ -218,14 +224,16 @@ def position_at(
     elif t >= samples[-1].t:
         cx, cy = samples[-1].cx, samples[-1].cy
     else:
-        cx, cy = samples[-1].cx, samples[-1].cy
-        for a, b in zip(samples, samples[1:]):
-            if a.t <= t <= b.t:
-                span = b.t - a.t
-                k = 0.0 if span <= 1e-9 else (t - a.t) / span
-                cx = a.cx + (b.cx - a.cx) * k
-                cy = a.cy + (b.cy - a.cy) * k
-                break
+        if ts is None:
+            ts = [s.t for s in samples]
+        # bisect_right: first index with ts[i] > t, so the segment is [i-1, i]
+        # and samples[i-1].t <= t < samples[i].t.
+        i = bisect.bisect_right(ts, t)
+        a, b = samples[i - 1], samples[i]
+        span = b.t - a.t
+        k = 0.0 if span <= 1e-9 else (t - a.t) / span
+        cx = a.cx + (b.cx - a.cx) * k
+        cy = a.cy + (b.cy - a.cy) * k
     return crop_top_left(cx, cy, src_w, src_h, out_w, out_h)
 
 
@@ -267,11 +275,12 @@ def quantise(
     Times are relative to the *clip* start, so the same track serves any clip.
     """
     step = max(0.05, float(step))
+    ts = [s.t for s in samples]
     keys: list[tuple[float, float, float]] = []
     t = start
     guard = 0
     while t < end or not keys:
-        x, y = position_at(samples, t, src_w, src_h, out_w, out_h)
+        x, y = position_at(samples, t, src_w, src_h, out_w, out_h, ts=ts)
         local = t - start
         if not keys or abs(keys[-1][1] - x) > 0.4 or abs(keys[-1][2] - y) > 0.4:
             keys.append((round(local, 3), round(x, 2), round(y, 2)))
@@ -452,10 +461,18 @@ def detect(
                 t = idx / fps
                 if max_seconds is not None and t > max_seconds:
                     break
-                small = cv2.resize(frame, (int(src_w * scale), detection_height)) if scale < 1 else frame
+                resized = scale < 1
+                small = cv2.resize(frame, (int(src_w * scale), detection_height)) if resized else frame
                 hit = det.best(small)
                 if hit is not None:
-                    cx, cy = hit[0] / scale, hit[1] / scale
+                    # Detections are in `small` pixels; map back to source
+                    # pixels only when we actually downscaled (when the source
+                    # is shorter than detection_height we must not divide -
+                    # that used to pull the crop center toward the top-left).
+                    if resized:
+                        cx, cy = hit[0] / scale, hit[1] / scale
+                    else:
+                        cx, cy = float(hit[0]), float(hit[1])
                     samples.append(CropSample(t=t, cx=cx, cy=cy, conf=hit[2]))
             idx += 1
         return samples

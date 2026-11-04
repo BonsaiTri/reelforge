@@ -582,6 +582,7 @@ _FONT_DIRS = (
 @lru_cache(maxsize=64)
 def resolve(font_name: str) -> Path | None:
     """Best-effort font file for a family name, via fontconfig then by filename."""
+    substitute: Path | None = None
     try:
         proc = subprocess.run(
             ["fc-match", "-f", "%{file}", font_name],
@@ -596,6 +597,11 @@ def resolve(font_name: str) -> Path | None:
             # fontconfig always returns *something*; only trust a real family hit.
             if p.is_file() and p.name.lower().startswith(font_name.lower().replace(" ", "")):
                 return p
+            # Keep the substitute as a last resort: the ASS renderer resolves
+            # the family through fontconfig too, so this is the file the user
+            # actually sees - strictly better than the em approximation.
+            if p.is_file():
+                substitute = p
     except (OSError, subprocess.SubprocessError):
         pass
 
@@ -608,7 +614,7 @@ def resolve(font_name: str) -> Path | None:
             stem = p.stem.lower().replace(" ", "").replace("-", "")
             if stem == wanted or stem.startswith(wanted) or stem == _NAME_ALIASES.get(wanted):
                 return p
-    return None
+    return substitute
 
 
 class Measurer:

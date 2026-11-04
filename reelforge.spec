@@ -57,11 +57,16 @@ a = Analysis(
 
 pyz = PYZ(a.pure)
 
+# PyInstaller refuses --onefile on the command line when a spec is supplied, so
+# the single-file variant is selected here instead (REELFORGE_ONEFILE=1), the
+# same mechanism reelforge-gui.spec and reelforge.package.build_app use.
+_ONEFILE = os.environ.get("REELFORGE_ONEFILE") == "1"
+
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
+    # onefile folds the archive into the executable; onedir keeps them apart.
+    *([a.binaries, a.datas] if _ONEFILE else []),
     [],
     name="reelforge",
     debug=False,
@@ -69,14 +74,18 @@ exe = EXE(
     strip=False,
     upx=False,
     console=True,
-    onefile=False,  # `pyinstaller --onefile reelforge.spec` overrides this
+    onefile=_ONEFILE,
+    exclude_binaries=not _ONEFILE,
+    append_pkg=_ONEFILE,
 )
 
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=False,
-    name="reelforge",
-)
+coll = None
+if not _ONEFILE:
+    coll = COLLECT(
+        exe,
+        a.binaries,
+        a.datas,
+        strip=False,
+        upx=False,
+        name="reelforge",
+    )

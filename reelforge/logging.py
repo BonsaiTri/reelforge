@@ -43,10 +43,12 @@ class StageLogger:
         _emit(self.stage, msg)
 
     def warn(self, msg: str) -> None:
-        _emit(self.stage, msg, console_only=not _quiet)
+        # No console_only: warn/error must reach the log file on every run,
+        # not just quiet ones (console is already gated inside _emit).
+        _emit(self.stage, msg)
 
     def error(self, msg: str) -> None:
-        _emit(self.stage, msg, console_only=not _quiet)
+        _emit(self.stage, msg)
 
     def debug(self, msg: str) -> None:
         if _verbose:
@@ -78,6 +80,26 @@ def on_stage(callback) -> None:
     "transcribe" from "render" and the bar never moves.
     """
     _stage_listeners.append(callback)
+
+
+def off_progress(callback) -> None:
+    """Remove a progress listener registered with `on_progress` (no-op if absent).
+
+    Long-lived hosts (the web worker, desktop app) register a listener per job;
+    without a removal path the module-level lists grow one entry per run.
+    """
+    try:
+        _listeners.remove(callback)
+    except ValueError:
+        pass
+
+
+def off_stage(callback) -> None:
+    """Remove a stage listener registered with `on_stage` (no-op if absent)."""
+    try:
+        _stage_listeners.remove(callback)
+    except ValueError:
+        pass
 
 
 def emit_stage(stage: str) -> None:

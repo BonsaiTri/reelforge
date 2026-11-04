@@ -105,6 +105,11 @@ def test_find_chrome_prefers_the_env_override(monkeypatch, tmp_path):
 def test_each_segment_renders_once_then_hits_the_cache(monkeypatch, tmp_path):
     """Per-segment rendering, and a second plan never re-invokes the CLI."""
     monkeypatch.setattr(hf, "prerequisites", lambda cli="": (True, ""))
+    # The fake overlay below is 2048 zero bytes, not decodable video; keep
+    # this test focused on caching by stubbing the probe to report a video
+    # stream (the undecodable case is covered by a dedicated test below).
+    import reelforge.engine.ffmpeg as _ff
+    monkeypatch.setattr(_ff, "ffprobe", lambda path: {"streams": [{"codec_type": "video"}]})
     cache = Cache(tmp_path / "cache")
     calls: list[list[str]] = []
 
@@ -144,6 +149,26 @@ def test_short_output_is_treated_as_failure(monkeypatch, tmp_path):
 
     plan = hf.plan(_cues(), cache=Cache(tmp_path / "c"), runner=runner)
     assert plan.engine == "ass"
+
+
+def test_undecodable_overlay_is_not_cached(monkeypatch, tmp_path):
+    """A file that exists but has no decodable video stream is a cache miss,
+    so the segment re-renders instead of reusing a truncated .webm."""
+    monkeypatch.setattr(hf, "prerequisites", lambda cli="": (True, ""))
+    import reelforge.engine.ffmpeg as _ff
+    monkeypatch.setattr(_ff, "ffprobe", lambda path: {"streams": []})
+    cache = Cache(tmp_path / "cache")
+    calls: list[list[str]] = []
+
+    def runner(argv, out: Path):
+        calls.append(argv)
+        out.write_bytes(b"\x00" * 2048)  # present, but not decodable video
+
+    # Every plan re-renders: the probe never reports a video stream.
+    for _ in range(2):
+        plan = hf.plan(_cues(), cache=cache, runner=runner)
+        assert plan.engine == "ass"
+    assert len(calls) == 2 * len(_cues())
 
 
 # --- filter graphs -------------------------------------------------------

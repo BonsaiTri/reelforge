@@ -356,6 +356,12 @@ def plan(
     content_type: str = "general",
 ) -> tuple[list[BlockPlan], list[Chapter]]:
     blocks = make_blocks(transcript, duration, fmt.block_seconds)
+    if not blocks:
+        # make_blocks yields nothing below ~2s; failing deep in the assembly
+        # with "no retained footage" would point at the wrong cause.
+        raise ValueError(
+            f"source is too short for long-form planning ({duration:.1f}s)"
+        )
     done = 0
 
     def work(b: Block) -> BlockPlan:

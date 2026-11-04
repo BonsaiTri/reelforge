@@ -235,8 +235,10 @@ def diarize(
         if engine == "whisperx":  # pragma: no cover - optional dependency
             import whisperx
 
-            model, meta = whisperx.load_model("small", device=device, compute_type="int8")
-            del model, meta
+            # DiarizationPipeline loads its own ASR internally - the old
+            # `model, meta = whisperx.load_model(...)` preload was both
+            # pointless and broken (the installed whisperx returns a single
+            # object, so the tuple unpack always raised TypeError).
             pipeline = whisperx.DiarizationPipeline(device=device)
             raw = pipeline(
                 str(audio), min_speakers=min_speakers, max_speakers=max_speakers
@@ -299,17 +301,22 @@ def diarize_stage(
          "min": min_speakers, "max": max_speakers, "v": 1},
     )
     out = d / "diarization.json"
+    report: DiarizationReport | None = None
     if out.is_file():
         import json
 
-        payload = json.loads(out.read_text(encoding="utf-8"))
-        report = DiarizationReport(
-            payload.get("status", STATUS_FAILED),
-            normalise_turns(payload.get("turns") or ()),
-            engine=payload.get("engine", engine),
-            reason=payload.get("reason", ""),
-            speakers=tuple(payload.get("speakers") or ()),
-        )
+        try:
+            payload = json.loads(out.read_text(encoding="utf-8"))
+            report = DiarizationReport(
+                payload.get("status", STATUS_FAILED),
+                normalise_turns(payload.get("turns") or ()),
+                engine=payload.get("engine", engine),
+                reason=payload.get("reason", ""),
+                speakers=tuple(payload.get("speakers") or ()),
+            )
+        except (OSError, ValueError, TypeError):
+            report = None  # a truncated write is a cache miss, not a crash
+    if report is not None:
         if log:
             log("cache hit")
     else:
