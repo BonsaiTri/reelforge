@@ -401,6 +401,39 @@ download is marked `integration` and skipped unless `REELFORGE_IT=1`.
   message) when the ASR extra is absent. FFmpeg is installed on the runner but
   deliberately not bundled.
 
+### Linux build (verified)
+
+End-to-end on Ubuntu x86_64, producing the `.deb`, tarball, and onedir bundle:
+
+```bash
+uv venv && uv python pin 3.12        # 3.10-3.13 (host 3.14 has no cp314 wheels)
+sudo apt install ffmpeg dpkg-deb     # libass FFmpeg + dpkg-deb for the .deb
+uv sync --extra all                  # every feature: asr, align, whisper,
+                                     # diarize, clean, reframe, web, desktop,
+                                     # package, dev
+uv run python -m reelforge.package linux
+```
+
+This yields `dist/ReelForge/`, `dist/ReelForge-<ver>-linux-x86_64.tar.gz`, and
+`dist/reelforge_<ver>_amd64.deb`. Install with
+`sudo dpkg -i dist/reelforge_<ver>_amd64.deb` (or unpack the tarball); the
+desktop launcher is `reelforge-desktop`. To run the full suite, add the dev
+extra (`uv sync --extra all --extra dev`) and `uv run pytest -q`.
+
+Gotchas from a real build:
+- **PyInstaller 6.22.3 + onedir** — the GUI spec's `EXE` must set
+  `exclude_binaries=not _ONEFILE, append_pkg=_ONEFILE`. Without it the onedir
+  `exe` is written to `dist/ReelForge` as a *file* while `COLLECT` expects a
+  directory, and packaging aborts with
+  `ValueError: Resource '…/dist/ReelForge' is not a valid file!`.
+- **`deepfilterlib` needs Rust** — its wheel builds through `maturin`; install
+  the Rust toolchain before `uv sync` when including `clean`/`all`.
+- **Build on a normal disk, not a small tmpfs** — the venv plus the ASR stack is
+  ~8 GB; a 15 GB tmpfs fills up mid-build.
+- **Relocating a venv** leaves stale absolute paths in the `.venv/bin/*`
+  launchers (e.g. `pyinstaller`); recreate the venv at the new location or
+  patch those shebangs before building.
+
 ## Desktop app (GUI)
 
 ```bash

@@ -157,6 +157,11 @@ exe = EXE(
     upx=False,
     console=False,  # GUI app: no console window on Windows (use --ready-file)
     onefile=_ONEFILE,
+    # Onedir needs the EXE in workpath with a separate PKG; without these the
+    # exe is written straight to dist/ReelForge (a file) while COLLECT wants
+    # that path to be a directory -> "Resource dist/ReelForge is not a valid file".
+    exclude_binaries=not _ONEFILE,
+    append_pkg=_ONEFILE,
 )
 
 coll = None
