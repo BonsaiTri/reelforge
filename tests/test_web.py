@@ -499,6 +499,53 @@ def test_options_advertise_voice_over(tmp_path: Path, monkeypatch):
     assert o["vo_modes"] == ["duck", "mix", "replace"]
 
 
+def test_run_accepts_custom_endpoints(tmp_path: Path, monkeypatch):
+    """llm_url + tts_url from the GUI reach pipeline.run verbatim."""
+    seen: dict = {}
+
+    def fake_run(media, output, **kw):
+        seen.update(kw)
+        output = Path(output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(b"fake-video")
+        return None, SimpleNamespace(edl=None, manifest_path=None)
+
+    client = _client(tmp_path, monkeypatch)
+    monkeypatch.setattr(pipeline, "run", fake_run)
+    r = client.post(
+        "/run",
+        files={"file": ("clip.mp4", b"x", "video/mp4")},
+        data={
+            "mode": "short",
+            "llm_url": "http://100.91.60.109:8000",
+            "tts_url": "http://100.91.60.109:8000/v1",
+        },
+    )
+    assert r.status_code == 200, r.text
+    _wait_terminal(client, r.json()["id"])
+    assert seen.get("llm_url") == "http://100.91.60.109:8000"
+    assert seen.get("tts_url") == "http://100.91.60.109:8000/v1"
+
+
+def test_run_rejects_bad_endpoint_schemes(tmp_path: Path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    for bad in ("100.91.60.109:8000", "ftp://x"):
+        for field in ("llm_url", "tts_url"):
+            r = client.post(
+                "/run",
+                files={"file": ("clip.mp4", b"x", "video/mp4")},
+                data={"mode": "short", field: bad},
+            )
+            assert r.status_code == 400, (field, bad, r.status_code, r.text)
+    # Empty endpoints are "unset" and fall back to the configured defaults.
+    r = client.post(
+        "/run",
+        files={"file": ("clip.mp4", b"x", "video/mp4")},
+        data={"mode": "short", "llm_url": ""},
+    )
+    assert r.status_code == 200, r.text
+
+
 def test_run_rejects_bad_vo_mode(tmp_path: Path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     r = client.post(

@@ -223,6 +223,14 @@
       <div class="muted" style="margin:4px 0">voice clip to clone from (leave empty for the default voice)</div>
     </div>
 
+    <div class="field">
+      <label>Custom endpoints (optional)</label>
+      <input type="text" id="llm_url" placeholder="LLM endpoint, e.g. http://100.91.60.109:8000" />
+      <div class="muted" style="margin:4px 0">override LLM discovery / settings for this job</div>
+      <input type="text" id="tts_url" placeholder="TTS endpoint (Ming TTS), e.g. http://100.91.60.109:8000/v1" />
+      <div class="muted" style="margin:4px 0">voice-over endpoint; overrides tts.json / env</div>
+    </div>
+
     <div class="row">
       <div class="field">
         <label for="vo_mode">Voice-over mix</label>
@@ -368,7 +376,8 @@ $("go").onclick = async () => {
   const fd = new FormData();
   fd.append("file", selected);
   for (const id of ["mode", "preset", "profile", "target", "retain", "aspect", "note",
-                    "crf", "subtitle_engine", "asr_backend", "asr_quality"]) {
+                    "crf", "subtitle_engine", "asr_backend", "asr_quality",
+                    "llm_url", "tts_url"]) {
     const v = $(id).value.trim();
     if (v) fd.append(id, v);
   }

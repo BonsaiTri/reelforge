@@ -284,7 +284,9 @@ the file. Synthesis is cached on the chunk text plus endpoint material, so
 re-rendering with the same script makes no new TTS calls. Voice over is
 independent of captions — it works with both `ass` and `hyperframes` overlays
 (at the same time: overlays are video, the voice-over is audio) — and the web
-gui uploads the script and reference file directly.
+gui uploads the script and reference file directly. A per-job TTS endpoint can
+also be typed into the GUI's **Custom endpoints** field (or `--tts-url` on the
+CLI), which wins over `tts.json` / `REELFORGE_TTS_URL` for that job.
 
 ### LLM discovery (no configuration)
 
@@ -485,8 +487,9 @@ implementation. It picks a free port on `127.0.0.1`, starts uvicorn in a thread,
 waits for `/health`, then opens the window. Nothing is ever sent off the machine.
 
 Drop a video in, choose mode/aspect/target/preset/profile, tick any feature
-flags (optionally attach a voice-over script + reference voice), press
-**Forge it**. While a job runs you get live stage + progress, a
+flags (optionally attach a voice-over script + reference voice, and type a
+custom LLM or TTS endpoint under **Custom endpoints**, e.g.
+`http://100.91.60.109:8000`), press **Forge it**. While a job runs you get live stage + progress, a
 cancel button, and when it finishes an inline player plus the `.mp4`, `.edl.json`
 and `manifest.json` downloads.
 
@@ -552,7 +555,8 @@ network read and write your files. If you need remote access, put it behind an
 authenticating reverse proxy on the same machine.
 
 `POST /run` (multipart upload + Form fields; voice-over jobs also accept
-`vo_script` / `vo_ref` file uploads and `vo_mode`) → job id; `GET /jobs/{id}` for
+`vo_script` / `vo_ref` file uploads and `vo_mode`; optional per-job endpoint
+overrides `llm_url` / `tts_url`) → job id; `GET /jobs/{id}` for
 status/stage/log; `GET /edl/{id}` and `GET /preview/{id}` for artifacts;
 `POST /jobs/{id}/cancel` for graceful cancellation. Jobs run in a bounded
 worker pool, each in its own `work/<job>/` directory; upload size is capped

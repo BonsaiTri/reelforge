@@ -271,6 +271,8 @@ def _validate_form(
     clean_audio: str | None = None,
     diarize: str | None = None,
     vo_mode: str | None = None,
+    llm_url: str | None = None,
+    tts_url: str | None = None,
 ) -> None:
     if mode not in (None, "short", "longform"):
         raise HTTPException(400, f"mode must be short or longform, got {mode!r}")
@@ -316,6 +318,14 @@ def _validate_form(
         if value not in allowed:
             raise HTTPException(
                 400, f"invalid {name}: {value!r} (expected one of {', '.join(allowed)})"
+            )
+    # Per-job endpoint overrides (GUI "Custom endpoints"): when set, they win
+    # over env/tts.json/settings for this job; must be absolute http(s) URLs.
+    for name, value in (("llm_url", llm_url), ("tts_url", tts_url)):
+        value = (value or "").strip()
+        if value and not value.startswith(("http://", "https://")):
+            raise HTTPException(
+                400, f"{name} must be a http(s) URL, got {value!r}"
             )
     # Boolean switches: the GUI sends "1"/"true" and "0"/"false"; reject
     # anything that isn't a recognizable spelling.
@@ -548,6 +558,8 @@ def create_app(
         vo_script: UploadFile | None = Form(None),
         vo_ref: UploadFile | None = Form(None),
         vo_mode: str | None = Form(None),
+        llm_url: str | None = Form(None),
+        tts_url: str | None = Form(None),
     ) -> dict:
         if file.filename and Path(file.filename).suffix.lower() not in _ALLOWED_EXT:
             raise HTTPException(400, f"unsupported video extension: {file.filename!r}")
@@ -556,6 +568,8 @@ def create_app(
             profile, aspect, subtitle_engine, asr_backend, asr_quality,
             no_captions, dry_run, auto_reframe, clean_audio, diarize,
             vo_mode=vo_mode,
+            llm_url=llm_url,
+            tts_url=tts_url,
         )
 
         # `mkdir(exist_ok=True)` on a short random id could silently adopt an
@@ -659,10 +673,13 @@ def create_app(
                 "clean_audio": None if clean_audio is None else clean_audio in _TRUE,
                 "diarize": None if diarize is None else diarize in _TRUE,
                 # Voice over: script text + optional cloning reference, stored
-                # in the job dir. The TTS endpoint comes from env / tts.json.
+                # in the job dir. Endpoints default to env / tts.json / LLM
+                # settings; per-job overrides win when the GUI sends them.
                 "vo_script": vo_script_path,
                 "vo_ref": vo_ref_path,
                 "vo_mode": vo_mode or None,
+                "tts_url": (tts_url or "").strip() or None,
+                "llm_url": (llm_url or "").strip() or None,
             },
         )
         registry.add(job)

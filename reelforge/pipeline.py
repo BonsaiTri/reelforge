@@ -522,6 +522,7 @@ def run_short(
     vo_ref: Path | None = None,
     vo_mode: str = "duck",
     tts_url: str | None = None,
+    llm_url: str | None = None,
 ) -> tuple[Edl, Job]:
     """Highlight pipeline: probe -> transcribe -> proxy -> signals -> scenes
     -> candidates -> LLM plan -> EDL -> captions -> voice-over -> render."""
@@ -589,7 +590,7 @@ def run_short(
             log(f"candidates {len(cands)} windows")
             if not cands:
                 raise PipelineError("no clip candidates — nothing to cut")
-            llm = llm or LLM(llm_url=getattr(settings, "llm_url", None))
+            llm = llm or LLM(llm_url=llm_url or getattr(settings, "llm_url", None))
             edl = director.plan_short(
                 media=m,
                 candidates=cands,
@@ -672,6 +673,7 @@ def run_longform(
     vo_ref: Path | None = None,
     vo_mode: str = "duck",
     tts_url: str | None = None,
+    llm_url: str | None = None,
 ) -> tuple[Edl, Job]:
     """Longform pipeline: probe -> transcribe -> proxy -> signals -> silence
     analysis -> LLM outline plan -> EDL -> chapters/captions -> voice-over -> render."""
@@ -734,7 +736,7 @@ def run_longform(
                     log(f"silence {len(silence)} dead-air span(s) ({overall:.0%} speech)")
                 else:
                     log(f"silence skipped (only {overall:.0%} speech)")
-            llm = llm or LLM(llm_url=getattr(settings, "llm_url", None))
+            llm = llm or LLM(llm_url=llm_url or getattr(settings, "llm_url", None))
             edl = director.plan_longform(
                 media=m,
                 transcript=tr,
@@ -921,6 +923,7 @@ def run(
     vo_ref: Path | None = None,
     vo_mode: str | None = None,
     tts_url: str | None = None,
+    llm_url: str | None = None,
 ):
     """Dispatch by mode. Returns (Edl, Job) for run pipelines, Path for renders."""
     # None = "not given": resolve against the feature-settings layer
@@ -971,6 +974,7 @@ def run(
             vo_ref=vo_ref,
             vo_mode="duck" if vo_mode is None else vo_mode,
             tts_url=tts_url,
+            llm_url=llm_url,
         )
     if mode == "longform":
         return run_longform(
@@ -1005,5 +1009,6 @@ def run(
             vo_ref=vo_ref,
             vo_mode="duck" if vo_mode is None else vo_mode,
             tts_url=tts_url,
+            llm_url=llm_url,
         )
     raise PipelineError(f"unknown mode: {mode!r} (expected short|longform)")
