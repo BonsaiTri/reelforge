@@ -30,6 +30,7 @@ from .engine import candidates as cand_mod
 from .engine import director
 from .engine import llm as llm_mod
 from .engine import media as media_mod
+from .engine import motion
 from .engine import proxy as proxy_mod
 from .engine import render as render_mod
 from .engine import scenes as scenes_mod
@@ -885,6 +886,171 @@ def render_from_edl(
             job.fail(exc)
             raise
     return out
+
+
+def run_motion(
+    prompt: str,
+    output: str | Path,
+    *,
+    aspect: str = "9:16",
+    target_seconds: float = 30.0,
+    style: str | None = None,
+    work_dir: str | Path | None = None,
+    llm: LLM | None = None,
+    dry_run: bool = False,
+    vo_ref: Path | None = None,
+    tts_url: str | None = None,
+    llm_url: str | None = None,
+    quiet: bool = False,
+    cancel_event: "threading.Event | None" = None,
+) -> tuple[None, Job]:
+    """Prompt -> script -> Ming TTS narration -> HyperFrames motion film -> muxed MP4.
+
+    Unlike `run_short`/`run_longform` there is no source media and no EDL, so
+    the first return element is None. Stage order differs from the edit
+    pipeline: the voice is synthesized *before* the composition is built, so
+    scene windows (and the film's total duration) follow the measured
+    narration instead of a fixed timeline.
+    """
+    out = Path(output).expanduser()
+    if aspect not in motion.ASPECT_SIZES:
+        raise PipelineError(
+            f"unknown aspect for motion: {aspect!r} "
+            f"(expected one of {', '.join(motion.ASPECT_SIZES)})"
+        )
+    width, height = motion.ASPECT_SIZES[aspect]
+    work = Path(work_dir).expanduser() if work_dir else default_work_dir()
+
+    job_dir = _next_job_dir(work)
+    job = Job(
+        job_dir=job_dir,
+        mode="motion",
+        source=prompt.strip()[:300],
+        output=str(out),
+        preset=style or "auto",
+        dry_run=dry_run,
+        created=_iso(),
+    )
+    job.save()
+    log = get_logger("motion")
+    log(f"motion: {prompt.strip()[:120]!r} — {aspect}, target {target_seconds:.0f}s")
+
+    with CancelController(cancel_event) as cancel:
+        try:
+            # 1. Script: the LLM turns the prompt into timed scenes.
+            llm = llm or LLM(llm_url=llm_url)
+            script = motion.generate_script(prompt, llm, target_seconds)
+            script_path = job_dir / "script.json"
+            _write_json_atomic(script_path, script.to_dict())
+            log(f"script: {script.title!r} — {len(script.scenes)} scenes")
+            job.detail(
+                "script",
+                {"title": script.title, "scenes": len(script.scenes),
+                 "target_seconds": target_seconds},
+            )
+            job.stage_done("script")
+            cancel.check()
+
+            # 2. Voice: synthesize first, then let the measured audio define
+            #    the scene windows (the film ends when the voice ends).
+            tts_settings = tts_mod.tts_settings(base_url=tts_url, ref_audio=vo_ref)
+            tts = tts_mod.TTS(tts_settings)
+            wavs: list[Path] = []
+            if dry_run:
+                for i, s in enumerate(script.scenes):
+                    s.duration = len(s.text) / motion.DEFAULT_CHARS_PER_SEC + (
+                        motion.OUTRO_TAIL_SECONDS
+                        if i == len(script.scenes) - 1
+                        else motion.TAIL_SECONDS
+                    )
+                log(f"dry run: estimating durations from {len(script.scenes)} scenes")
+            else:
+                if not tts.available():
+                    raise motion.MotionError(
+                        f"Ming TTS endpoint not reachable at {tts_settings.base_url} "
+                        "(set REELFORGE_TTS_URL or ~/.config/reelforge/tts.json, "
+                        "or send a custom TTS endpoint)"
+                    )
+                for i, s in enumerate(script.scenes):
+                    cancel.check()
+                    wav = job_dir / f"scene-{i:02d}.wav"
+                    log(f"voice scene {i + 1}/{len(script.scenes)} ({len(s.text)} chars)")
+                    tts.synthesize(s.text, wav)
+                    dur = tts_mod.wav_duration(wav)
+                    s.duration = dur + (
+                        motion.OUTRO_TAIL_SECONDS
+                        if i == len(script.scenes) - 1
+                        else motion.TAIL_SECONDS
+                    )
+                    wavs.append(wav)
+                    log(f"voice scene {i + 1} = {dur:.1f}s")
+            # Re-save the script now that scene windows are known.
+            _write_json_atomic(script_path, script.to_dict())
+            job.detail(
+                "voice",
+                {"backend": "ming-tts", "seconds": round(script.total_seconds, 1),
+                 "cloned": bool(vo_ref), "endpoint": str(tts_settings.base_url),
+                 "estimated": dry_run},
+            )
+            job.stage_done("voice")
+            cancel.check()
+
+            # 3. HyperFrames: write the deterministic composition, render it.
+            palette_key = motion.pick_palette(style, prompt)
+            html_text = motion.composition_html(
+                script, width, height, palette_key=palette_key
+            )
+            project = job_dir / "hyperframes"
+            motion.scaffold_project(project, html_text, f"motion-{job_dir.name}")
+            log(
+                f"composition: {project / 'index.html'} "
+                f"(palette {palette_key}, {script.total_seconds:.1f}s)"
+            )
+            if dry_run:
+                job.detail(
+                    "hyperframes",
+                    {"status": "skipped (dry run)",
+                     "composition": str(project / "index.html"),
+                     "palette": palette_key},
+                )
+            else:
+                ok, detail = motion.prerequisites()
+                log(f"hyperframes runtime: {detail}")
+                video = job_dir / "video.mp4"
+                motion.render_video(project, video, log=log)
+                job.detail(
+                    "hyperframes",
+                    {"renderer": "hyperframes", "palette": palette_key,
+                     "seconds": round(script.total_seconds, 1)},
+                )
+            job.stage_done("hyperframes")
+            cancel.check()
+
+            # 4. Render: mix the narration at its offsets and mux it in.
+            if dry_run:
+                job.detail("render", {"status": "skipped (dry run)"})
+            else:
+                narration = job_dir / "narration.wav"
+                motion.assemble_narration(
+                    list(zip(wavs, script.offsets())),
+                    script.total_seconds,
+                    narration,
+                    log=log,
+                )
+                motion.mux(video, narration, out, log=log)
+                job.detail(
+                    "render",
+                    {"output": str(out), "audio_codec": "aac"},
+                )
+            job.stage_done("render")
+            job.complete()
+            return None, job
+        except Cancelled:
+            job.interrupt()
+            raise
+        except Exception as exc:
+            job.fail(exc)
+            raise
 
 
 def run(

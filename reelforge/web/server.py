@@ -28,6 +28,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from .. import pipeline
+from ..engine import motion as motion_engine
 from ..logging import on_progress, on_stage
 from ..pipeline import Cancelled, PipelineError
 
@@ -173,6 +174,11 @@ _STAGE_PROGRESS = {
     "probe": 0.03,
     "audio": 0.08,
     "clean": 0.12,
+    # Motion pipeline (prompt -> script -> voice -> hyperframes -> render):
+    # there is no probe/transcribe, and the voice is synthesized before the
+    # composition exists, so its bar sits well ahead of the render stage.
+    "script": 0.15,
+    "voice": 0.45,
     "transcribe": 0.30,
     "alignment": 0.38,
     "diarize": 0.42,
@@ -356,12 +362,29 @@ def _worker(job: WebJob, registry: "JobRegistry") -> None:
             _settle(job, "cancelled", stage="cancelled")
             return
         try:
-            result = pipeline.run(
-                job.input_path,
-                job.output,
-                **{k: v for k, v in job.args.items() if v is not None},
-                cancel_event=job.cancel,
-            )
+            if job.args.get("kind") == "motion":
+                # Motion jobs have no source media: the prompt IS the input,
+                # and the pipeline builds the composition + narration itself.
+                result = pipeline.run_motion(
+                    job.args["prompt"],
+                    job.output,
+                    aspect=job.args.get("aspect") or "9:16",
+                    target_seconds=float(job.args.get("target_seconds") or 30.0),
+                    style=job.args.get("style"),
+                    work_dir=job.work_dir,
+                    dry_run=bool(job.args.get("dry_run")),
+                    vo_ref=Path(job.args["vo_ref"]) if job.args.get("vo_ref") else None,
+                    tts_url=job.args.get("tts_url"),
+                    llm_url=job.args.get("llm_url"),
+                    cancel_event=job.cancel,
+                )
+            else:
+                result = pipeline.run(
+                    job.input_path,
+                    job.output,
+                    **{k: v for k, v in job.args.items() if v is not None},
+                    cancel_event=job.cancel,
+                )
         except Cancelled:
             _settle(job, "cancelled", stage="cancelled")
             return
@@ -678,6 +701,114 @@ def create_app(
                 "vo_script": vo_script_path,
                 "vo_ref": vo_ref_path,
                 "vo_mode": vo_mode or None,
+                "tts_url": (tts_url or "").strip() or None,
+                "llm_url": (llm_url or "").strip() or None,
+            },
+        )
+        registry.add(job)
+        registry.executor.submit(_worker, job, registry)
+        return {"id": job_id, "status": job.status, "work_dir": str(job_dir)}
+
+    # Motion aspect whitelist: full-frame generated video needs a fixed
+    # canvas, so "source" (follow the input) is not an option here.
+    _MOTION_ASPECTS = ("9:16", "16:9", "1:1", "4:5", "4:3")
+
+    @app.post("/motion")
+    def create_motion(
+        prompt: str = Form(...),
+        aspect: str | None = Form(None),
+        target: str | None = Form(None),
+        style: str | None = Form(None),
+        dry_run: str | None = Form(None),
+        vo_ref: UploadFile | None = Form(None),
+        tts_url: str | None = Form(None),
+        llm_url: str | None = Form(None),
+    ) -> dict:
+        """Prompt -> LLM script -> Ming TTS narration -> HyperFrames render -> mp4.
+
+        No source media: the prompt is the whole input. The job dir doubles
+        as the HyperFrames project dir, and output lands in it as output.mp4.
+        """
+        prompt = (prompt or "").strip()
+        if len(prompt) < 12:
+            raise HTTPException(
+                400, "prompt must be at least 12 characters — give the film a subject and a vibe"
+            )
+        aspect = aspect or "9:16"
+        if aspect not in _MOTION_ASPECTS:
+            raise HTTPException(
+                400, f"invalid aspect: {aspect!r} (expected one of {', '.join(_MOTION_ASPECTS)})"
+            )
+        try:
+            target_s = float(target) if target is not None else 30.0
+        except ValueError:
+            raise HTTPException(400, f"target must be a number of seconds, got {target!r}")
+        if not 5 <= target_s <= 180:
+            raise HTTPException(400, "target must be between 5 and 180 seconds")
+        style = (style or "").strip() or None
+        if style and style not in motion_engine.PALETTES:
+            raise HTTPException(
+                400, f"invalid style: {style!r} (expected one of {', '.join(motion_engine.PALETTES)})"
+            )
+        for name, value in (("llm_url", llm_url), ("tts_url", tts_url)):
+            value = (value or "").strip()
+            if value and not value.startswith(("http://", "https://")):
+                raise HTTPException(400, f"{name} must be a http(s) URL, got {value!r}")
+        if dry_run is not None and dry_run != "" and dry_run not in _TRUE and dry_run not in _FALSE:
+            raise HTTPException(400, f"dry_run must be a true/false switch, got {dry_run!r}")
+
+        for _ in range(8):
+            job_id = uuid.uuid4().hex[:12]
+            job_dir = work_root / job_id
+            try:
+                job_dir.mkdir(parents=True, exist_ok=False)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise HTTPException(500, "could not allocate a job directory")
+
+        # Optional voice-cloning reference (Ming TTS ingests wav/mp3/m4a/... as-is).
+        vo_ref_path: Path | None = None
+        if vo_ref is not None:
+            ref_ext = Path(vo_ref.filename or "ref.wav").suffix.lower() or ".wav"
+            if ref_ext not in _VO_AUDIO_EXT:
+                raise HTTPException(
+                    400,
+                    f"unsupported voice-reference extension: {vo_ref.filename!r} "
+                    f"(expected {'/'.join(sorted(_VO_AUDIO_EXT))})",
+                )
+            vo_ref_path = job_dir / f"vo_ref{ref_ext}"
+            try:
+                size = 0
+                with open(vo_ref_path, "wb") as fh:
+                    while chunk := vo_ref.file.read(_CHUNK):
+                        size += len(chunk)
+                        if size > 64 * 1024 * 1024:
+                            raise HTTPException(413, "voice reference exceeds 64 MB limit")
+                        fh.write(chunk)
+            except HTTPException:
+                shutil.rmtree(job_dir, ignore_errors=True)
+                raise
+            except Exception as exc:  # noqa: BLE001 - cleanup + friendly error
+                shutil.rmtree(job_dir, ignore_errors=True)
+                raise HTTPException(400, f"could not store voice reference: {exc}")
+
+        job = WebJob(
+            id=job_id,
+            input_path=None,
+            work_dir=job_dir,
+            output=job_dir / "output.mp4",
+            args={
+                "kind": "motion",
+                "mode": "motion",
+                "prompt": prompt,
+                "aspect": aspect,
+                "target_seconds": target_s,
+                "style": style,
+                "work_dir": job_dir,
+                "dry_run": dry_run in _TRUE,
+                "vo_ref": vo_ref_path,
                 "tts_url": (tts_url or "").strip() or None,
                 "llm_url": (llm_url or "").strip() or None,
             },

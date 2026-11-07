@@ -496,6 +496,10 @@ footer {
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m15 12-8.5 8.5a2.12 2.12 0 1 1-3-3L12 9"/><path d="M15 12l4-4"/><path d="m17.6 11.6 1.9 1.9a1 1 0 0 0 1.4 0l2.5-2.5a2 2 0 0 0 0-2.8l-4.2-4.2a2 2 0 0 0-2.8 0l-2.5 2.5a1 1 0 0 0 0 1.4z"/></svg>
     <span class="nlabel">Forge</span>
   </button>
+  <button class="nav-btn" id="nav-motion" type="button">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>
+    <span class="nlabel">Motion</span>
+  </button>
   <button class="nav-btn" id="nav-jobs" type="button">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
     <span class="nlabel">Jobs</span><span class="nav-badge hidden" id="nav-jobs-badge">0</span>
@@ -710,6 +714,123 @@ footer {
     </div>
   </section>
 
+  <!-- ===================== MOTION ===================== -->
+  <section class="view hidden" id="view-motion">
+    <div class="forge-grid">
+      <div class="col">
+        <div class="card hidden" id="m-jobcard">
+          <div class="job-head">
+            <span class="jtitle">Motion job</span>
+            <span id="m-jobid"></span>
+            <span class="status-pill queued" id="m-job-status">QUEUED</span>
+            <span class="hspace-sm"></span>
+            <button class="btn sm ghost danger" id="m-cancel" type="button">Cancel</button>
+          </div>
+          <div class="stepper" id="m-stepper"></div>
+          <div class="prog-row">
+            <div class="bar"><i id="m-prog"></i></div>
+            <span class="pct" id="m-pct">0%</span>
+            <span class="elapsed" id="m-elapsed">0:00</span>
+          </div>
+          <div class="err-banner hidden" id="m-err-banner"></div>
+          <video id="m-player" class="hidden" controls preload="metadata"></video>
+          <div class="dl-row hidden" id="m-dl-row">
+            <a class="btn" id="m-dl-video" download>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
+              Video
+            </a>
+          </div>
+          <div class="log" id="m-log" aria-live="polite"></div>
+        </div>
+
+        <div class="card empty-card" id="m-empty">
+          <div class="group-label">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>
+            How motion works
+          </div>
+          <ol class="steps">
+            <li><b>Describe the film.</b> One prompt — an LLM writes a timed scene script.</li>
+            <li><b>Give it a voice.</b> Ming TTS narrates every scene; drop a voice clip to clone it.</li>
+            <li><b>Watch it move.</b> HyperFrames renders kinetic motion graphics, then everything muxes into one video.</li>
+          </ol>
+          <p class="muted" style="margin-top:10px">This space becomes the live stage tracker while a job runs.</p>
+        </div>
+      </div>
+
+      <div class="col config-col">
+        <h2 class="config-title forged">Motion</h2>
+
+        <div class="card">
+          <div class="group-label">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+            Prompt
+          </div>
+          <div class="field">
+            <textarea id="m-prompt" rows="5" placeholder="e.g. A 30-second hype film for a new energy drink — fast, bold, neon. Open on the logo, land on the slogan."></textarea>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="group-label">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
+            Canvas
+          </div>
+          <div class="field">
+            <span class="lbl">Aspect</span>
+            <div class="chips" id="m-aspects"></div>
+          </div>
+          <div class="field">
+            <label class="lbl" for="m-target">Target length (s)</label>
+            <input type="number" id="m-target" min="5" max="180" placeholder="e.g. 30">
+          </div>
+          <div class="field">
+            <label class="lbl" for="m-style">Style</label>
+            <select id="m-style"></select>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="group-label">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+            Voice over <span class="muted" style="letter-spacing:0;text-transform:none">· Ming TTS</span>
+          </div>
+          <div class="field">
+            <label class="filepick" for="m-vo-ref_f">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M15 2v5h5"/></svg>
+              <span>Voice reference clip</span><span class="fp-name" id="m-vo-ref-name"></span>
+            </label>
+            <input type="file" id="m-vo-ref_f" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg" class="hidden">
+          </div>
+          <p class="muted">Drop a clean clip of the voice you want cloned. Leave empty to use the TTS endpoint's default voice.</p>
+          <label class="toggle">
+            <input type="checkbox" id="m-f-dry_run">
+            <span class="switch"></span>
+            <span class="tt"><b>Plan only (dry run)</b><small>Write the script + timing, skip TTS and render</small></span>
+          </label>
+        </div>
+
+        <div class="card adv" id="m-adv">
+          <button class="adv-head" id="m-adv-head" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="21" y1="4" x2="14" y2="4"/><line x1="10" y1="4" x2="3" y2="4"/><line x1="21" y1="12" x2="12" y2="12"/><line x1="8" y1="12" x2="3" y2="12"/><line x1="21" y1="20" x2="16" y2="20"/><line x1="12" y1="20" x2="3" y2="20"/><line x1="14" y1="2" x2="14" y2="6"/><line x1="8" y1="10" x2="8" y2="14"/><line x1="16" y1="18" x2="16" y2="22"/></svg>
+            Advanced
+            <span class="chev"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+          </button>
+          <div id="m-adv-body" class="hidden">
+            <div class="field"><label class="lbl" for="m-llm_url">Custom LLM endpoint</label><input type="text" id="m-llm_url" placeholder="http://127.0.0.1:11434/v1"></div>
+            <div class="field"><label class="lbl" for="m-tts_url">Custom TTS endpoint (Ming)</label><input type="text" id="m-tts_url" placeholder="http://127.0.0.1:8080"></div>
+          </div>
+        </div>
+
+        <button class="forge-btn" id="m-go" type="button">
+          <span class="fb-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg></span>
+          <span class="spin"></span>
+          <span id="m-fb-label">Generate motion</span>
+        </button>
+        <p class="forge-hint">Script, voice and render all run locally — nothing leaves this machine.</p>
+      </div>
+    </div>
+  </section>
+
   <!-- ===================== JOBS ===================== -->
   <section class="view hidden" id="view-jobs">
     <div class="view-head">
@@ -813,14 +934,14 @@ function toast(kind, title, msg) {
 /* ================= views / nav ================= */
 function setView(v) {
   activeView = v;
-  for (const name of ["forge", "jobs", "env"]) {
+  for (const name of ["forge", "motion", "jobs", "env"]) {
     $("view-" + name).classList.toggle("hidden", name !== v);
     $("nav-" + name).classList.toggle("active", name === v);
   }
   if (v === "jobs") refreshJobs();
   if (v === "env" && doctorCache) renderDoctor(doctorCache);
 }
-for (const name of ["forge", "jobs", "env"]) $("nav-" + name).addEventListener("click", () => setView(name));
+for (const name of ["forge", "motion", "jobs", "env"]) $("nav-" + name).addEventListener("click", () => setView(name));
 $("env-pill").addEventListener("click", () => setView("env"));
 $("emblem").addEventListener("click", () => setView("forge"));
 
@@ -1107,6 +1228,7 @@ function paint(id, j) {
     setBar(100);
     $("foot-stage").textContent = "done";
     $("dl-edl").href = "/edl/" + id;
+    $("dl-edl").classList.toggle("hidden", !j.edl);
     if (j.has_video) {
       $("dl-video").classList.remove("hidden");
       $("dl-video").href = "/preview/" + id;
@@ -1189,6 +1311,199 @@ async function cancelJob(id) {
   }
 }
 
+/* ================= motion (prompt -> motion graphic film) ================= */
+const MOTION_STAGE_GROUPS = [
+  ["Script", ["script"]],
+  ["Voice", ["voice"]],
+  ["Motion", ["hyperframes"]],
+  ["Render", ["render"]],
+];
+const MOTION_STAGE_NAMES = MOTION_STAGE_GROUPS.flatMap((g) => g[1]);
+let motionAspect = "9:16";
+let motionSubmitting = false;
+
+function buildMotionAspects() {
+  const box = $("m-aspects");
+  box.innerHTML = "";
+  for (const a of ["9:16", "16:9", "1:1", "4:5"]) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chip" + (a === motionAspect ? " on" : "");
+    b.innerHTML = '<span class="glyph g-' + a.replace(":", "") + '"></span>' + esc(a);
+    b.addEventListener("click", () => {
+      motionAspect = a;
+      for (const c of box.children) c.classList.toggle("on", c === b);
+    });
+    box.appendChild(b);
+  }
+}
+function buildMotionStyles() {
+  fillSelect($("m-style"), ["ink", "ember", "teal", "paper", "violet"], "LLM picks");
+}
+function buildMStepper() {
+  $("m-stepper").innerHTML = MOTION_STAGE_GROUPS.map((g, i) =>
+    '<span class="step" data-i="' + i + '"><span class="node"></span><span class="sl">' + g[0] + "</span></span>" +
+    (i < MOTION_STAGE_GROUPS.length - 1 ? '<span class="conn"></span>' : "")
+  ).join("");
+}
+function mPaintStepper(j) {
+  const idx = {};
+  MOTION_STAGE_GROUPS.forEach((g, i) => g[1].forEach((s) => { idx[s] = i; }));
+  const cur = idx[j.stage];
+  const doneAll = j.status === "completed";
+  const failed = j.status === "failed" || j.status === "cancelled";
+  const skipped = new Set();
+  for (const line of j.log || []) {
+    if (!SKIP_RE.test(line)) continue;
+    const m = line.match(new RegExp("\\b(" + MOTION_STAGE_NAMES.join("|") + ")\\b"));
+    if (m) skipped.add(m[1]);
+  }
+  for (const el of $("m-stepper").querySelectorAll(".step")) {
+    const i = +el.dataset.i;
+    el.classList.remove("done", "active", "skip", "err");
+    const allSkipped = MOTION_STAGE_GROUPS[i][1].every((s) => skipped.has(s));
+    if (doneAll || (cur !== undefined && i < cur)) el.classList.add(allSkipped ? "skip" : "done");
+    else if (cur === i) el.classList.add(failed ? "err" : "active");
+    else if (allSkipped) el.classList.add("skip");
+  }
+}
+function mWatch(id) {
+  for (const other of [...timers.keys()]) if (other !== id) stopWatch(other);
+  currentJob = id;
+  setView("motion");
+  $("m-jobcard").classList.remove("hidden");
+  $("m-empty").classList.add("hidden");
+  $("m-jobid").textContent = id;
+  const s = $("m-job-status"); s.textContent = "QUEUED"; s.className = "status-pill queued";
+  $("m-cancel").disabled = false;
+  const p = $("m-player"); p.pause(); p.removeAttribute("src"); p.classList.add("hidden");
+  $("m-dl-row").classList.add("hidden");
+  $("m-err-banner").classList.add("hidden"); $("m-err-banner").textContent = "";
+  $("m-log").textContent = "";
+  $("m-elapsed").textContent = "0:00";
+  setFootIdle();
+  $("m-prog").style.width = "0%"; $("m-pct").textContent = "0%";
+  stopWatch(id);
+  timers.set(id, setInterval(() => mPoll(id), 900));
+  mPoll(id);
+}
+async function mPoll(id) {
+  let j;
+  try {
+    const res = await fetch("/jobs/" + id);
+    if (!res.ok) {
+      if (id === currentJob) {
+        stopWatch(id);
+        const s = $("m-job-status"); s.textContent = "GONE"; s.className = "status-pill cancelled";
+      }
+      return;
+    }
+    j = await res.json();
+  } catch { return; }
+  if (id !== currentJob) return;
+  mPaint(id, j);
+}
+function mPaint(id, j) {
+  const s = $("m-job-status");
+  s.textContent = j.status.toUpperCase();
+  s.className = "status-pill " + j.status;
+  $("m-cancel").disabled = !["queued", "running"].includes(j.status);
+  const pct = Math.round((j.progress || 0) * 100);
+  $("m-prog").style.width = pct + "%";
+  $("m-pct").textContent = pct + "%";
+  $("foot-stage").textContent = j.stage || j.status;
+  $("foot-el").textContent = fmtDur(j.elapsed);
+  $("m-elapsed").textContent = fmtDur(j.elapsed);
+  mPaintStepper(j);
+
+  const log = $("m-log");
+  const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 24;
+  log.textContent = "";
+  for (const line of j.log || []) {
+    const d = document.createElement("div");
+    d.textContent = line;
+    if (/error|failed|traceback/i.test(line)) d.className = "err";
+    else if (/warn|skipped|unavailable|falling back/i.test(line)) d.className = "warn";
+    log.appendChild(d);
+  }
+  if (j.error) {
+    const d = document.createElement("div");
+    d.className = "err"; d.textContent = j.error;
+    log.appendChild(d);
+  }
+  if (atBottom) log.scrollTop = log.scrollHeight;
+
+  if (j.status === "completed") {
+    stopWatch(id);
+    $("m-prog").style.width = "100%"; $("m-pct").textContent = "100%";
+    $("foot-stage").textContent = "done";
+    $("foot-pct").textContent = "100%";
+    const dry = j.args && j.args.dry_run;
+    if (j.has_video) {
+      $("m-dl-video").classList.remove("hidden");
+      $("m-dl-video").href = "/preview/" + id;
+      const p = $("m-player");
+      p.src = "/preview/" + id + "?t=" + Date.now();
+      p.classList.remove("hidden");
+    } else {
+      $("m-dl-video").classList.add("hidden");
+    }
+    $("m-dl-row").classList.toggle("hidden", !!dry);
+    toast("ok", dry ? "Plan ready (dry run)" : "Motion ready",
+      j.has_video ? "Preview and download are ready." : "Script written — no render was requested.");
+    refreshJobs();
+  } else if (j.status === "failed" || j.status === "cancelled") {
+    stopWatch(id);
+    $("foot-stage").textContent = j.status;
+    const b = $("m-err-banner");
+    b.textContent = j.error || "Job " + j.status + ".";
+    b.classList.remove("hidden");
+    toast("err", j.status === "failed" ? "Job failed" : "Job cancelled", j.error || "");
+    refreshJobs();
+  }
+}
+$("m-go").addEventListener("click", async () => {
+  const prompt = $("m-prompt").value.trim();
+  if (prompt.length < 12) { toast("err", "Prompt too short", "Describe the film in a sentence or two."); return; }
+  if (motionSubmitting) return;
+  motionSubmitting = true;
+  $("m-go").classList.add("busy");
+  $("m-fb-label").textContent = "Generating…";
+  const fd = new FormData();
+  fd.append("prompt", prompt);
+  fd.append("aspect", motionAspect);
+  const t = $("m-target").value.trim();
+  if (t) fd.append("target", t);
+  if ($("m-style").value) fd.append("style", $("m-style").value);
+  fd.append("dry_run", $("m-f-dry_run").checked ? "1" : "0");
+  if ($("m-llm_url").value.trim()) fd.append("llm_url", $("m-llm_url").value.trim());
+  if ($("m-tts_url").value.trim()) fd.append("tts_url", $("m-tts_url").value.trim());
+  if ($("m-vo-ref_f").files.length) fd.append("vo_ref", $("m-vo-ref_f").files[0]);
+  try {
+    const res = await fetch("/motion", { method: "POST", body: fd });
+    if (!res.ok) {
+      let m = res.statusText;
+      try { m = (await res.json()).detail || m; } catch {}
+      throw new Error(m);
+    }
+    const job = await res.json();
+    toast("ok", "Job queued", "Writing the script…");
+    mWatch(job.id);
+  } catch (e) {
+    toast("err", "Could not start job", e.message);
+  } finally {
+    motionSubmitting = false;
+    $("m-go").classList.remove("busy");
+    $("m-fb-label").textContent = "Generate motion";
+  }
+});
+$("m-cancel").addEventListener("click", () => cancelJob(currentJob));
+$("m-adv-head").addEventListener("click", () => {
+  const open = !$("m-adv-body").classList.toggle("hidden");
+  $("m-adv").classList.toggle("open", open);
+});
+wireFilePick("m-vo-ref_f", "m-vo-ref-name");
+
 /* ================= jobs list ================= */
 async function refreshJobs() {
   let jobs = [];
@@ -1221,10 +1536,10 @@ async function refreshJobs() {
       if (act) {
         e.stopPropagation();
         if (act.dataset.act === "cancel") cancelJob(j.id);
-        else watch(j.id);
+        else (j.args && j.args.kind === "motion" ? mWatch(j.id) : watch(j.id));
         return;
       }
-      watch(j.id);
+      if (j.args && j.args.kind === "motion") mWatch(j.id); else watch(j.id);
     });
     box.appendChild(row);
   }
@@ -1233,6 +1548,9 @@ $("jobs-refresh").addEventListener("click", refreshJobs);
 
 /* ================= boot ================= */
 buildStepper();
+buildMotionAspects();
+buildMotionStyles();
+buildMStepper();
 loadOptions();
 loadDoctor();
 refreshJobs();

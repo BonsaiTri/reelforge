@@ -38,6 +38,9 @@ REQUIREMENTS = {
     "reframe": ("auto-reframe (YOLO)", "pip install 'reelforge[reframe]'"),
     "llm": ("LLM planning (optional)", "run Ollama/llama.cpp locally, or set OPENAI_API_KEY"),
     "tts": ("voice over (Ming TTS)", "set REELFORGE_TTS_URL or edit ~/.config/reelforge/tts.json (base_url of a served Ming model)"),
+    "hyperframes": ("motion graphics render (HyperFrames)",
+                   "install Node.js 20+ (HyperFrames resolves on demand via npx; "
+                   "it also needs a Chrome/Chromium for frame rendering)"),
     "web": ("web UI server", "pip install 'reelforge[web]'"),
     "desktop": ("desktop window", "pip install 'reelforge[desktop]'"),
     "disk": ("disk space for renders", "free up space in the work directory"),
@@ -296,6 +299,25 @@ def check_tts() -> Check:
         return Check("tts", MISSING, f"endpoint not reachable: {base}")
 
 
+def check_hyperframes() -> Check:
+    """Report the motion-graphics renderer without blocking on npm.
+
+    HyperFrames resolves via `npx` (no local install), so the check is just
+    "does npx exist" — the real render is what exercises Chrome, and that
+    costs too much for a doctor run. ``motion.prerequisites`` probes
+    ``npx hyperframes --version`` with a short budget and degrades softly.
+    """
+    from .engine import motion  # local import: keeps startup cheap
+
+    try:
+        ok, detail = motion.prerequisites(timeout=20.0)
+    except Exception as exc:  # noqa: BLE001 - a probe must never raise
+        return Check("hyperframes", MISSING, f"probe failed: {exc}")
+    if ok:
+        return Check("hyperframes", OK, detail)
+    return Check("hyperframes", MISSING, detail)
+
+
 def check_ui() -> list[Check]:
     out: list[Check] = []
     has_web = _module("fastapi") and _module("uvicorn")
@@ -352,6 +374,7 @@ def report(work_dir: Path | None = None) -> dict:
     checks.extend(check_asr())
     checks.append(check_llm())
     checks.append(check_tts())
+    checks.append(check_hyperframes())
     checks.extend(check_ui())
     checks.append(check_disk(work_dir))
 

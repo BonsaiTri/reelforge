@@ -733,6 +733,48 @@ def cmd_run(args) -> int:
 
 
 # --------------------------------------------------------------------------
+# motion (prompt -> script -> HyperFrames motion graphics + Ming TTS voice-over)
+# --------------------------------------------------------------------------
+def cmd_motion(args) -> int:
+    from .config import default_work_dir
+    from . import pipeline
+
+    out = (
+        Path(args.output).expanduser().resolve()
+        if args.output
+        else default_work_dir() / f"motion-{time.strftime('%Y%m%d-%H%M%S')}.mp4"
+    )
+    _, job = pipeline.run_motion(
+        args.prompt,
+        out,
+        aspect=args.aspect,
+        target_seconds=args.target,
+        style=args.style,
+        vo_ref=Path(args.vo_ref) if args.vo_ref else None,
+        tts_url=args.tts_url,
+        llm_url=args.llm_url,
+        dry_run=args.dry_run,
+    )
+    print()
+    script_path = job.job_dir / "script.json"
+    if script_path.exists():
+        try:
+            script = json.loads(script_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            script = None
+        if script:
+            scenes = script["scenes"]
+            total = sum(s["duration"] for s in scenes)
+            print(f"script: \"{script['title']}\"  ({len(scenes)} scenes, {total:.0f}s)")
+            for i, scene in enumerate(script["scenes"], 1):
+                print(f"  {i:>2}. [{scene['kind']:>6}]  {scene['text']}")
+    if not args.dry_run:
+        print(f"\noutput: {_rel(out)}")
+    print(f"job:    {_rel(job.job_dir)}")
+    return 0
+
+
+# --------------------------------------------------------------------------
 # serve (Phase D) — loopback-only job API
 # --------------------------------------------------------------------------
 def cmd_serve(args) -> int:

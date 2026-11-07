@@ -1,0 +1,520 @@
+"""Motion-graphics engine: prompt -> script -> HyperFrames composition -> video.
+
+Complements `hyperframes.py` (the ASS caption-burn engine): that one overlays
+captions on existing footage; this one generates a full-frame motion-graphics
+film from scratch.
+
+Pipeline order (mirrors `pipeline.run_motion`):
+
+1. An LLM turns a one-line prompt into a scene script
+   (narration text + on-screen headline + scene kind).
+2. Ming TTS narrates each scene (voice cloning via a reference clip).
+3. Scene durations are set from the *measured* narration length, then a
+   deterministic HyperFrames composition is written from the script, so the
+   film ends exactly when the voice ends.
+4. `npx hyperframes render` renders the composition to MP4, and ffmpeg mixes
+   the per-scene WAVs at their timeline offsets and muxes the narration in.
+
+The composition builder deliberately emits a small fixed set of templates
+(kicker / headline / sub with GSAP entrances) instead of free-form HTML:
+prompt-injected text must never become executable markup, and renders must
+stay reproducible. All injected text is HTML-escaped.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import os
+import shutil
+import subprocess
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .ffmpeg import ffmpeg
+
+TAIL_SECONDS = 0.6      # breathing room after each scene's narration
+OUTRO_TAIL_SECONDS = 1.2  # the last scene holds a beat longer
+DEFAULT_CHARS_PER_SEC = 16.0  # used for duration *estimates* (dry run)
+
+ASPECT_SIZES = {
+    "9:16": (1080, 1920),
+    "16:9": (1920, 1080),
+    "1:1": (1080, 1080),
+    "4:5": (1080, 1350),
+    "4:3": (1280, 960),
+}
+
+SCENE_KINDS = ("title", "beat", "outro")
+
+PALETTES: dict[str, dict] = {
+    "ink": {
+        "ground": "#0a0a0f", "ink": "#f5f5f7",
+        "accents": ["#6ee7ff", "#a78bfa", "#f472b6", "#34d399", "#fbbf24", "#f87171"],
+    },
+    "ember": {
+        "ground": "#160a05", "ink": "#fff3ea",
+        "accents": ["#ff8a3c", "#ffb25e", "#ff5e5b", "#ffd97d", "#ff7ab8"],
+    },
+    "teal": {
+        "ground": "#04141a", "ink": "#eafcff",
+        "accents": ["#2dd4bf", "#38bdf8", "#a5f3fc", "#34d399", "#818cf8"],
+    },
+    "paper": {
+        "ground": "#f6f1e7", "ink": "#1a1712",
+        "accents": ["#c2452d", "#1f6f5c", "#b98a1c", "#31479b", "#7a2f8f"],
+    },
+    "violet": {
+        "ground": "#120818", "ink": "#f4ecff",
+        "accents": ["#a78bfa", "#f0abfc", "#818cf8", "#e879f9", "#67e8f9"],
+    },
+}
+
+
+class MotionError(RuntimeError):
+    """A motion stage failed (script, TTS, hyperframes render, audio mix, mux)."""
+
+
+# ---------------------------------------------------------------------------
+# Script
+# ---------------------------------------------------------------------------
+
+@dataclass
+class MotionScene:
+    text: str           # narration line (what the voice says)
+    visual: str         # short on-screen headline (a few words)
+    kind: str = "beat"  # title | beat | outro
+    duration: float = 0.0  # set after TTS measurement (audio + tail)
+
+
+@dataclass
+class MotionScript:
+    title: str
+    scenes: list = field(default_factory=list)  # MotionScene
+
+    @property
+    def total_seconds(self) -> float:
+        return sum(s.duration for s in self.scenes)
+
+    def offsets(self) -> list[float]:
+        """Timeline start of each scene (sum of preceding durations)."""
+        out, acc = [], 0.0
+        for s in self.scenes:
+            out.append(acc)
+            acc += s.duration
+        return out
+
+    def to_dict(self) -> dict:
+        return {
+            "title": self.title,
+            "scenes": [
+                {"text": s.text, "visual": s.visual, "kind": s.kind,
+                 "duration": round(s.duration, 3)}
+                for s in self.scenes
+            ],
+        }
+
+
+def _normalize_script(obj) -> MotionScript:
+    """Validate an LLM reply and return a MotionScript.
+
+    Raises ValueError on a schema violation — `LLM.json` re-asks with the
+    error attached on the next attempt.
+    """
+    if not isinstance(obj, dict):
+        raise ValueError("expected a JSON object")
+    title = str(obj.get("title") or "").strip()
+    if not (3 <= len(title) <= 90):
+        raise ValueError(f"title must be 3-90 chars, got {len(title)}")
+    raw_scenes = obj.get("scenes")
+    if not isinstance(raw_scenes, list) or not (3 <= len(raw_scenes) <= 12):
+        raise ValueError(f"scenes must be a list of 3-12 entries, got {len(raw_scenes) if isinstance(raw_scenes, list) else type(raw_scenes).__name__}")
+    scenes: list[MotionScene] = []
+    for i, sc in enumerate(raw_scenes):
+        if not isinstance(sc, dict):
+            raise ValueError(f"scene {i + 1} must be an object")
+        text = str(sc.get("text") or "").strip()
+        visual = str(sc.get("visual") or sc.get("headline") or "").strip() or text[:40]
+        kind = str(sc.get("kind") or "beat").strip().lower()
+        if kind not in SCENE_KINDS:
+            kind = "beat"
+        if not (8 <= len(text) <= 400):
+            raise ValueError(f"scene {i + 1} narration must be 8-400 chars, got {len(text)}")
+        scenes.append(MotionScene(text=text, visual=visual[:80], kind=kind))
+    # A film always opens with a title card and closes with an outro: the
+    # model is told to, but this keeps the template honest either way.
+    scenes[0].kind = "title"
+    scenes[-1].kind = "outro"
+    return MotionScript(title=title, scenes=scenes)
+
+
+_SCRIPT_SYSTEM = (
+    "You are a motion-graphics director writing the script for a short "
+    "full-screen animated film (no live footage: kinetic type, color fields, "
+    "simple geometric motion). "
+    "Return ONLY a JSON object with exactly this shape:\n"
+    '{"title": "short punchy film title (5-12 words)",\n'
+    ' "scenes": [{"text": "one narration sentence for this scene (8-18 words, spoken in ~3-6 seconds)",\n'
+    '             "visual": "the on-screen headline for this scene (2-6 words)",\n'
+    '             "kind": "title" | "beat" | "outro"}]}\n'
+    "Rules: the first scene has kind \"title\" (its visual is the film title), "
+    "the last scene has kind \"outro\", everything between is \"beat\". "
+    "The narration must read as one continuous voice-over when the scenes are "
+    "played in order — no scene numbers, no stage directions, no markdown. "
+    "Match the tone the prompt asks for; keep every sentence short enough to "
+    "be spoken in a few seconds."
+)
+
+
+def generate_script(prompt: str, llm, target_seconds: float = 30.0) -> MotionScript:
+    """Ask the LLM for a scene script shaped to `target_seconds`."""
+    n = max(3, min(12, int(round(target_seconds / 4))))
+    user = (
+        f"Prompt: {prompt.strip()}\n"
+        f"Target length: about {target_seconds:.0f} seconds, so use exactly {n} scenes. "
+        f"Aim for a total narration of roughly {int(target_seconds * DEFAULT_CHARS_PER_SEC)} characters."
+    )
+    obj = llm.json(
+        [
+            {"role": "system", "content": _SCRIPT_SYSTEM},
+            {"role": "user", "content": user},
+        ],
+        validate=_normalize_script,
+        attempts=3,
+        temperature=0.7,
+    )
+    return obj
+
+
+# ---------------------------------------------------------------------------
+# Composition builder (deterministic templates, all text escaped)
+# ---------------------------------------------------------------------------
+
+def _hex_rgba(value: str, alpha: float) -> str:
+    value = value.lstrip("#")
+    r, g, b = (int(value[i:i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r}, {g}, {b}, {alpha:.2f})"
+
+
+def pick_palette(style: str | None, seed: str) -> str:
+    """Resolve a palette key; 'auto' (or anything unknown) hashes onto one."""
+    if style and style in PALETTES:
+        return style
+    keys = sorted(PALETTES)
+    return keys[abs(hash(seed)) % len(keys)]
+
+
+def _scene_background(i: int, accent: str) -> str:
+    """CSS background for scene i — four rotating deterministic patterns."""
+    a = accent
+    glow = _hex_rgba(a, 0.28)
+    slab = _hex_rgba(a, 0.20)
+    line = _hex_rgba(a, 0.10)
+    which = i % 4
+    if which == 0:  # corner glow
+        return f"radial-gradient(62% 52% at 26% 20%, {glow} 0%, transparent 62%), radial-gradient(40% 34% at 82% 88%, {_hex_rgba(a, 0.14)} 0%, transparent 60%)"
+    if which == 1:  # diagonal slab
+        return f"linear-gradient(115deg, transparent 40%, {slab} 40%, {slab} 58%, transparent 58%), radial-gradient(50% 44% at 74% 30%, {_hex_rgba(a, 0.16)} 0%, transparent 62%)"
+    if which == 2:  # grid + center glow
+        return (
+            f"repeating-linear-gradient(0deg, {line} 0 2px, transparent 2px 96px), "
+            f"repeating-linear-gradient(90deg, {line} 0 2px, transparent 2px 96px), "
+            f"radial-gradient(58% 48% at 50% 46%, {glow} 0%, transparent 66%)"
+        )
+    return (  # which == 3: ring
+        f"radial-gradient(circle at 70% 62%, transparent 33%, {_hex_rgba(a, 0.30)} 34%, transparent 37%), "
+        f"radial-gradient(60% 50% at 28% 24%, {_hex_rgba(a, 0.16)} 0%, transparent 60%)"
+    )
+
+
+def composition_html(
+    script: MotionScript,
+    width: int,
+    height: int,
+    *,
+    palette_key: str,
+    fps: int = 30,
+) -> str:
+    """Emit the HyperFrames `index.html` for the script.
+
+    Scene windows come from `MotionScene.duration` (set from measured TTS
+    audio by the pipeline), so the composition's total duration matches the
+    narration track exactly.
+    """
+    pal = PALETTES[palette_key]
+    min_dim = min(width, height)
+    headline_px = int(min_dim * 0.115)
+    title_px = int(headline_px * 1.35)
+    sub_px = int(min_dim * 0.038)
+    kicker_px = int(min_dim * 0.024)
+
+    offsets = script.offsets()
+    total = script.total_seconds
+    esc = html.escape
+
+    scene_blocks: list[str] = []
+    tl_lines: list[str] = []
+    for i, (scene, start) in enumerate(zip(script.scenes, offsets)):
+        dur = scene.duration
+        accent = pal["accents"][i % len(pal["accents"])]
+        kind = scene.kind
+        headline = script.title if kind == "title" else scene.visual
+        sub = scene.text if len(scene.text) <= 140 else scene.text[:137].rsplit(" ", 1)[0] + "…"
+        kicker = f"{i + 1:02d}" + (" · INTRO" if kind == "title" else " · OUTRO" if kind == "outro" else "")
+        t0 = start
+        tl = (
+            f'  tl.fromTo("#s{i} .scene-bg", {{ scale: 1.06 }}, '
+            f'{{ scale: 1, duration: {dur:.3f}, ease: "none" }}, {t0:.3f});\n'
+            f'  tl.fromTo("#s{i} .kicker", {{ opacity: 0, y: 18, letterSpacing: "0.55em" }}, '
+            f'{{ opacity: 1, y: 0, letterSpacing: "0.30em", duration: 0.5, ease: "power3.out" }}, {t0 + 0.05:.3f});\n'
+            f'  tl.fromTo("#s{i} .headline", {{ opacity: 0, y: 46, filter: "blur(14px)" }}, '
+            f'{{ opacity: 1, y: 0, filter: "blur(0px)", duration: 0.65, ease: "power4.out" }}, {t0 + 0.12:.3f});\n'
+            f'  tl.fromTo("#s{i} .sub", {{ opacity: 0, y: 22 }}, '
+            f'{{ opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }}, {t0 + 0.30:.3f});\n'
+        )
+        if kind == "title":
+            tl += (
+                f'  tl.fromTo("#s{0} .headline", {{ scale: 1.08 }}, '
+                f'{{ scale: 1, duration: {max(dur - 0.7, 1.0):.3f}, ease: "power1.inOut" }}, {t0:.3f});\n'
+            )
+        if kind == "outro":
+            tl += (
+                f'  tl.to("#s{i} .headline", {{ y: -26, duration: {max(dur - 0.6, 1.0):.3f}, ease: "power1.in" }}, {t0 + 0.4:.3f});\n'
+            )
+        tl += f'  tl.to("#s{i}", {{ opacity: 0, duration: 0.25, ease: "power1.in" }}, {max(t0 + dur - 0.25, t0 + 0.05):.3f});\n'
+        tl_lines.append(tl)
+        scene_blocks.append(
+            f'    <section id="s{i}" class="scene clip" '
+            f'data-start="{start:.3f}" data-duration="{dur:.3f}" data-track-index="0" '
+            f'style="--accent:{accent}">\n'
+            f'      <div class="scene-bg" style="background: {_scene_background(i, accent)}"></div>\n'
+            f'      <div class="kicker">{esc(kicker)}</div>\n'
+            f'      <h2 class="headline{" is-title" if kind == "title" else ""}">{esc(headline)}</h2>\n'
+            f'      <p class="sub">{esc(sub)}</p>\n'
+            f"    </section>\n"
+        )
+
+    css = f"""
+      * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+      html, body {{
+        width: {width}px; height: {height}px; overflow: hidden;
+        background: {pal['ground']};
+        font-family: "Avenir Next", "Segoe UI", -apple-system, "Helvetica Neue", Arial, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }}
+      #root {{ position: relative; width: 100%; height: 100%; }}
+      .scene {{
+        position: absolute; inset: 0;
+        display: flex; flex-direction: column; justify-content: center;
+        align-items: flex-start; padding: 12% 9%;
+      }}
+      .scene-bg {{ position: absolute; inset: 0; }}
+      .kicker {{
+        position: relative; color: var(--accent);
+        font-size: {kicker_px}px; font-weight: 700;
+        letter-spacing: 0.30em; text-transform: uppercase;
+        margin-bottom: {int(kicker_px * 0.9)}px;
+      }}
+      .headline {{
+        position: relative; color: {pal['ink']};
+        font-size: {headline_px}px; font-weight: 800; line-height: 1.05;
+        letter-spacing: -0.02em; max-width: 92%;
+      }}
+      .headline.is-title {{ font-size: {title_px}px; }}
+      .sub {{
+        position: relative; margin-top: {int(sub_px * 1.1)}px;
+        color: {pal['ink']}; opacity: 0.82;
+        font-size: {sub_px}px; font-weight: 400; line-height: 1.35; max-width: 88%;
+      }}
+    """
+
+    js = (
+        "  const tl = gsap.timeline({ paused: true });\n"
+        + "".join(tl_lines)
+        + '  window.__timelines["main"] = tl;\n  tl.seek(0);\n'
+    )
+
+    return (
+        "<!doctype html>\n"
+        f'<html lang="en">\n  <head>\n    <meta charset="UTF-8" />\n'
+        f'    <meta name="viewport" content="width={width}, height={height}" />\n'
+        '    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>\n'
+        f"    <style>{css}    </style>\n  </head>\n  <body>\n"
+        f'    <div id="root" data-composition-id="main" data-start="0" '
+        f'data-duration="{total:.3f}" data-width="{width}" data-height="{height}" data-fps="{fps}">\n'
+        + "".join(scene_blocks) +
+        "    </div>\n"
+        f"    <script>\n{js}    </script>\n  </body>\n</html>\n"
+    )
+
+
+def scaffold_project(project: Path, html_content: str, name: str) -> None:
+    """Write the minimal project files `hyperframes render` expects."""
+    project.mkdir(parents=True, exist_ok=True)
+    (project / "index.html").write_text(html_content, encoding="utf-8")
+    (project / "hyperframes.json").write_text(
+        json.dumps(
+            {
+                "$schema": "https://hyperframes.heygen.com/schema/hyperframes.json",
+                "registry": "https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry",
+                "paths": {
+                    "blocks": "compositions",
+                    "components": "compositions/components",
+                    "assets": "assets",
+                },
+                "media": {"autoProxy": True},
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (project / "meta.json").write_text(
+        json.dumps(
+            {"id": name, "name": name, "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ")},
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (project / "package.json").write_text(
+        json.dumps(
+            {"name": name, "private": True, "type": "module", "scripts": {}},
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Node / HyperFrames runtime
+# ---------------------------------------------------------------------------
+
+def _npx() -> str | None:
+    return shutil.which("npx")
+
+
+def prerequisites(timeout: float = 180.0) -> tuple[bool, str]:
+    """(ok, detail): is the HyperFrames renderer usable from this machine?
+
+    Fast path: `npx hyperframes --version` (the package is usually already in
+    the npx cache; the first run downloads it). `--version` is not guaranteed
+    on every CLI build, so a non-zero exit is not an automatic failure —
+    the render itself would still work.
+    """
+    npx = _npx()
+    if not npx:
+        return False, "no-node: npx not found on PATH (install Node.js 20+)"
+    try:
+        proc = subprocess.run(
+            [npx, "--yes", "hyperframes", "--version"],
+            capture_output=True, text=True, timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+        )
+        version = (proc.stdout or proc.stderr or "").strip().splitlines()
+        version = version[-1] if version else ""
+        if proc.returncode == 0 and version:
+            return True, f"hyperframes {version} via {npx}"
+        return True, f"npx {npx} found; version probe inconclusive (exit {proc.returncode})"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return True, f"npx found but version probe failed: {exc}"
+
+
+def render_video(
+    project: Path,
+    out_mp4: Path,
+    *,
+    fps: int = 30,
+    timeout: float = 1800.0,
+    log=None,
+) -> Path:
+    """Render the composition directory to an MP4 (video only, no audio)."""
+    npx = _npx()
+    if not npx:
+        raise MotionError("npx not found on PATH — install Node.js 20+ for HyperFrames")
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        npx, "--yes", "hyperframes", "render", str(project),
+        "-o", str(out_mp4),
+        "--format", "mp4",
+        "-q", "looks",
+        "-f", str(fps),
+        "--quiet",
+    ]
+    log and log(f"hyperframes render {project.name} -> {out_mp4.name}")
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True, text=True, timeout=timeout, cwd=str(project),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise MotionError(f"hyperframes render timed out after {timeout:.0f}s") from exc
+    if proc.returncode != 0 or not out_mp4.is_file():
+        tail = "\n".join(
+            "\n".join((proc.stderr or "") + "\n" + (proc.stdout or "")).strip().splitlines()[-15:]
+        )
+        raise MotionError(f"hyperframes render failed (exit {proc.returncode}):\n{tail}")
+    return out_mp4
+
+
+# ---------------------------------------------------------------------------
+# Narration assembly
+# ---------------------------------------------------------------------------
+
+def assemble_narration(
+    wavs: list[tuple[Path, float]],
+    total: float,
+    out_wav: Path,
+    *,
+    log=None,
+) -> Path:
+    """Mix per-scene WAVs at their timeline offsets into one narration track.
+
+    `wavs` is [(scene wav, start offset seconds)] in scene order; `total` is
+    the film length (sum of scene durations).
+    """
+    if not wavs:
+        raise MotionError("no narration audio to mix")
+    inputs: list[str] = []
+    parts: list[str] = []
+    for i, (wav, offset) in enumerate(wavs):
+        ms = max(0, int(offset * 1000))
+        inputs += ["-i", str(wav)]
+        parts.append(f"[{i}]adelay={ms}|{ms}[a{i}]")
+    n = len(wavs)
+    if n == 1:
+        fc = f"{parts[0]};[a0]apad,atrim=end={total:.3f}"
+    else:
+        mix = "".join(f"[a{i}]" for i in range(n))
+        fc = (
+            ";".join(parts)
+            + f";{mix}amix=inputs={n}:normalize=0:dropout_transition=0,apad,atrim=end={total:.3f}"
+        )
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    ffmpeg(
+        inputs + ["-filter_complex", fc, "-ar", "44100", "-ac", "2", str(out_wav)],
+        timeout=600,
+    )
+    log and log(f"narration mix {n} scene(s) -> {out_wav.name} ({total:.1f}s)")
+    return out_wav
+
+
+def mux(video: Path, audio: Path, out_mp4: Path, *, log=None) -> Path:
+    """Copy the rendered video and mux the narration as AAC."""
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    ffmpeg(
+        [
+            "-i", str(video),
+            "-i", str(audio),
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart",
+            str(out_mp4),
+        ],
+        timeout=900,
+    )
+    log and log(f"mux {video.name} + {audio.name} -> {out_mp4.name}")
+    return out_mp4

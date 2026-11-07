@@ -28,7 +28,7 @@ FORMATS = ("short", "recap", "longform")
 #: unreadable cache); print those without a traceback.
 ENGINE_ERRORS = frozenset({"TranscribeError", "AlignmentError", "LLMError", "CacheError",
                            "CleanError", "DiarizationError", "HyperFramesError",
-                           "ReframeError", "AssetError", "TtsError", "PipelineError"})
+                           "ReframeError", "AssetError", "TtsError", "PipelineError", "MotionError"})
 
 
 def _add_analysis(p: argparse.ArgumentParser) -> None:
@@ -125,6 +125,20 @@ def build_parser() -> argparse.ArgumentParser:
     _add_render_opts(sp)
     _add_vo(sp)
     sp.set_defaults(func="cmd_run")
+
+    sm = sub.add_parser("motion", help="prompt -> script -> motion graphic video (HyperFrames + Ming TTS)")
+    sm.add_argument("prompt", help="what the film should be about (one or more sentences)")
+    sm.add_argument("-o", "--output", default=None, help="output mp4 (default <work>/motion-<timestamp>.mp4)")
+    sm.add_argument("--aspect", default="9:16", choices=("9:16", "16:9", "1:1", "4:5", "4:3"),
+                    help="canvas — no 'source': generated film needs a fixed canvas")
+    sm.add_argument("--target", type=float, default=30.0, help="target runtime in seconds, 5-180 (default 30)")
+    sm.add_argument("--style", default=None, choices=("ink", "ember", "teal", "paper", "violet"),
+                    help="color palette (default: LLM picks)")
+    sm.add_argument("--vo-ref", default=None, help="audio clip to clone the voice from (Ming TTS); omit = default voice")
+    sm.add_argument("--tts-url", default=None, help="OpenAI-compatible TTS base URL (default: REELFORGE_TTS_URL / tts.json)")
+    sm.add_argument("--llm-url", default=None, help="OpenAI-compatible LLM base URL (default: config/env discovery)")
+    sm.add_argument("--dry-run", action="store_true", help="write the LLM script + timing only, no TTS/render")
+    sm.set_defaults(func="cmd_motion")
 
     sp = sub.add_parser("probe", help="inspect a video")
     sp.add_argument("file")
