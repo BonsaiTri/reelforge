@@ -614,6 +614,22 @@ def cmd_render(args) -> int:
 
     vf_for_clip = _reframe_vf(cache, media, out_w, out_h, settings)
 
+    tts_tracks = None
+    if args.vo_script:
+        from .engine import tts as tts_mod
+
+        script_text = Path(args.vo_script).read_text(encoding="utf-8").strip()
+        if not script_text:
+            print("error: voice-over script is empty", file=sys.stderr)
+            return 1
+        vo_settings = tts_mod.tts_settings(
+            base_url=args.tts_url,
+            ref_audio=Path(args.vo_ref) if args.vo_ref else None,
+        )
+        vo_plan = tts_mod.plan(edl, script_text, cache=cache, settings=vo_settings)
+        tts_tracks = [(t.offset, t.wav) for t in vo_plan.tracks]
+        print(f"voice-over {len(tts_tracks)} segment(s), mode={args.vo_mode}")
+
     t = _tick("render")
     stats = ffmpeg_render.render_edl(
         source=src,
@@ -629,6 +645,8 @@ def cmd_render(args) -> int:
         overlay_graph=overlay_graph,
         overlay_inputs=overlay_inputs,
         overlay_key=overlay_key,
+        tts_tracks=tts_tracks,
+        vo_mode=args.vo_mode,
     )
     print(" " * 40, end="\r")
     t(f"{stats['size'][0]}x{stats['size'][1]}, {stats['duration']:.1f}s")
@@ -693,6 +711,10 @@ def cmd_run(args) -> int:
         reframe_stride=args.reframe_stride,
         reframe_confidence=args.reframe_confidence,
         reframe_model=args.reframe_model,
+        vo_script=Path(args.vo_script) if args.vo_script else None,
+        vo_ref=Path(args.vo_ref) if args.vo_ref else None,
+        vo_mode=args.vo_mode,
+        tts_url=args.tts_url,
     )
     print()
     print(outline(edl))

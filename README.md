@@ -201,6 +201,7 @@ manifest (`details.subtitles`, `details.asr`):
 | Node or Chrome missing for `hyperframes` | `no-node`/`no-chrome`, falls back to ASS |
 | cleaner/diarizer/detector unavailable | stage reports `no-cleaner`/`no-detector`, pipeline continues |
 | ASR or LLM unreachable | `error: …` on stderr, exit code 1 (no traceback unless `REELFORGE_TRACEBACK=1`) |
+| TTS endpoint unreachable / rejecting | `error: …` on stderr, exit code 1 — the run fails before the render; nothing partial is written |
 
 ### Speaker labels (`--diarize`)
 
@@ -248,6 +249,42 @@ Only *successful* tracks are cached. A detector that failed transiently (GPU
 busy, weights half-downloaded) used to be cached forever, silently degrading
 every later render to a static crop; a corrupt cached track is now a cache
 miss, not a crash.
+
+### Voice over (`--vo-script`, Ming TTS)
+
+```bash
+reelforge run take.mp4 --vo-script script.txt --vo-ref voice.wav --vo-mode duck
+```
+
+The narration is plain text. ReelForge splits it into sentences, distributes
+the lines over the planned clips proportionally to their duration (~16
+characters/second), and calls a **Ming TTS** endpoint once per chunk — any
+server exposing the OpenAI-compatible `POST /v1/audio/speech` (vLLM-Omni or
+SGLang-Omni serving a Ming-3.0-TTS / Ming-omni-tts checkpoint). The returned
+44.1 kHz WAVs are placed on the final timeline with `adelay` and mixed in the
+*same* FFmpeg pass as the cut — no second render:
+
+- `--vo-mode duck` (default): the original audio is sidechain-compressed while
+  the voice is playing, then everything is mixed;
+- `--vo-mode mix`: a plain `amix` at full source level;
+- `--vo-mode replace`: only the voice-over in the output.
+
+`--vo-ref voice.wav` clones that voice: the file is sent as a base64 data URL
+(`ref_audio`), optionally with its transcript via `REELFORGE_TTS_REF_TEXT`.
+Endpoint, model, key and voice come from `~/.config/reelforge/tts.json` or the
+environment:
+
+```json
+{"base_url": "http://127.0.0.1:8000/v1", "model": "inclusionAI/Ming-omni-tts-0.5B", "voice": "default"}
+```
+
+`REELFORGE_TTS_URL`, `REELFORGE_TTS_KEY`, `REELFORGE_TTS_MODEL`,
+`REELFORGE_TTS_VOICE`, `REELFORGE_TTS_REF`, `REELFORGE_TTS_REF_TEXT` override
+the file. Synthesis is cached on the chunk text plus endpoint material, so
+re-rendering with the same script makes no new TTS calls. Voice over is
+independent of captions — it works with both `ass` and `hyperframes` overlays
+(at the same time: overlays are video, the voice-over is audio) — and the web
+gui uploads the script and reference file directly.
 
 ### LLM discovery (no configuration)
 
@@ -448,7 +485,8 @@ implementation. It picks a free port on `127.0.0.1`, starts uvicorn in a thread,
 waits for `/health`, then opens the window. Nothing is ever sent off the machine.
 
 Drop a video in, choose mode/aspect/target/preset/profile, tick any feature
-flags, press **Forge it**. While a job runs you get live stage + progress, a
+flags (optionally attach a voice-over script + reference voice), press
+**Forge it**. While a job runs you get live stage + progress, a
 cancel button, and when it finishes an inline player plus the `.mp4`, `.edl.json`
 and `manifest.json` downloads.
 
@@ -513,7 +551,8 @@ filesystem paths, so exposing it on a LAN interface would let anyone on the
 network read and write your files. If you need remote access, put it behind an
 authenticating reverse proxy on the same machine.
 
-`POST /run` (multipart upload + Form fields) → job id; `GET /jobs/{id}` for
+`POST /run` (multipart upload + Form fields; voice-over jobs also accept
+`vo_script` / `vo_ref` file uploads and `vo_mode`) → job id; `GET /jobs/{id}` for
 status/stage/log; `GET /edl/{id}` and `GET /preview/{id}` for artifacts;
 `POST /jobs/{id}/cancel` for graceful cancellation. Jobs run in a bounded
 worker pool, each in its own `work/<job>/` directory; upload size is capped

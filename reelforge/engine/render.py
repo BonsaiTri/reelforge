@@ -10,6 +10,9 @@ from pathlib import Path
 from . import ffmpeg as ff
 from .cache import Cache
 
+VO_MODES = ("duck", "mix", "replace")
+
+
 ASPECTS: dict[str, tuple[int, int] | None] = {
     "source": None,
     "16:9": (1920, 1080),
@@ -166,6 +169,73 @@ def concat(parts: list[Path], out: Path) -> Path:
     return out
 
 
+def _tts_graph(
+    tts_files: list[tuple[float, Path]],
+    first_input: int,
+    *,
+    vo_mode: str,
+    vo_vol: float,
+    lufs: float | None,
+) -> tuple[list[str], str]:
+    """Filter chains that place delayed TTS segments on the final timeline
+    and mix them against the joined clip's audio. `first_input` is the input
+    index of the first TTS file (0 = joined clip, 1..N = overlays if any).
+
+    Returns (chains, audio_map_label):
+      * duck    - the source audio is sidechain-compressed whenever any
+                  segment is playing, then everything is mixed;
+      * mix     - plain mix, source keeps its full level;
+      * replace - the output audio is the voice-over alone.
+    """
+    if vo_mode not in VO_MODES:
+        raise ValueError(f"unknown voice-over mode {vo_mode!r} (expected {', '.join(VO_MODES)})")
+    n = len(tts_files)
+    labels: list[str] = []
+    chains: list[str] = []
+    for j, (off, _p) in enumerate(tts_files):
+        ms = max(0, int(round(off * 1000)))
+        label = f"vo{j}"
+        labels.append(label)
+        chains.append(
+            f"[{first_input + j}:a]adelay={ms},aresample=48000,volume={vo_vol:g}[{label}]"
+        )
+
+    if vo_mode == "replace":
+        if n == 1:
+            chains[-1] = chains[-1][:-len("[vo0]")] + "[mix]"
+        else:
+            chains.append("[" + "][".join(labels) + f"]amix=inputs={n}:normalize=0[mix]")
+    else:
+        if vo_mode == "duck":
+            # A dedicated trigger track (the sum of all segments) drives one
+            # compressor on the source, instead of N compressors in series.
+            if n == 1:
+                # one segment: it is the trigger directly
+                chains.append(
+                    "[0:a][vo0]sidechaincompress=threshold=0.015:ratio=3:attack=50:"
+                    "release=400:level_sc=1[ducked]"
+                )
+            else:
+                chains.append("[" + "][".join(labels) + f"]amix=inputs={n}:normalize=0[trig]")
+                chains.append(
+                    "[0:a][trig]sidechaincompress=threshold=0.015:ratio=3:attack=50:"
+                    "release=400:level_sc=1[ducked]"
+                )
+            src, mix_in = "ducked", 1 + n
+        else:  # mix
+            src, mix_in = "0:a", 1 + n
+        chains.append(
+            f"[{src}]" + "[" + "][".join(labels) + f"]amix=inputs={mix_in}:normalize=0[mix]"
+        )
+
+    if lufs is not None:
+        # With -filter_complex, -af would never see this stream: loudnorm has
+        # to live inside the graph.
+        chains.append(f"[mix]loudnorm=I={lufs}:TP=-1.5:LRA=11[afout]")
+        return chains, "[afout]"
+    return chains, "[mix]"
+
+
 def render_edl(
     *,
     source: str | Path,
@@ -183,6 +253,9 @@ def render_edl(
     overlay_graph: str | None = None,
     overlay_inputs: list[str | Path] | None = None,
     overlay_key: str = "",
+    tts_tracks: list[tuple[float, str | Path]] | None = None,
+    vo_mode: str = "duck",
+    vo_vol: float = 1.0,
 ) -> dict:
     """Cut every clip, join them, then burn captions + normalise loudness once.
 
@@ -196,6 +269,11 @@ def render_edl(
     `overlay_inputs` are the transparent WebMs it references, passed as real
     `-i` inputs (input 1 onwards): absolute paths inside a filter graph are
     unescapable on Windows, and `movie=` with a loop option never terminates.
+
+    `tts_tracks` is a list of (offset_s, wav_path): pre-synthesized voice-over
+    segments placed at final-timeline offsets, mixed into the audio in the
+    same pass (see `_tts_graph`). `vo_mode` picks duck|mix|replace, `vo_vol`
+    scales the voice level (1.0 = as synthesized).
     """
     source = Path(source).expanduser().resolve()
     out = Path(out).expanduser().resolve()
@@ -254,7 +332,13 @@ def render_edl(
             "lufs": target_lufs,
             "overlay": overlay_key,
             "vf": vf_key,
-            "v": 6,
+            "tts": [
+                (round(float(off), 3), cache.digest_file(Path(p).expanduser().resolve()))
+                for off, p in (tts_tracks or [])
+            ],
+            "vo_mode": vo_mode,
+            "vo_vol": vo_vol,
+            "v": 7,
         },
     )
 
@@ -273,6 +357,18 @@ def render_edl(
     if not Cache.hit(joined, min_bytes=1000):
         concat(parts, joined)
 
+    tts_files: list[tuple[float, Path]] = [
+        (float(off), Path(p).expanduser().resolve()) for off, p in (tts_tracks or [])
+    ]
+    codectail = [
+        "-c:v", "libx264", "-crf", str(crf), "-preset", preset,
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+        "-movflags", "+faststart",
+        out,
+    ]
+    cwd = ass_list[0].parent if ass_list else d
+
     if overlay_graph:
         # One filter_complex: burn captions into [base], then overlay the
         # HyperFrames segments onto it. Overlays are inputs 1..N (absolute,
@@ -288,36 +384,54 @@ def render_edl(
         args: list = ["-i", joined]
         for f in overlay_files:
             args += ["-i", f]
-        args += ["-filter_complex", chain + ";" + overlay_graph,
-                 # video comes from the graph; audio is passed through from the
-                 # joined clip. Mapping only the graph silently dropped the
-                 # whole audio track (and made -af/-c:a dead options).
-                 "-map", "[outv]", "-map", "0:a?"]
-        if target_lufs is not None:
-            args += ["-af", f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11"]
-        args += [
-            "-c:v", "libx264", "-crf", str(crf), "-preset", preset,
-            "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-            "-movflags", "+faststart",
-            out,
-        ]
-        ff.ffmpeg(args, cwd=ass_list[0].parent if ass_list else d, loglevel="warning")
+        if tts_files:
+            # TTS wavs follow the overlay inputs; their indices shift by N.
+            for _off, p in tts_files:
+                args += ["-i", str(p)]
+            tts_chains, audio_map = _tts_graph(
+                tts_files, 1 + len(overlay_files),
+                vo_mode=vo_mode, vo_vol=vo_vol, lufs=target_lufs,
+            )
+            args += ["-filter_complex", chain + ";" + overlay_graph + ";" + ";".join(tts_chains),
+                     "-map", "[outv]", "-map", audio_map]
+            args += codectail
+            ff.ffmpeg(args, cwd=cwd, loglevel="warning")
+        else:
+            args += ["-filter_complex", chain + ";" + overlay_graph,
+                     # video comes from the graph; audio is passed through from the
+                     # joined clip. Mapping only the graph silently dropped the
+                     # whole audio track (and made -af/-c:a dead options).
+                     "-map", "[outv]", "-map", "0:a?"]
+            if target_lufs is not None:
+                args += ["-af", f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11"]
+            args += codectail
+            ff.ffmpeg(args, cwd=cwd, loglevel="warning")
+    elif tts_files:
+        # Voice-over without overlays: one filter_complex for the audio mix
+        # (and the ASS burn-in if any), video mapped from the graph or raw.
+        args = ["-i", joined] + [["-i", str(p)] for _off, p in tts_files]
+        tts_chains, audio_map = _tts_graph(
+            tts_files, 1, vo_mode=vo_mode, vo_vol=vo_vol, lufs=target_lufs,
+        )
+        if ass_list:
+            graph = (
+                f"[0:v]{_ass_vf(*[_ass_filter(a) for a in ass_list])}[outv];"
+                + ";".join(tts_chains)
+            )
+            video_map = "[outv]"
+        else:
+            graph = ";".join(tts_chains)
+            video_map = "0:v"
+        args += ["-filter_complex", graph, "-map", video_map, "-map", audio_map]
+        args += codectail
+        ff.ffmpeg(args, cwd=cwd, loglevel="warning")
     else:
         args = ["-i", joined]
         if ass_list:
             args += ["-vf", _ass_vf(*[_ass_filter(a) for a in ass_list])]
         if target_lufs is not None:
             args += ["-af", f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11"]
-        args += [
-            "-c:v", "libx264", "-crf", str(crf), "-preset", preset,
-            "-pix_fmt", "yuv420p",
-            # loudnorm upsamples to 192k internally; without -ar the render inherits it.
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-            "-movflags", "+faststart",
-            out,
-        ]
-        cwd = ass_list[0].parent if ass_list else d
+        args += codectail
         ff.ffmpeg(args, cwd=cwd, loglevel="warning")
 
     total = sum(c.duration for c in edl.clips)

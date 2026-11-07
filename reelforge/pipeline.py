@@ -37,6 +37,7 @@ from .engine import signals as sig_mod
 from .engine import stages as stages_mod
 from .engine import transcribe as stt
 from .engine import trim as trim_mod
+from .engine import tts as tts_mod
 from .engine.cache import Cache
 from .engine.llm import LLM
 from .engine.media import Media
@@ -329,6 +330,8 @@ def _render(
     overlay_graph: str | None = None,
     overlay_inputs=None,
     overlay_key: str = "",
+    tts_tracks=None,
+    vo_mode: str = "duck",
 ) -> dict:
     log(f"render {len(edl.clips)} clip(s) -> {out.name}{' (preview)' if preview else ''}")
     t0 = time.monotonic()
@@ -353,6 +356,8 @@ def _render(
         overlay_graph=overlay_graph,
         overlay_inputs=overlay_inputs,
         overlay_key=overlay_key,
+        tts_tracks=tts_tracks,
+        vo_mode=vo_mode,
     )
     log(f"render {time.monotonic() - t0:.1f}s -> {out.name} {stats.get('size', [])}")
     return stats
@@ -387,8 +392,12 @@ def _finish(
     reframe_confidence: float = 0.25,
     reframe_model: str | None = None,
     media=None,
+    vo_script: Path | None = None,
+    vo_ref: Path | None = None,
+    vo_mode: str = "duck",
+    tts_url: str | None = None,
 ):
-    """EDL save, dry-run stop, subtitles, final render, job complete."""
+    """EDL save, dry-run stop, subtitles, voice-over, final render, job complete."""
     from .engine import hyperframes as hf
     from .engine import reframe as rf
 
@@ -450,10 +459,30 @@ def _finish(
         else:
             log(f"reframe unavailable ({track.status}: {track.reason}) — static crop")
 
+    tts_tracks = None
+    if vo_script is not None:
+        script_text = vo_script.read_text(encoding="utf-8").strip()
+        if not script_text:
+            raise tts_mod.TtsError("voice-over script is empty")
+        cancel.check()
+        vo_settings = tts_mod.tts_settings(base_url=tts_url, ref_audio=vo_ref)
+        vo_plan = tts_mod.plan(edl, script_text, cache=cache, settings=vo_settings, log=log)
+        cancel.check()
+        tts_tracks = [(t.offset, t.wav) for t in vo_plan.tracks]
+        job.stage_done("tts")
+        job.detail("tts", {
+            "mode": vo_mode,
+            "segments": len(tts_tracks),
+            "seconds": round(sum(tts_mod.wav_duration(t.wav) for t in vo_plan.tracks), 1),
+            "clone_ref": str(vo_ref) if vo_ref else "",
+        })
+        log(f"voice-over {len(tts_tracks)} segment(s), mode={vo_mode}")
+
     _render(
         source, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf, preview=False, log=log,
         cancel=cancel, vf_for_clip=vf_for_clip, overlay_graph=overlay_graph,
         overlay_inputs=overlay_inputs, overlay_key=overlay_key,
+        tts_tracks=tts_tracks, vo_mode=vo_mode,
     )
     job.stage_done("render")
     job.complete()
@@ -489,9 +518,13 @@ def run_short(
     diarize: bool | None = None,
     asr_quality: str | None = None,
     asr_backend: str | None = None,
+    vo_script: Path | None = None,
+    vo_ref: Path | None = None,
+    vo_mode: str = "duck",
+    tts_url: str | None = None,
 ) -> tuple[Edl, Job]:
     """Highlight pipeline: probe -> transcribe -> proxy -> signals -> scenes
-    -> candidates -> LLM plan -> EDL -> captions -> render."""
+    -> candidates -> LLM plan -> EDL -> captions -> voice-over -> render."""
     m = _resolve_media(media)
     out = Path(output).expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -592,6 +625,10 @@ def run_short(
                 reframe_confidence=reframe_confidence,
                 reframe_model=reframe_model,
                 media=m,
+                vo_script=vo_script,
+                vo_ref=vo_ref,
+                vo_mode=vo_mode,
+                tts_url=tts_url,
             )
             return edl, job
         except Cancelled:
@@ -631,9 +668,13 @@ def run_longform(
     diarize: bool | None = None,
     asr_quality: str | None = None,
     asr_backend: str | None = None,
+    vo_script: Path | None = None,
+    vo_ref: Path | None = None,
+    vo_mode: str = "duck",
+    tts_url: str | None = None,
 ) -> tuple[Edl, Job]:
     """Longform pipeline: probe -> transcribe -> proxy -> signals -> silence
-    analysis -> LLM outline plan -> EDL -> chapters/captions -> render."""
+    analysis -> LLM outline plan -> EDL -> chapters/captions -> voice-over -> render."""
     m = _resolve_media(media)
     out = Path(output).expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -730,6 +771,10 @@ def run_longform(
                 reframe_confidence=reframe_confidence,
                 reframe_model=reframe_model,
                 media=m,
+                vo_script=vo_script,
+                vo_ref=vo_ref,
+                vo_mode=vo_mode,
+                tts_url=tts_url,
             )
             return edl, job
         except Cancelled:
@@ -752,6 +797,10 @@ def render_from_edl(
     work_dir: str | Path | None = None,
     quiet: bool = False,
     cancel_event: "threading.Event | None" = None,
+    vo_script: Path | None = None,
+    vo_ref: Path | None = None,
+    vo_mode: str = "duck",
+    tts_url: str | None = None,
 ) -> Path:
     """Render an existing EDL — no LLM needed, ASR only if re-laying captions.
 
@@ -804,7 +853,26 @@ def render_from_edl(
 
     with CancelController(cancel_event) as cancel:
         try:
-            _render(src, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf, preview=False, log=log, cancel=cancel)
+            tts_tracks = None
+            if vo_script is not None:
+                script_text = vo_script.read_text(encoding="utf-8").strip()
+                if not script_text:
+                    raise tts_mod.TtsError("voice-over script is empty")
+                cancel.check()
+                vo_settings = tts_mod.tts_settings(base_url=tts_url, ref_audio=vo_ref)
+                vo_plan = tts_mod.plan(edl, script_text, cache=cache, settings=vo_settings, log=log)
+                cancel.check()
+                tts_tracks = [(t.offset, t.wav) for t in vo_plan.tracks]
+                job.stage_done("tts")
+                job.detail("tts", {
+                    "mode": vo_mode,
+                    "segments": len(tts_tracks),
+                    "seconds": round(sum(tts_mod.wav_duration(t.wav) for t in vo_plan.tracks), 1),
+                    "clone_ref": str(vo_ref) if vo_ref else "",
+                })
+                log(f"voice-over {len(tts_tracks)} segment(s), mode={vo_mode}")
+            _render(src, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf, preview=False, log=log, cancel=cancel,
+                   tts_tracks=tts_tracks, vo_mode=vo_mode)
             job.stage_done("render")
             cancel.check()
             job.complete()
@@ -849,6 +917,10 @@ def run(
     reframe_stride: int | None = None,
     reframe_confidence: float | None = None,
     reframe_model: str | None = None,
+    vo_script: Path | None = None,
+    vo_ref: Path | None = None,
+    vo_mode: str | None = None,
+    tts_url: str | None = None,
 ):
     """Dispatch by mode. Returns (Edl, Job) for run pipelines, Path for renders."""
     # None = "not given": resolve against the feature-settings layer
@@ -895,6 +967,10 @@ def run(
             reframe_stride=reframe_stride,
             reframe_confidence=reframe_confidence,
             reframe_model=reframe_model,
+            vo_script=vo_script,
+            vo_ref=vo_ref,
+            vo_mode="duck" if vo_mode is None else vo_mode,
+            tts_url=tts_url,
         )
     if mode == "longform":
         return run_longform(
@@ -925,5 +1001,9 @@ def run(
             reframe_stride=reframe_stride,
             reframe_confidence=reframe_confidence,
             reframe_model=reframe_model,
+            vo_script=vo_script,
+            vo_ref=vo_ref,
+            vo_mode="duck" if vo_mode is None else vo_mode,
+            tts_url=tts_url,
         )
     raise PipelineError(f"unknown mode: {mode!r} (expected short|longform)")

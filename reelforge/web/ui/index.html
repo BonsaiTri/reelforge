@@ -215,6 +215,25 @@
       </div>
     </div>
 
+    <div class="field">
+      <label>Voice over (optional)</label>
+      <input type="file" id="vo_script" accept=".txt,.md,text/plain" />
+      <div class="muted" style="margin:4px 0">script to narrate — one segment per clip</div>
+      <input type="file" id="vo_ref" accept=".wav,.mp3,.m4a,.flac,.ogg,.aac,.opus,audio/*" />
+      <div class="muted" style="margin:4px 0">voice clip to clone from (leave empty for the default voice)</div>
+    </div>
+
+    <div class="row">
+      <div class="field">
+        <label for="vo_mode">Voice-over mix</label>
+        <select id="vo_mode">
+          <option value="duck">duck (original audio dips under the voice)</option>
+          <option value="mix">mix (plain)</option>
+          <option value="replace">replace (voice-over only)</option>
+        </select>
+      </div>
+    </div>
+
     <button class="btn primary" id="go" style="width:100%">Forge it</button>
     <div class="muted" style="margin-top:8px" id="hint">
       Everything runs locally. Uploads stay on this machine.
@@ -289,6 +308,7 @@ async function loadOptions() {
     for (const key of ["auto_reframe", "clean_audio", "diarize"]) {
       if (o.features && o.features[key]) $(key).checked = true;
     }
+    if (o.vo_modes) fillSelect($("vo_mode"), o.vo_modes);
     $("aspect").value = "source";
     $("mode").value = "short";
   } catch (e) {
@@ -355,6 +375,9 @@ $("go").onclick = async () => {
   for (const id of ["no_captions", "auto_reframe", "clean_audio", "diarize", "dry_run"]) {
     fd.append(id, $(id).checked ? "1" : "0");
   }
+  fd.append("vo_mode", $("vo_mode").value.trim() || "duck");
+  if ($("vo_script").files.length) fd.append("vo_script", $("vo_script").files[0]);
+  if ($("vo_ref").files.length) fd.append("vo_ref", $("vo_ref").files[0]);
   $("go").disabled = true;
   try {
     const res = await fetch(api("/run"), { method: "POST", body: fd });

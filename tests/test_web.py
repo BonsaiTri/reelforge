@@ -455,3 +455,69 @@ def test_worker_finally_prunes_finished_jobs(tmp_path, monkeypatch):
     assert pruned, f"expected the worker to auto-prune; registry still holds {remaining}"
     for i in pruned:
         assert not dirs[i].exists(), f"pruned job dir {dirs[i]} still on disk"
+
+
+# --------------------------------------------------------------------------
+# voice over (Ming TTS)
+# --------------------------------------------------------------------------
+
+def test_run_accepts_voice_over_fields(tmp_path: Path, monkeypatch):
+    """Script + clone reference upload and vo_mode reach pipeline.run."""
+    seen: dict = {}
+
+    def fake_run(media, output, **kw):
+        seen.update(kw)
+        output = Path(output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(b"fake-video")
+        return None, SimpleNamespace(edl=None, manifest_path=None)
+
+    client = _client(tmp_path, monkeypatch)
+    monkeypatch.setattr(pipeline, "run", fake_run)
+    r = client.post(
+        "/run",
+        files={
+            "file": ("clip.mp4", b"x", "video/mp4"),
+            "vo_script": ("script.txt", "One two. Three four.", "text/plain"),
+            "vo_ref": ("ref.wav", b"RIFF....fake-audio-bytes", "audio/wav"),
+        },
+        data={"mode": "short", "vo_mode": "mix"},
+    )
+    assert r.status_code == 200, r.text
+    _wait_terminal(client, r.json()["id"])
+    assert seen.get("vo_mode") == "mix"
+    assert isinstance(seen.get("vo_script"), Path) and seen["vo_script"].is_file()
+    assert seen["vo_script"].read_text(encoding="utf-8") == "One two. Three four."
+    assert isinstance(seen.get("vo_ref"), Path)
+    assert seen["vo_ref"].name.startswith("vo_ref.wav")
+
+
+def test_options_advertise_voice_over(tmp_path: Path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    o = client.get("/api/options").json()
+    assert o["features"]["voice_over"] is True
+    assert o["vo_modes"] == ["duck", "mix", "replace"]
+
+
+def test_run_rejects_bad_vo_mode(tmp_path: Path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    r = client.post(
+        "/run",
+        files={"file": ("clip.mp4", b"x", "video/mp4")},
+        data={"vo_mode": "karaoke"},
+    )
+    assert r.status_code == 400
+    assert "vo_mode" in r.json()["detail"]
+
+
+def test_run_rejects_bad_vo_ref_extension(tmp_path: Path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    r = client.post(
+        "/run",
+        files={
+            "file": ("clip.mp4", b"x", "video/mp4"),
+            "vo_ref": ("ref.exe", b"MZ", "application/octet-stream"),
+        },
+    )
+    assert r.status_code == 400
+    assert "extension" in r.json()["detail"]

@@ -35,6 +35,10 @@ _CHUNK = 1 << 20
 _TRUE = {"1", "true", "True", "yes", "on"}
 _FALSE = {"0", "false", "False", "no", "off"}
 _ALLOWED_EXT = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".ts", ".m2ts", ".mpg", ".mpeg"}
+# Voice-cloning reference audio the TTS endpoint can ingest as-is (or
+# transcode to) — anything ffmpeg can demux is fine for storage; this list
+# only guards the upload form.
+_VO_AUDIO_EXT = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".opus"}
 
 
 @dataclass
@@ -180,6 +184,7 @@ _STAGE_PROGRESS = {
     "edl": 0.78,
     "subtitles": 0.84,
     "hyperframes": 0.86,
+    "tts": 0.88,
     "render": 0.92,
     # Longform's dead-air removal runs after candidates but before planning.
     "silence": 0.71,
@@ -265,6 +270,7 @@ def _validate_form(
     auto_reframe: str | None = None,
     clean_audio: str | None = None,
     diarize: str | None = None,
+    vo_mode: str | None = None,
 ) -> None:
     if mode not in (None, "short", "longform"):
         raise HTTPException(400, f"mode must be short or longform, got {mode!r}")
@@ -295,6 +301,7 @@ def _validate_form(
     # letting a bogus backend/engine/profile fail deep inside the pipeline.
     from ..cli import ASPECTS, PROFILES
     from ..config import ASR_BACKENDS, ASR_QUALITIES, SUBTITLE_ENGINES
+    from ..engine.render import VO_MODES
 
     for name, value, allowed in (
         ("profile", profile, PROFILES),
@@ -302,6 +309,7 @@ def _validate_form(
         ("subtitle_engine", subtitle_engine, SUBTITLE_ENGINES),
         ("asr_backend", asr_backend, ASR_BACKENDS),
         ("asr_quality", asr_quality, ASR_QUALITIES),
+        ("vo_mode", vo_mode, VO_MODES),
     ):
         if value is None or value == "":
             continue
@@ -469,6 +477,7 @@ def create_app(
         from ..cli import PROFILES
         from ..config import ASR_BACKENDS, ASR_QUALITIES, SUBTITLE_ENGINES, FeatureSettings
         from ..engine.captions import PRESET_DIR
+        from ..engine.render import VO_MODES
         from ..format import FORMATS
 
         settings = FeatureSettings.from_env()
@@ -486,7 +495,9 @@ def create_app(
                 "clean_audio": bool(settings.clean_audio),
                 "diarize": bool(settings.diarize),
                 "auto_reframe": bool(settings.auto_reframe),
+                "voice_over": True,
             },
+            "vo_modes": list(VO_MODES),
             "work_dir": str(work_root),
         }
 
@@ -534,6 +545,9 @@ def create_app(
         auto_reframe: str | None = Form(None),
         clean_audio: str | None = Form(None),
         diarize: str | None = Form(None),
+        vo_script: UploadFile | None = Form(None),
+        vo_ref: UploadFile | None = Form(None),
+        vo_mode: str | None = Form(None),
     ) -> dict:
         if file.filename and Path(file.filename).suffix.lower() not in _ALLOWED_EXT:
             raise HTTPException(400, f"unsupported video extension: {file.filename!r}")
@@ -541,6 +555,7 @@ def create_app(
             mode, target, retain, crf, preset,
             profile, aspect, subtitle_engine, asr_backend, asr_quality,
             no_captions, dry_run, auto_reframe, clean_audio, diarize,
+            vo_mode=vo_mode,
         )
 
         # `mkdir(exist_ok=True)` on a short random id could silently adopt an
@@ -558,6 +573,23 @@ def create_app(
             raise HTTPException(500, "could not allocate a job directory")
         src = job_dir / f"input{Path(file.filename or 'video.mp4').suffix.lower()}"
 
+        # Optional voice-over uploads: a plain-text script and an optional
+        # voice-cloning reference (a short clip of the voice to imitate).
+        vo_script_path: Path | None = None
+        vo_ref_path: Path | None = None
+        if vo_script is not None:
+            ext = Path(vo_script.filename or "script.txt").suffix.lower() or ".txt"
+            vo_script_path = job_dir / f"vo_script{ext}"
+        if vo_ref is not None:
+            ref_ext = Path(vo_ref.filename or "ref.wav").suffix.lower()
+            if ref_ext not in _VO_AUDIO_EXT:
+                raise HTTPException(
+                    400,
+                    f"unsupported voice-reference extension: {vo_ref.filename!r} "
+                    f"(expected {'/'.join(_VO_AUDIO_EXT)})",
+                )
+            vo_ref_path = job_dir / f"vo_ref{ref_ext}"
+
         # stream upload with a hard size limit
         size = 0
         try:
@@ -572,6 +604,22 @@ def create_app(
                         shutil.rmtree(job_dir, ignore_errors=True)
                         raise HTTPException(413, f"upload exceeds {max_upload_mb} MB limit")
                     fh.write(chunk)
+            for up, dest, limit in (
+                (vo_script, vo_script_path, 4 * 1024 * 1024),
+                (vo_ref, vo_ref_path, 64 * 1024 * 1024),
+            ):
+                if up is None or dest is None:
+                    continue
+                up_size = 0
+                with open(dest, "wb") as fh:
+                    while chunk := up.file.read(_CHUNK):
+                        up_size += len(chunk)
+                        if up_size > limit:
+                            fh.close()
+                            dest.unlink(missing_ok=True)
+                            shutil.rmtree(job_dir, ignore_errors=True)
+                            raise HTTPException(413, f"voice-over upload exceeds {limit // (1024 * 1024)} MB limit")
+                        fh.write(chunk)
         except HTTPException:
             shutil.rmtree(job_dir, ignore_errors=True)
             raise
@@ -610,6 +658,11 @@ def create_app(
                 "auto_reframe": None if auto_reframe is None else auto_reframe in _TRUE,
                 "clean_audio": None if clean_audio is None else clean_audio in _TRUE,
                 "diarize": None if diarize is None else diarize in _TRUE,
+                # Voice over: script text + optional cloning reference, stored
+                # in the job dir. The TTS endpoint comes from env / tts.json.
+                "vo_script": vo_script_path,
+                "vo_ref": vo_ref_path,
+                "vo_mode": vo_mode or None,
             },
         )
         registry.add(job)

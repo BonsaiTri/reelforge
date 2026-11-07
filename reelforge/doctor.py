@@ -37,6 +37,7 @@ REQUIREMENTS = {
     "clean": ("noise suppression", "pip install 'reelforge[clean]'"),
     "reframe": ("auto-reframe (YOLO)", "pip install 'reelforge[reframe]'"),
     "llm": ("LLM planning (optional)", "run Ollama/llama.cpp locally, or set OPENAI_API_KEY"),
+    "tts": ("voice over (Ming TTS)", "set REELFORGE_TTS_URL or edit ~/.config/reelforge/tts.json (base_url of a served Ming model)"),
     "web": ("web UI server", "pip install 'reelforge[web]'"),
     "desktop": ("desktop window", "pip install 'reelforge[desktop]'"),
     "disk": ("disk space for renders", "free up space in the work directory"),
@@ -270,6 +271,31 @@ def check_llm() -> Check:
     return Check("llm", MISSING, "no local endpoint answered (llama.cpp :8080, Ollama :11434)")
 
 
+def check_tts() -> Check:
+    """Report the voice-over (Ming TTS) endpoint without blocking on network."""
+    import urllib.request
+
+    from .engine.tts import load_tts_config
+
+    settings = load_tts_config()
+    base = (settings.base_url or "").strip().rstrip("/")
+    if not base:
+        return Check("tts", MISSING, "no TTS endpoint configured")
+    req = urllib.request.Request(
+        base + "/v1/models",
+        headers={"Authorization": f"Bearer {settings.api_key}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            payload = json.loads(resp.read().decode("utf-8", "replace"))
+        models = [m.get("id", "?") for m in payload.get("data", [])]
+        clone = "cloning on" if (settings.ref_audio or settings.ref_text) else "default voice"
+        shown = ", ".join(models[:3]) or "no models listed"
+        return Check("tts", OK, f"{base} ({shown}, {clone})", {"base_url": base, "models": models[:5]})
+    except Exception:  # noqa: BLE001 - a probe must never raise
+        return Check("tts", MISSING, f"endpoint not reachable: {base}")
+
+
 def check_ui() -> list[Check]:
     out: list[Check] = []
     has_web = _module("fastapi") and _module("uvicorn")
@@ -325,6 +351,7 @@ def report(work_dir: Path | None = None) -> dict:
     checks.extend(check_ffmpeg())
     checks.extend(check_asr())
     checks.append(check_llm())
+    checks.append(check_tts())
     checks.extend(check_ui())
     checks.append(check_disk(work_dir))
 

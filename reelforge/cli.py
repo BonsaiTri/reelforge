@@ -28,7 +28,7 @@ FORMATS = ("short", "recap", "longform")
 #: unreadable cache); print those without a traceback.
 ENGINE_ERRORS = frozenset({"TranscribeError", "AlignmentError", "LLMError", "CacheError",
                            "CleanError", "DiarizationError", "HyperFramesError",
-                           "ReframeError", "AssetError", "PipelineError"})
+                           "ReframeError", "AssetError", "TtsError", "PipelineError"})
 
 
 def _add_analysis(p: argparse.ArgumentParser) -> None:
@@ -85,6 +85,21 @@ def _add_render_opts(p: argparse.ArgumentParser) -> None:
     p.add_argument("--crf", type=int, default=18)
 
 
+def _add_vo(p: argparse.ArgumentParser) -> None:
+    """Voice over: a plain-text script narrated by a served Ming TTS endpoint,
+    with optional voice cloning from a reference clip (engine/tts.py)."""
+    p.add_argument("--vo-script", default=None,
+                   help="plain-text narration script (one segment per clip, placed in order)")
+    p.add_argument("--vo-ref", default=None,
+                   help="audio clip to clone the voice from (omit = the endpoint's default voice)")
+    p.add_argument("--vo-mode", default="duck", choices=("duck", "mix", "replace"),
+                   help="how the voice-over mixes with the original audio: duck (compress "
+                        "under speech, default), mix (plain), or replace (voice-over only)")
+    p.add_argument("--tts-url", default=None,
+                   help="OpenAI-compatible TTS base URL (default: REELFORGE_TTS_URL or "
+                        "~/.config/reelforge/tts.json)")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="reelforge",
@@ -108,6 +123,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--dry-run", action="store_true", help="plan + write EDL only, no render")
     _add_features(sp)
     _add_render_opts(sp)
+    _add_vo(sp)
     sp.set_defaults(func="cmd_run")
 
     sp = sub.add_parser("probe", help="inspect a video")
@@ -180,6 +196,7 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("--no-loudnorm", action="store_true")
     _add_features(sr)
     _add_render_opts(sr)
+    _add_vo(sr)
     sr.set_defaults(func="cmd_render")
 
     sca = sub.add_parser("candidates", help="show ranked clip windows (short form, no LLM)",
