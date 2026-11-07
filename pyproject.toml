@@ -1,6 +1,6 @@
 [project]
 name = "reelforge"
-version = "0.1.0"
+version = "0.1.1"
 description = "Turn long videos into short-form or longform edits from a transcript."
 readme = "README.md"
 requires-python = ">=3.10"

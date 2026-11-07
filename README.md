@@ -486,17 +486,31 @@ same loopback job API that `reelforge serve` exposes — it is not a second
 implementation. It picks a free port on `127.0.0.1`, starts uvicorn in a thread,
 waits for `/health`, then opens the window. Nothing is ever sent off the machine.
 
-Drop a video in, choose mode/aspect/target/preset/profile, tick any feature
-flags (optionally attach a voice-over script + reference voice, and type a
-custom LLM or TTS endpoint under **Custom endpoints**, e.g.
-`http://100.91.60.109:8000`), press **Forge it**. While a job runs you get live stage + progress, a
-cancel button, and when it finishes an inline player plus the `.mp4`, `.edl.json`
-and `manifest.json` downloads.
+The window is a three-view studio, themed obsidian/emerald/bronze from the
+ReelForge mark, navigated from a left rail:
 
-The **environment card** is the first thing to look at if a job fails: it is
-`reelforge doctor` rendered as a checklist, and every `MISS` line names the exact
-command that fixes it (`pip install 'reelforge[align]'`). Captions need FFmpeg
-with libass; without it the card says so before you wait for a render.
+- **Forge** — drop a video in, pick the cut (short/longform, aspect,
+  target length, director note), then tick what you want: caption presets,
+  enhance flags (auto-reframe, clean audio, diarization) and an optional
+  voice-over script + reference voice. Rarely-used controls — profile, CRF,
+  ASR backend/quality, subtitle engine, dry-run, and custom LLM/TTS
+  endpoints (e.g. `http://100.91.60.109:8000`) — fold under an **Advanced**
+  panel so the main path stays short. Press **Forge it** and the source card
+  becomes a live job card: a nine-stage stepper (Probe → Audio → Transcribe
+  → Speakers → Analyze → Direct → Captions → Voice → Render, with skipped
+  stages marked), progress bar, stage log and a cancel button. When it
+  finishes you get an inline player plus the `.mp4`, `.edl.json` and
+  `manifest.json` downloads; a toast confirms success or failure.
+- **Jobs** — every recent job with its status; open one to follow it live,
+  cancel a running one, or download its video/EDL. A badge counts the jobs
+  currently in flight.
+- **Environment** — `reelforge doctor` rendered as a checklist. The first
+  place to look if a job fails: every `MISS` line names the exact command
+  that fixes it (`pip install 'reelforge[align]'`). Captions need FFmpeg
+  with libass; without it the view says so before you wait for a render.
+
+A footer status bar mirrors the active job's stage, progress and elapsed
+time, and the header pill shows the environment state at a glance.
 
 ### One-click installers
 
@@ -533,7 +547,7 @@ three on real runners — including a full edit through the packaged binary
 
 | Artifact | Built | Verified |
 |----------|-------|----------|
-| `ReelForge-Setup-0.1.0.exe` (Windows) | Windows 11, Python 3.13 | native window opens, bundled FFmpeg resolved with an empty `PATH`, full edit + preview through the installed copy |
+| `ReelForge-Setup-0.1.1.exe` (Windows) | Windows 11, Python 3.13 | bundle self-test + windowed launch + `/`, `/health`, `/api/options`, `/api/doctor` all green; FFmpeg staged in the bundle (473 MB installer, includes the redesigned three-view UI) |
 | `.dmg` (macOS) | CI `macos-latest` | CI smoke test (same `scripts/gui_smoke.py`) |
 | `.deb` / tarball (Linux) | CI `ubuntu-latest` | CI smoke test (same `scripts/gui_smoke.py`) |
 
