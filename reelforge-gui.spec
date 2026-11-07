@@ -37,7 +37,7 @@ def _read_version() -> str:
     """Single source of truth for the app version: pyproject.toml, so the
     Info.plist, the wheel and `reelforge doctor` never drift apart."""
     try:
-        for line in (os.path.join(_ROOT, "pyproject.toml")).open(encoding="utf-8"):
+        for line in open(os.path.join(_ROOT, "pyproject.toml"), encoding="utf-8"):
             if line.startswith("version"):
                 return line.split("=", 1)[1].strip().strip('"').strip("'")
     except OSError:
