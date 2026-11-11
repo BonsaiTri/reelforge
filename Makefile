@@ -58,8 +58,7 @@ endif
 
 build-macos:
 ifeq ($(HOST),darwin)
-	uv pip install pyinstaller
-	uv run pyinstaller reelforge.spec --noconfirm
+	bash scripts/build-macos.sh -Target app
 else
 	@echo "macOS builds must run on macOS (no cross-compilation)." >&2
 	@exit 1

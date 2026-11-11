@@ -277,7 +277,8 @@ def test_deb_tree_layout(tmp_path):
         assert key in text
     control = (root / "DEBIAN" / "control").read_text(encoding="utf-8")
     assert "Package: reelforge" in control
-    assert "Architecture: amd64" in control
+    # Arch follows the build host (an arm64 Mac packages arm64, CI amd64).
+    assert f"Architecture: {package.host_arch()}" in control
     assert "Installed-Size: " in control
 
 

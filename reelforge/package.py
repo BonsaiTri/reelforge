@@ -50,20 +50,50 @@ def _read_version() -> str:
 
 VERSION = _read_version()
 
-# Static FFmpeg builds: Windows and Linux have portable archives; macOS has no
-# official static build, so the .app expects a system FFmpeg (Homebrew) and the
-# doctor explains it.
-# Pinned to a specific BtbN autobuild (the one the moving `latest` tag
-# pointed at when this was written) so rebuilds of the installer pull the
-# same FFmpeg. BtbN tags each asset with its exact ffmpeg commit
-# (N-128352 = commit ec887b13a8); bump both URLs together to a newer
-# autobuild tag, or override per-run with REELFORGE_FFMPEG_URL.
+# Static FFmpeg builds, pinned per platform so an installer rebuild pulls the
+# same FFmpeg.
+#
+# * Windows and Linux: one BtbN auto-build archive with both tools. Pinned to
+#   the specific auto-build the moving `latest` tag pointed at when this was
+#   written (N-128352 = commit ec887b13a8); bump both URLs together to a newer
+#   auto-build tag.
+# * macOS: there is no official static build, so the .dmg ships builds from
+#   Martin Riedl's static build server (ffmpeg.martin-riedl.de) — one zip per
+#   tool, built with libass + fontconfig, which is what the `ass` filter
+#   (subtitle burn-in, a core feature) requires. The URLs embed an epoch
+#   timestamp, so each version is immutable and re-downloadable.
+# Override per-run with REELFORGE_FFMPEG_URL (a single archive containing both
+# tools replaces the whole table).
 _FFMPEG_BUILD = "autobuild-2026-11-03-12-50"
 _FFMPEG_TAG = "ffmpeg-N-128352-gec887b13a8"
-FFMPEG_URLS = {
-    "win32": f"https://github.com/BtbN/FFmpeg-Builds/releases/download/{_FFMPEG_BUILD}/{_FFMPEG_TAG}-win64-gpl.zip",
-    "linux": f"https://github.com/BtbN/FFmpeg-Builds/releases/download/{_FFMPEG_BUILD}/{_FFMPEG_TAG}-linux64-gpl.tar.xz",
+_FFMPEG_MACOS_ARM64 = "https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2"
+_FFMPEG_MACOS_X86_64 = "https://ffmpeg.martin-riedl.de/download/macos/amd64/1789931006_9.0.2"
+FFMPEG_URLS: dict[str, list[str]] = {
+    "win32": [
+        f"https://github.com/BtbN/FFmpeg-Builds/releases/download/{_FFMPEG_BUILD}/{_FFMPEG_TAG}-win64-gpl.zip",
+    ],
+    "linux": [
+        f"https://github.com/BtbN/FFmpeg-Builds/releases/download/{_FFMPEG_BUILD}/{_FFMPEG_TAG}-linux64-gpl.tar.xz",
+    ],
+    "darwin-arm64": [
+        f"{_FFMPEG_MACOS_ARM64}/ffmpeg.zip",
+        f"{_FFMPEG_MACOS_ARM64}/ffprobe.zip",
+    ],
+    "darwin-x86_64": [
+        f"{_FFMPEG_MACOS_X86_64}/ffmpeg.zip",
+        f"{_FFMPEG_MACOS_X86_64}/ffprobe.zip",
+    ],
 }
+
+
+def _ffmpeg_key() -> str:
+    """FFMPEG_URLS key for this host (darwin is split per architecture)."""
+    if os.name == "nt":
+        return "win32"
+    if sys.platform == "darwin":
+        machine = platform.machine().lower()
+        return "darwin-x86_64" if machine in {"x86_64", "amd64", "x64"} else "darwin-arm64"
+    return sys.platform
 
 
 class PackageError(RuntimeError):
@@ -343,18 +373,41 @@ def verify_endpoints(exe: Path, *, timeout: float = 180.0) -> None:
 # --------------------------------------------------------------------------
 # FFmpeg bundling
 # --------------------------------------------------------------------------
+def _ffmpeg_target_bin() -> Path:
+    """Where the packaged FFmpeg/FFprobe live.
+
+    Windows and Linux: <bundle>/bin. macOS: the runnable bundle is the .app
+    itself (PyInstaller's BUNDLE consumes dist/ReelForge into it), and staged
+    tools go to Contents/Resources — the data area — where
+    engine.ffmpeg.bundled_dir() looks and hdiutil ships into the .dmg. A
+    dist/ReelForge/bin staging would never make it into the .app.
+    """
+    if sys.platform == "darwin":
+        app = DIST / f"{APP_NAME}.app"
+        if app.is_dir():
+            return app / "Contents" / "Resources" / "bin"
+    return DIST / APP_NAME / "bin"
+
+
 def fetch_ffmpeg(dest: Path | None = None) -> Path:
-    """Download a static FFmpeg into dist/ReelForge/bin so the installer needs
-    no separate FFmpeg install. Skipped (with a warning) on macOS, which has no
-    portable static build."""
-    key = "win32" if os.name == "nt" else sys.platform
-    # The default `latest` tag floats; REELFORGE_FFMPEG_URL pins an exact build
-    # for reproducible installers (e.g. a specific BtbN release asset URL).
-    url = os.environ.get("REELFORGE_FFMPEG_URL", FFMPEG_URLS.get(key))
-    if url is None:
-        log(f"no portable FFmpeg for {sys.platform}; the app will use the system build")
+    """Download the pinned static FFmpeg/FFprobe into the bundle so the
+    installer needs no separate FFmpeg install.
+
+    Each platform pins one or more archives (macOS ships one zip per tool).
+    The staged binaries must be executable AND built with the `ass` filter —
+    subtitle burn-in is a core feature and a libass-less build would make
+    every caption render fail (see reelforge.engine.ffmpeg for the user-facing
+    error).
+    """
+    key = _ffmpeg_key()
+    # REELFORGE_FFMPEG_URL pins an exact build for reproducible installers
+    # (a single archive containing both tools replaces the whole table).
+    override = os.environ.get("REELFORGE_FFMPEG_URL")
+    urls = [override] if override else FFMPEG_URLS.get(key)
+    if not urls:
+        log(f"no portable FFmpeg for {key}; the app will use the system build")
         return Path()
-    target_bin = (dest or (DIST / APP_NAME / "bin"))
+    target_bin = dest or _ffmpeg_target_bin()
     target_bin.mkdir(parents=True, exist_ok=True)
     names = ["ffmpeg.exe", "ffprobe.exe"] if os.name == "nt" else ["ffmpeg", "ffprobe"]
     if all((target_bin / n).is_file() for n in names):
@@ -363,29 +416,36 @@ def fetch_ffmpeg(dest: Path | None = None) -> Path:
 
     cache = BUILD / "downloads"
     cache.mkdir(parents=True, exist_ok=True)
-    archive = cache / url.rsplit("/", 1)[1]
-    if not archive.is_file():
-        log(f"downloading {url}")
-        urllib.request.urlretrieve(url, archive)  # noqa: S310 - fixed https URL
-    log(f"extracting {archive.name}")
-    if archive.suffix == ".zip":
-        with zipfile.ZipFile(archive) as zf:
-            for member in zf.namelist():
-                base = member.rsplit("/", 1)[-1]
-                if base in names:
-                    with zf.open(member) as src, open(target_bin / base, "wb") as dst:
-                        shutil.copyfileobj(src, dst)
-    else:
-        with tarfile.open(archive) as tf:
-            for member in tf.getmembers():
-                base = member.name.rsplit("/", 1)[-1]
-                if member.isfile() and base in names:
-                    with tf.extractfile(member) as src, open(target_bin / base, "wb") as dst:
-                        shutil.copyfileobj(src, dst)
+    for url in urls:
+        # The URL basename alone would collide across darwin archs (both ship
+        # "ffmpeg.zip"), so key the cache file by a hash of the full URL.
+        archive = cache / (hashlib.sha1(url.encode()).hexdigest()[:12] + "-" + url.rsplit("/", 1)[1])
+        if not archive.is_file():
+            log(f"downloading {url}")
+            # A User-Agent header is required: ffmpeg.martin-riedl.de returns
+            # 403 for the default `Python-urllib` agent.
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (ReelForge packaging)"})
+            with urllib.request.urlopen(req) as resp, open(archive, "wb") as dst:  # noqa: S310 - fixed https URL
+                shutil.copyfileobj(resp, dst)
+        log(f"extracting {archive.name}")
+        if archive.suffix == ".zip":
+            with zipfile.ZipFile(archive) as zf:
+                for member in zf.namelist():
+                    base = member.rsplit("/", 1)[-1]
+                    if base in names:
+                        with zf.open(member) as src, open(target_bin / base, "wb") as dst:
+                            shutil.copyfileobj(src, dst)
+        else:
+            with tarfile.open(archive) as tf:
+                for member in tf.getmembers():
+                    base = member.name.rsplit("/", 1)[-1]
+                    if member.isfile() and base in names:
+                        with tf.extractfile(member) as src, open(target_bin / base, "wb") as dst:
+                            shutil.copyfileobj(src, dst)
     for n in names:
         f = target_bin / n
         if not f.is_file():
-            raise PackageError(f"FFmpeg archive did not contain {n}")
+            raise PackageError(f"FFmpeg archives did not contain {n}")
         f.chmod(0o755)
     log(f"staged FFmpeg in {target_bin}")
     return target_bin
@@ -587,7 +647,8 @@ def main(argv: list[str] | None = None) -> int:
         "target",
         choices=["app", "onefile", "windows", "macos", "linux", "ffmpeg", "all"],
     )
-    parser.add_argument("--skip-ffmpeg", action="store_true", help="use the system FFmpeg")
+    parser.add_argument("--skip-ffmpeg", action="store_true",
+                        help="do not stage a static FFmpeg into the bundle (use the system one)")
     parser.add_argument("--skip-test", action="store_true", help="do not start the built app")
     parser.add_argument(
         "--no-build",

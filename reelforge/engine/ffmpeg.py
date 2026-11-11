@@ -2,7 +2,10 @@
 
 ReelForge deliberately does NOT use `shutil.which("ffmpeg")` blindly: the default
 Homebrew `ffmpeg` bottle ships without libass/fontconfig, so subtitle burn-in
-silently has no `ass` filter. We prefer a keg-only `ffmpeg-full` if it exists.
+silently has no `ass` filter. Resolution order: `REELFORGE_FFMPEG` / `REELFORGE_FFPROBE`
+override, then the copy the packaged app ships next to itself (the pinned static
+build staged by `reelforge.package`), then a keg-only `ffmpeg-full` if one exists,
+then `PATH`.
 """
 
 from __future__ import annotations
@@ -28,11 +31,17 @@ def bundled_dir() -> Path | None:
 
     A one-click installer must not depend on the user having FFmpeg already,
     so the packaged app looks next to itself first: `<exe dir>/bin` (what the
-    Windows/Linux installers lay out) and `<exe dir>/_internal/ffmpeg` (where
-    PyInstaller puts bundled binaries). AppImages use `$APPDIR/bin`.
+    Windows/Linux installers lay out), `<exe dir>/_internal/ffmpeg` (where
+    PyInstaller puts bundled binaries), and — on a macOS .app bundle —
+    `Contents/Resources/bin`, where `reelforge.package` stages the pinned
+    static build. AppImages use `$APPDIR/bin`.
     """
     here = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve()
     roots = [here.parent, here.parent / "_internal"]
+    if sys.platform == "darwin":
+        # .app layout: the executable sits in Contents/MacOS while staged data
+        # lives in Contents/Resources (here.parent.parent is the Contents dir).
+        roots.append(here.parent.parent / "Resources")
     appdir = os.environ.get("APPDIR")
     if appdir:
         roots.append(Path(appdir) / "bin")
@@ -63,13 +72,16 @@ def _find(name: str) -> str:
             raise FFError(f"REELFORGE_{name.upper()}={override} is not a file")
         return str(p)
 
-    for d in _PREFERRED:
-        cand = Path(d) / name
+    # A packaged build ships its own FFmpeg next to the executable and must
+    # prefer it: the pinned static build is the one tested with this .app/
+    # installer, and a user's system ffmpeg-full (if present) is a fallback,
+    # not the source of truth.
+    for cand in _bundled_candidates(name):
         if cand.is_file():
             return str(cand)
 
-    # A packaged build ships its own FFmpeg next to the executable.
-    for cand in _bundled_candidates(name):
+    for d in _PREFERRED:
+        cand = Path(d) / name
         if cand.is_file():
             return str(cand)
 

@@ -14,9 +14,10 @@ Transformers; any OpenAI-compatible LLM endpoint can be used for planning.
 ## Requirements
 
 - Python 3.10+ (3.12/3.13 tested)
-- [FFmpeg](https://ffmpeg.org/download.html) on your `PATH`
+- [FFmpeg](https://ffmpeg.org/download.html) on your `PATH` for the CLI
   (a build with `libass` for caption burning; `ffmpeg-full` on macOS,
-  the gyan.dev builds on Windows)
+  the gyan.dev builds on Windows). The packaged desktop app bundles its own
+  FFmpeg on every platform, so end users never need this.
 - Optional: a GPU (CUDA or Apple Metal) makes Voxtral transcription much faster
 
 ## Install
@@ -415,8 +416,9 @@ download is marked `integration` and skipped unless `REELFORGE_IT=1`.
 
 - **wheel / sdist** — `uv build` (or `make build`); artifacts in `dist/`.
 - **Standalone executable (PyInstaller)** — `make app` (onedir, primary) or
-  `make app-onefile`. On Windows, `scripts/build.ps1 -Target app` validates
-  Python + uv, builds, and smoke-tests `dist\reelforge\reelforge.exe --help`.
+  `make app-onefile`. `scripts/build.ps1` (Windows) and `scripts/build-macos.sh`
+  (macOS) validate Python + uv, build, and smoke-test the result — the macOS
+  helper mirrors the Windows one (`-Target build|app|desktop|installer|...`).
   No cross-compilation: `make build-windows|build-macos|build-linux` each
   refuse to run on the wrong host.
 - The bundle never includes Voxtral weights, the HF cache, API keys, user
@@ -424,11 +426,13 @@ download is marked `integration` and skipped unless `REELFORGE_IT=1`.
   into the bundle **only if it is installed in the build environment**
   (`uv sync --extra asr` before building); the CLI itself never needs it for
   probe/plan/render-existing-EDL paths.
-- **FFmpeg is an external prerequisite** — install a libass build and keep it
-  on `PATH` (Windows: gyan.dev `ffmpeg-full`; macOS: `brew install
+- **FFmpeg is an external prerequisite for the CLI** — install a libass build
+  and keep it on `PATH` (Windows: gyan.dev `ffmpeg-full`; macOS: `brew install
   ffmpeg-full`, keg-only — the resolver prefers
-  `/opt/homebrew/opt/ffmpeg-full/bin`; Linux: `apt install ffmpeg`). Override
-  with `REELFORGE_FFMPEG` / `REELFORGE_FFPROBE`.
+  `/opt/homebrew/opt/ffmpeg-full/bin`; Linux: `apt install ffmpeg`). The
+  *packaged app* never needs this: it ships a pinned static FFmpeg next to the
+  executable and looks there first (see the one-click installer notes below).
+  Override anywhere with `REELFORGE_FFMPEG` / `REELFORGE_FFPROBE`.
 - CI (`.github/workflows/ci.yml`) runs the same flow on Ubuntu, macOS, and
   Windows: `uv sync --extra dev --extra web`, `uv run pytest -q`, `uv build`,
   PyInstaller onedir, `--help` smoke, artifact upload. Real-ASR integration
@@ -524,12 +528,18 @@ time, and the header pill shows the environment state at a glance.
 | `python -m reelforge.package linux` | `dist/reelforge_<ver>_amd64.deb` + `ReelForge-<ver>-linux-x86_64.tar.gz` | Linux + `dpkg-deb` |
 | `python -m reelforge.package all` | all of the above + `SHA256SUMS.txt` | the above |
 
-`ffmpeg`/`ffprobe` are staged into `dist/ReelForge/bin/` by
-`python -m reelforge.package ffmpeg`, so the installed app does **not** depend on
-a system FFmpeg — the engine looks next to the executable first, then
-`REELFORGE_FFMPEG`, then `PATH`. `--skip-ffmpeg` leaves them out for a smaller
-build, and `--no-build` packages an existing bundle instead of rebuilding it
-(a rebuild replaces `dist/ReelForge/` and would drop the staged FFmpeg).
+`ffmpeg`/`ffprobe` are staged into the bundle by
+`python -m reelforge.package ffmpeg` — `dist/ReelForge/bin/` on Windows and
+Linux, and `dist/ReelForge.app/Contents/Resources/bin/` on macOS — so the
+installed app does **not** depend on a system FFmpeg. The engine resolves in
+order: the `REELFORGE_FFMPEG`/`REELFORGE_FFPROBE` override, then the bundled
+copy, then a `ffmpeg-full` Homebrew prefix, then `PATH`. All three platforms
+pin a static build with
+`libass`/`fontconfig` (BtbN auto-builds on Windows/Linux; Martin Riedl's build
+server 9.0.2 on macOS), so caption burn-in works out of the box in the
+installer. `--skip-ffmpeg` leaves them out for a smaller build, and
+`--no-build` packages an existing bundle instead of rebuilding it (a rebuild
+replaces `dist/ReelForge/` and would drop the staged FFmpeg).
 
 Every build self-tests before it is packaged: the bundle is started with
 `--no-window --exit-when-ready`, must print a live URL, and `GET /`,
@@ -548,7 +558,7 @@ three on real runners — including a full edit through the packaged binary
 | Artifact | Built | Verified |
 |----------|-------|----------|
 | `ReelForge-Setup-0.1.1.exe` (Windows) | Windows 11, Python 3.13 | bundle self-test + windowed launch + `/`, `/health`, `/api/options`, `/api/doctor` all green; FFmpeg staged in the bundle (473 MB installer, includes the redesigned three-view UI) |
-| `.dmg` (macOS) | CI `macos-latest` | CI smoke test (same `scripts/gui_smoke.py`) |
+| `.dmg` (macOS) | CI `macos-latest` | CI smoke test (same `scripts/gui_smoke.py`); FFmpeg staged in the .app |
 | `.deb` / tarball (Linux) | CI `ubuntu-latest` | CI smoke test (same `scripts/gui_smoke.py`) |
 
 The macOS and Linux installers cannot be produced or executed on a Windows
