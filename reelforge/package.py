@@ -124,18 +124,6 @@ def kill_tree(pid: int) -> None:
             pass
 
 
-def kill_stale_app() -> None:
-    """Remove leftover ReelForge processes from an earlier build/test."""
-    name = APP_NAME + (".exe" if os.name == "nt" else "")
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/F", "/T", "/IM", name], capture_output=True)
-    else:
-        # -x matches the exact process name, not the full command line: `pkill -f
-        # ReelForge` would also kill an unrelated process that merely mentions
-        # ReelForge in its argv (an editor, a test harness, ...).
-        subprocess.run(["pkill", "-x", name], capture_output=True)
-
-
 def run(cmd: list[str], **kw) -> None:
     log("$ " + " ".join(cmd))
     try:
@@ -148,43 +136,34 @@ def run(cmd: list[str], **kw) -> None:
         raise PackageError(f"command failed ({proc.returncode}): {' '.join(cmd)}")
 
 
-def _pyinstaller() -> str:
-    """PyInstaller from the *active* interpreter, never a global one.
+def _pyinstaller() -> list[str]:
+    """PyInstaller argv from the *active* interpreter, never a global one.
 
     `shutil.which("pyinstaller")` finds whatever is first on PATH, which on
     Windows was a system-wide Python with none of the app's dependencies — the
     build then produced a bundle with no fastapi and failed self-test.
     """
-    local = Path(sys.executable).parent / ("pyinstaller.exe" if os.name == "nt" else "pyinstaller")
-    if local.is_file():
-        return str(local)
-    try:
-        import PyInstaller  # noqa: F401
-    except ImportError:
-        pass
-    else:
-        # Importable but with no console script next to the interpreter (a
-        # `pip install --user` layout, or a venv whose Scripts dir is not on
-        # PATH): returning a path that does not exist turned into
-        # FileNotFoundError instead of a build.
-        return f"{sys.executable} -m PyInstaller"
-    exe = shutil.which("pyinstaller")
-    if exe:
-        return exe
-    raise PackageError(
-        "pyinstaller is not installed for THIS interpreter (uv pip install pyinstaller)"
-    )
+    import importlib.util
+    if importlib.util.find_spec("PyInstaller") is None:
+        raise PackageError(
+            "pyinstaller is not installed for THIS interpreter (uv pip install pyinstaller)"
+        )
+    return [sys.executable, "-m", "PyInstaller"]
 
 
 # --------------------------------------------------------------------------
 # PyInstaller
 # --------------------------------------------------------------------------
 def build_app(*, onefile: bool = False) -> Path:
-    """Build the bundle. Returns the executable path."""
+    """Build the bundle. Returns the executable path.
+
+    A locked staging directory must be freed by closing its staged instance;
+    never kill processes or delete other directories automatically.
+    """
     spec = ROOT / "reelforge-gui.spec"
     if not spec.is_file():
         raise PackageError(f"missing spec: {spec}")
-    kill_stale_app()  # a leftover process makes the COLLECT step fail on Windows
+    # Never stop installed or user-run instances to build a package.
     DIST.mkdir(exist_ok=True)
     # PyInstaller rejects --onefile when a .spec is given ("makespec options not
     # valid when a .spec file is given"), so the onefile variant is expressed in
@@ -192,7 +171,7 @@ def build_app(*, onefile: bool = False) -> Path:
     env = dict(os.environ)
     if onefile:
         env["REELFORGE_ONEFILE"] = "1"
-    args = [_pyinstaller(), str(spec), "--noconfirm", "--distpath", str(DIST), "--workpath", str(BUILD)]
+    args = [*_pyinstaller(), str(spec), "--noconfirm", "--distpath", str(DIST), "--workpath", str(BUILD)]
     run(args, cwd=str(ROOT), env=env)
     exe_name = APP_NAME + (".exe" if os.name == "nt" else "")
     exe = DIST / exe_name if onefile else DIST / APP_NAME / exe_name
