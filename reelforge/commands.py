@@ -933,6 +933,8 @@ def cmd_config(args) -> int:
         "diarize": ("bool", None),
         "auto_reframe": ("bool", None),
         "llm_stream": ("bool", None),
+        "llm_url": ("url", None),
+        "llm_secondary_url": ("url", None),
         "hyperframes_cli": ("text", None),
         "reframe_stride": ("int", None),
         "reframe_confidence": ("float", None),
@@ -948,6 +950,8 @@ def cmd_config(args) -> int:
         "diarize": "REELFORGE_DIARIZATION",
         "auto_reframe": "REELFORGE_AUTO_REFRAME",
         "llm_stream": "REELFORGE_LLM_STREAM",
+        "llm_url": "REELFORGE_LLM_URL",
+        "llm_secondary_url": "REELFORGE_LLM_SECONDARY_URL",
         "hyperframes_cli": "HYPERFRAMES_CLI_PATH",
         "reframe_model": "REELFORGE_REFRAME_MODEL",
     }
@@ -965,7 +969,11 @@ def cmd_config(args) -> int:
         print(f"user settings file: {user_settings_path()}")
         print("effective settings (CLI > env > settings.json > default):")
         for key in SPEC:
-            print(f"  {key:<20} = {getattr(eff, key)!s:<14} ({source_of(key)})")
+            _v = getattr(eff, key)
+            if SPEC[key][0] == "url":
+                print(f"  {key:<20} = {'configured' if _v else 'unset':<14} ({source_of(key)})")
+            else:
+                print(f"  {key:<20} = {_v!s:<14} ({source_of(key)})")
         return 0
 
     key, value = args.key, args.value
@@ -1013,6 +1021,26 @@ def cmd_config(args) -> int:
         if not (0 < parsed <= 1):
             print(f"error: {key} must be a number between 0 and 1", file=sys.stderr)
             return 2
+    elif kind == "url":
+        from urllib.parse import urlsplit
+        try:
+            parts = urlsplit(value)
+            if any(ord(c) < 33 or ord(c) == 127 or c.isspace() or c == "\\" for c in value):
+                raise ValueError("control characters")
+            if "?" in value or "#" in value:
+                raise ValueError("query or fragment not allowed")
+            if "@" in (parts.netloc or ""):
+                raise ValueError("userinfo not allowed")
+            if not parts.hostname:
+                raise ValueError("missing host")
+            if parts.port is not None and not (0 < parts.port <= 65535):
+                raise ValueError("invalid port")
+            if parts.scheme not in ("http", "https"):
+                raise ValueError("scheme must be http or https")
+        except ValueError:
+            print(f"error: {key} must be a valid http(s) URL without credentials, query, or fragment", file=sys.stderr)
+            return 2
+        parsed = value
     else:  # text
         if not value.strip():
             print(f"error: {key} must not be empty", file=sys.stderr)
@@ -1020,5 +1048,6 @@ def cmd_config(args) -> int:
         parsed = value.strip()
 
     path = save_user_settings({key: parsed})
-    print(f"{key} = {parsed} (saved to {path})")
+    _display = "configured" if kind == "url" else parsed
+    print(f"{key} = {_display} (saved to {path})")
     return 0
