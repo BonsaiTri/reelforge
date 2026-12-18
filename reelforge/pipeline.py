@@ -46,6 +46,7 @@ from .engine.media import Media
 from .edl import Edl
 from .logging import get_logger
 from . import logging as logging_mod
+from .build_info import get_build_info
 
 PIPELINE_VERSION = "1"
 
@@ -168,6 +169,7 @@ class Job:
             "error": self.error,
             "created": self.created,
             "updated": self.updated,
+            "build": get_build_info(),
         }
 
     def save(self) -> None:

@@ -19,7 +19,9 @@ one-click install. FFmpeg, however, *is* staged by `reelforge.package`.
 """
 
 import importlib.util
+import json
 import os
+import subprocess
 import sys
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
@@ -48,6 +50,44 @@ def _read_version() -> str:
 _VERSION = _read_version()
 
 
+def _write_build_info() -> str:
+    """Stage a small JSON build-info file into PyInstaller's workpath.
+
+    Returns the absolute path of the staged file so it can be added to
+    ``_datas`` with destination ``'reelforge'``.  Git metadata is best-effort:
+    on any error (missing git, timeout, not a repo) commit falls back to
+    ``'unknown'`` and dirty to ``None``.
+    """
+    commit = "unknown"
+    dirty = None
+    try:
+        r = subprocess.run(
+            ["git", "rev-parse", "--short=12", "HEAD"],
+            cwd=_ROOT, capture_output=True, timeout=5, text=True,
+        )
+        if r.returncode == 0:
+            commit = r.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        r = subprocess.run(
+            ["git", "diff", "--no-ext-diff", "--quiet", "HEAD", "--"],
+            cwd=_ROOT, capture_output=True, timeout=5, text=True,
+        )
+        if r.returncode == 0:
+            dirty = False
+        elif r.returncode == 1:
+            dirty = True
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    info = {"version": _VERSION, "commit": commit, "dirty": dirty}
+    path = os.path.join(WORKPATH, "_build_info.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(info, f)
+    return path
+
+
+
 def _installed(name: str) -> bool:
     try:
         return importlib.util.find_spec(name) is not None
@@ -61,6 +101,7 @@ def _installed(name: str) -> bool:
 # the packaged GUI did before this line was added.
 _datas = [
     (os.path.join(_ROOT, "reelforge", "web", "ui", "index.html"), "reelforge/web/ui"),
+    (_write_build_info(), "reelforge"),
 ]
 _preset_dir = os.path.join(_ROOT, "reelforge", "presets")
 if os.path.isdir(_preset_dir):

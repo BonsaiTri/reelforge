@@ -870,6 +870,7 @@ footer {
       <div class="env-notes">
         <div>Work directory: <span class="mono" id="work-dir">…</span></div>
         <div>Platform: <span class="mono" id="env-platform">…</span></div>
+        <div>Build: <span class="mono" id="env-build">…</span></div>
         <div>Missing optional engines only disable their feature — FFmpeg, ffprobe and speech recognition are required to forge.</div>
       </div>
     </div>
@@ -1043,6 +1044,7 @@ async function loadDoctor() {
   $("nav-dot").className = "nav-dot " + (d.ready ? "ok" : "bad");
   $("foot-env").textContent = d.ready ? "all systems go" : d.blocking.length + " engine(s) missing";
   $("env-platform").textContent = (d.platform || "") + " · python " + (d.python || "");
+  $("env-build").textContent = (d.build && d.build.build_id) || "unknown";
   renderDoctor(d);
 }
 function renderDoctor(d) {
