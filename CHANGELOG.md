@@ -10,6 +10,8 @@
 - Forge and Motion can use a saved primary and optional secondary LLM URL (`reelforge config set llm_url …` and `reelforge config set llm_secondary_url …`). Preflight checks advertised models and selects the secondary only if the primary is unusable. An explicit job URL stays isolated; failed completion requests are not automatically replayed. Configuration output redacts stored endpoint URLs.
 - Doctor reports separate dependency signals for Forge, Motion planning and Motion rendering. Configured primary/secondary LLM URLs are checked for advertised models instead of reporting readiness merely because a URL exists.
 - The Jobs list restores prior web/desktop sessions from local manifests. Interrupted jobs are not resumed automatically, and partial videos are not offered as downloads.
+- The web API validates job-level LLM/TTS endpoint overrides without echoing them, and omits both override URLs from job snapshots.
+- `reelforge tts-voices` lists a native Ming service’s voice IDs, names, and languages. It does not synthesize or retrieve audio.
 - Offline Motion tests cover schema validation, text escaping, supported frame sizes, and scene timing.
 - Long-form pruning preserves a non-empty cut list when top-up merges selected footage and can trim an over-budget span without mutating source spans.
 - Non-preview Forge renders without TTS measure the joined audio; when single-pass loudness is too low and a linear gain would exceed the peak ceiling, they conditionally apply compression before normalization. The loudness QA threshold is unchanged.

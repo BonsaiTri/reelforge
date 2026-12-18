@@ -57,4 +57,9 @@ Both output hashes are in `forge-video-sha256.txt`. These are synthetic talking-
 - The frozen API reopened prior Forge job `d6dcaf863c6b` without re-rendering. Its MP4 served a 32-byte HTTP 206 range and its EDL served HTTP 200. Tests also verify that a running manifest restores as interrupted with no video/download and no automatic rerun or deletion.
 - A new frozen Motion dry-run (`1a44eeee824a`) with no per-job URL logged the configured loopback primary's failure and generated three scenes using the live secondary: 15.6 s estimated for 8 s requested, no MP4 (`frozen-14bc5b9-motion.log`). The source doctor probe separately returned OK with that saved pair and MISSING when both were unavailable (`doctor-llm-pair-live.log`).
 
+## Native Ming catalog and endpoint privacy
+
+- With the supplied native Ming base URL, `reelforge tts-voices --tts-url <ming-url>` returned **36** entries containing `id`, `name`, and `language`; English and Chinese were present (`ming-voices-cli.json`). Three mocked transport tests checked UTF-8, oversize response and sanitized rejection (`A54.test`). This command only requests `/voices`; it did not synthesize, send credentials or retrieve any WAV.
+- Web URL validation/history regression run: **40 passed** (`B63.test`), including positive custom URLs and credential/query rejection for both forms. Job snapshots omit raw LLM and TTS override URLs. This is not an OS secret store or a guarantee that existing configuration files contain no secrets.
+
 **Outstanding:** Full release sign-off needs narrated Motion with retrieved Ming WAV audio, and fresh/upgrade installer execution in a disposable Windows environment. The current user's normal Inno AppId is already registered to the real install; running the candidate here, even with `/DIR`, could make changes to that registration and shortcuts. No installer was executed, no current installation was replaced, and macOS/Linux artifacts were not built or tested here.
