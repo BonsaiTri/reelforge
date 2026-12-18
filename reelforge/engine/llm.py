@@ -96,38 +96,31 @@ class LLM:
         return cls(**kw)
 
     def _ensure_providers(self) -> None:
-        """Lazy discovery: never contacts the network at construction time.
-
-        Resolution order (plan rev-18 §3.1): explicit CLI/env > local probe
-        (llama.cpp -> Ollama -> vLLM -> LM Studio) > cloud API fallbacks.
-        """
+        """Lazy provider resolution: never contacts the network at construction time."""
         if self._discovered:
             return
         with self._lock:
-            if self._discovered or not self._discover_enabled:
+            if self._discovered:
                 return
-            # Block other callers until discovery has actually populated
-            # self.providers — a racing caller proceeding with [] would
-            # poison available()'s liveness cache ("no LLM reachable").
-            self.providers = discover_providers(self.work_dir)
+            if self.llm_url and not self._explicit:
+                self.providers = [Provider(name="explicit", base_url=self.llm_url, timeout=self.timeout)]
+                self._discovered = True
+                return
+            if self._discover_enabled:
+                self.providers = discover_providers(self.work_dir)
             self._discovered = True
-            if self.llm_url:
-                # The settings-layer endpoint (--llm / $REELFORGE_LLM_URL) wins,
-                # with discovery's fallbacks still reachable behind it.
-                self.providers = [
-                    Provider(name="explicit", base_url=self.llm_url, timeout=240.0),
-                    *self.providers,
-                ]
 
     def invalidate_discovery(self) -> None:
         """Drop the cached endpoint (connection error on the active one)."""
         with self._lock:
             self._discovered = False
-            self.providers = []
+            if not self._explicit:
+                self.providers = []
             self._alive = None
             self._dead.clear()
             self._model_cache.clear()
-        clear_discovery_cache(self.work_dir)
+        if not self.llm_url and not self._explicit:
+            clear_discovery_cache(self.work_dir)
 
     def _post(self, provider: Provider, path: str, payload: dict, timeout: float) -> dict:
         body = json.dumps(payload).encode()
@@ -139,6 +132,7 @@ class LLM:
             return json.loads(resp.read().decode())
 
     def _get(self, provider: Provider, path: str, timeout: float = 10.0) -> dict:
+        timeout = min(timeout, self.timeout)
         headers = {}
         if provider.api_key:
             headers["Authorization"] = f"Bearer {provider.api_key}"
@@ -151,11 +145,13 @@ class LLM:
             return provider.model
         if provider.name in self._model_cache:
             return self._model_cache[provider.name]
-        data = self._get(provider, "/models")
+        try:
+            data = self._get(provider, "/models")
+        except (OSError, ValueError, LLMError) as exc:
+            raise LLMError(f"{provider.name}: model lookup failed ({type(exc).__name__})") from exc
         models = data.get("data") or data.get("models") or []
         if not models:
             raise LLMError(f"{provider.name}: no models advertised")
-        # llama.cpp reports the gguf path; that is a valid model id here.
         mid = models[0].get("id") or models[0].get("model") or models[0].get("name")
         if not mid:
             raise LLMError(f"{provider.name}: could not read a model id")
@@ -189,9 +185,9 @@ class LLM:
                     try:
                         self._get(p, "/models", timeout=4.0)
                         alive.append(p)
-                    except (urllib.error.URLError, OSError, ValueError, LLMError) as exc:
+                    except (OSError, ValueError, LLMError) as exc:
                         self._dead.add(p.name)
-                        log.warn(f"provider {p.name} unavailable: {exc}")
+                        log.warn(f"provider {p.name} unavailable ({type(exc).__name__})")
                 self._alive = alive
             return [p for p in self._alive if p.name not in self._dead]
 
@@ -213,10 +209,12 @@ class LLM:
         self._ensure_providers()
         provider = attempt_provider or (self.available() or [None])[0]
         if provider is None:
+            if self.llm_url and not self._explicit:
+                raise LLMError(
+                    "Explicit LLM endpoint unreachable. Check the configured URL and its /models response."
+                )
             raise LLMError(
-                "no LLM reachable. Start llama.cpp (:8080), Ollama (:11434), "
-                "vLLM (:8000) or LM Studio (:1234), set REELFORGE_LLM_URL, or "
-                "export OPENAI_API_KEY / OPENROUTER_API_KEY."
+                "no LLM endpoint available. Check REELFORGE_LLM_URL or start a local server."
             )
         model = self.model_for(provider)
 
@@ -243,11 +241,8 @@ class LLM:
                 provider, "/chat/completions", payload, provider.timeout or self.timeout
             )
         except (urllib.error.URLError, OSError) as exc:
-            # The endpoint we cached is gone (server restarted, laptop slept).
-            # Mark it dead so the retry loop picks another one instead of
-            # retrying the same dead port three times.
             self.mark_dead(provider)
-            raise LLMError(f"{provider.name} unreachable: {exc}") from exc
+            raise LLMError(f"{provider.name} unreachable ({type(exc).__name__})") from exc
         elapsed = time.perf_counter() - t0
 
         choice = (data.get("choices") or [{}])[0]
