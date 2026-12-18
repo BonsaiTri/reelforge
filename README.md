@@ -584,7 +584,26 @@ Building is **never** cross-compiled: each installer runs on its own OS. The
 `.github/workflows/gui-release.yml` workflow therefore builds and verifies all
 three on real runners — including a full edit through the packaged binary
 (`scripts/gui_smoke.py`) — and attaches the artifacts to the GitHub release on a
-`v*` tag.
+
+### Windows build with optional AI packages
+
+Prerequisites: Git and [Inno Setup 6](https://jrsoftware.org/isdl.php). Release provenance requires a Git checkout.
+
+From the project root, install all optional extras so PyInstaller collects them into the bundle at build time:
+
+```bash
+uv sync --locked --extra all --extra package
+uv run --no-sync python -m reelforge.package windows
+```
+
+These Python optional packages (alignment, diarization, audio cleanup, auto-reframe, ASR) are bundled into the frozen installation at build time; they are not installed via pip into the end-user's environment.
+
+Notes:
+
+- **Ming TTS** remains external and unconfigured; no TTS endpoint is bundled or started by the installer.
+- **pyannote 3.1 diarization** requires the user to accept both the segmentation and diarization model agreements on Hugging Face and provide a personal `HF_TOKEN`; this profile bundles Python code only — the existing WhisperX/pyannote authentication call must be validated against the locked Hub client before claiming diarization works. Model weights are separate downloads at runtime, not shipped in the bundle.
+- Renderer dependencies (Node/Chromium for HyperFrames) and any LLM service are external prerequisites, not bundled.
+- Do not promote public redistribution of the Windows installer without a YOLO (ultralytics) licensing review — the `reframe` extra pulls AGPL-licensed code.
 
 ### Verified platforms
 
