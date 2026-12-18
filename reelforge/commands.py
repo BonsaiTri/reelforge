@@ -1051,3 +1051,21 @@ def cmd_config(args) -> int:
     _display = "configured" if kind == "url" else parsed
     print(f"{key} = {_display} (saved to {path})")
     return 0
+
+
+# --------------------------------------------------------------------------
+# tts-voices — list available voices from the Ming TTS endpoint
+# --------------------------------------------------------------------------
+def cmd_tts_voices(args) -> int:
+    """List the voice catalog served by the configured Ming TTS endpoint."""
+    from .engine.tts import tts_settings, TtsError
+
+    settings = tts_settings(base_url=args.tts_url)
+    try:
+        from .engine.ming_native import list_voices
+        voices = list_voices(settings.base_url)
+    except TtsError:
+        print("error: could not retrieve voice catalog", file=sys.stderr)
+        return 1
+    print(json.dumps({"voices": voices}, ensure_ascii=True))
+    return 0
