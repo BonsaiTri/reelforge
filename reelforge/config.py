@@ -246,6 +246,7 @@ class FeatureSettings:
     # Explicit LLM endpoint (--llm / $REELFORGE_LLM_URL), carried as a first-class
     # setting instead of mutating the process environment.
     llm_url: str | None = None
+    llm_secondary_url: str | None = None
     llm_stream: bool = False
 
     @classmethod
@@ -304,6 +305,7 @@ class FeatureSettings:
             reframe_confidence=number("reframe_confidence", 0.25, float),
             reframe_model=text("reframe_model", "REELFORGE_REFRAME_MODEL", "") or None,
             llm_url=text("llm_url", "REELFORGE_LLM_URL", "") or None,
+            llm_secondary_url=text("llm_secondary_url", "REELFORGE_LLM_SECONDARY_URL", "") or None,
             llm_stream=boolean("llm_stream", "REELFORGE_LLM_STREAM"),
         )
 
