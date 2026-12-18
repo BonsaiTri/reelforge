@@ -108,7 +108,26 @@ Configuration (environment variables; CLI flags always win):
 | `REELFORGE_HF_CACHE` | Hugging Face cache location |
 
 See `.env.example` for a starter file. Keys are never printed or written
-into caches or manifests.
+See [.env.example](.env.example) for a starter file. Do not embed credentials in service URLs.
+
+### Saved LLM endpoints
+
+```bash
+reelforge config set llm_url http://127.0.0.1:8080/v1
+reelforge config set llm_secondary_url http://127.0.0.1:11434/v1
+reelforge config set llm_stream true
+```
+
+A saved secondary endpoint can be selected when the primary fails model
+discovery; there is no automatic replay after a failed generation. Use
+`run --llm` and `motion --llm-url` to isolate per-job overrides.
+`config show` redacts the primary and secondary URL values.
+
+Specifying `reelforge motion --dry-run` still plans over the configured LLM, then
+skips TTS, render, and QA. A full Motion run requires audio bytes (the native
+Ming path-only mode is not usable on Windows), Node/HyperFrames with
+Chromium, and may download npm packages or CDN assets; the first ASR call can
+fetch the model — strict offline operation is not proven.
 
 ## Features
 
