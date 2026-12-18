@@ -155,7 +155,7 @@ _SCRIPT_SYSTEM = (
     "simple geometric motion). "
     "Return ONLY a JSON object with exactly this shape:\n"
     '{"title": "short punchy film title (5-12 words)",\n'
-    ' "scenes": [{"text": "one narration sentence for this scene (8-18 words, spoken in ~3-6 seconds)",\n'
+    ' "scenes": [{"text": "one narration sentence for this scene (brief phrase or sentence fitting the narration budget)",\n'
     '             "visual": "the on-screen headline for this scene (2-6 words)",\n'
     '             "kind": "title" | "beat" | "outro"}]}\n'
     "Rules: the first scene has kind \"title\" (its visual is the film title), "
@@ -170,10 +170,13 @@ _SCRIPT_SYSTEM = (
 def generate_script(prompt: str, llm, target_seconds: float = 30.0) -> MotionScript:
     """Ask the LLM for a scene script shaped to `target_seconds`."""
     n = max(3, min(12, int(round(target_seconds / 4))))
+    tail = (n - 1) * TAIL_SECONDS + OUTRO_TAIL_SECONDS
+    char_budget = max(8 * n, round((target_seconds - tail) * DEFAULT_CHARS_PER_SEC))
     user = (
         f"Prompt: {prompt.strip()}\n"
         f"Target length: about {target_seconds:.0f} seconds, so use exactly {n} scenes. "
-        f"Aim for a total narration of roughly {int(target_seconds * DEFAULT_CHARS_PER_SEC)} characters."
+        f"Aim for a total narration of roughly {char_budget} characters across all scenes excluding scene holds. "
+        f"For clips under ten seconds use only a short phrase for each scene."
     )
     obj = llm.json(
         [
