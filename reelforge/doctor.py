@@ -258,6 +258,22 @@ def check_llm() -> Check:
     """Report the configured/discovered local LLM without blocking on network."""
     from .engine.llm import discover_providers  # local import: keeps startup cheap
 
+    from .config import FeatureSettings
+    from .engine.llm import LLM, LLMError
+
+    settings = FeatureSettings.from_env()
+    if settings.llm_url:
+        try:
+            available = LLM(
+                llm_url=settings.llm_url,
+                llm_secondary_url=settings.llm_secondary_url,
+                timeout=0.4,
+            ).available()
+        except (LLMError, OSError, ValueError):
+            return Check("llm", MISSING, "configured LLM endpoint not reachable")
+        if available:
+            return Check("llm", OK, "configured LLM endpoint is available")
+        return Check("llm", MISSING, "configured LLM endpoint not reachable")
     try:
         providers = discover_providers(timeout=0.4)
     except Exception as exc:  # noqa: BLE001 - a probe must never raise
@@ -380,6 +396,20 @@ def report(work_dir: Path | None = None) -> dict:
     checks.append(check_disk(work_dir))
 
     blocking = [c for c in checks if c.status == MISSING and c.key in {"ffmpeg", "ffprobe", "asr"}]
+    _status_map = {c.key: c.status for c in checks}
+    _wf_deps: dict[str, list[str]] = {
+        "forge": ["ffmpeg", "ffprobe", "libass", "asr", "disk", "llm"],
+        "motion_plan": ["llm", "disk"],
+        "motion_render": ["llm", "disk", "ffmpeg", "ffprobe", "hyperframes", "tts"],
+    }
+    workflows: dict[str, dict] = {}
+    for _wf_name, _wf_keys in _wf_deps.items():
+        _blocking = [k for k in _wf_keys if _status_map.get(k, MISSING) == MISSING]
+        workflows[_wf_name] = {
+            "ready": not _blocking,
+            "missing": _blocking,
+            "degraded": [k for k in _wf_keys if _status_map.get(k) == DEGRADED],
+        }
     return {
         "ready": not blocking,
         "python": sys.version.split()[0],
@@ -388,7 +418,9 @@ def report(work_dir: Path | None = None) -> dict:
         "checks": [c.as_dict() for c in checks],
         "blocking": [c.key for c in blocking],
         "build": get_build_info(),
+        "workflows": workflows,
     }
+
 
 
 def format_report(data: dict) -> str:
