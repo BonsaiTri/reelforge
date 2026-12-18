@@ -985,6 +985,7 @@ def run_motion(
         and _has_script
         and not tts_url
         and not vo_ref
+        and os.environ.get("REELFORGE_MOTION_VOICE") != "ming"
     )
     if _use_windows:
         if tts_url:
