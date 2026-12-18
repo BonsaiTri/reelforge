@@ -1,0 +1,114 @@
+"""Tests for the motion-graphics composition builder (B31)."""
+
+import pytest
+
+from reelforge.engine.motion import (
+    ASPECT_SIZES,
+    MotionScene,
+    MotionScript,
+    _normalize_script,
+    composition_html,
+)
+
+
+# ── 1. Validation: malformed dicts raise ValueError ──────────────────────
+
+
+def test_normalize_rejects_non_dict():
+    with pytest.raises(ValueError):
+        _normalize_script("not a dict")
+
+
+def test_normalize_rejects_short_title():
+    obj = {
+        "title": "ab",
+        "scenes": [
+            {"text": "First narration line here.", "visual": "One"},
+            {"text": "Second narration line here.", "visual": "Two"},
+            {"text": "Third narration line here.", "visual": "Three"},
+        ],
+    }
+    with pytest.raises(ValueError):
+        _normalize_script(obj)
+
+
+def test_normalize_rejects_too_few_scenes():
+    obj = {
+        "title": "Valid Title Length",
+        "scenes": [
+            {"text": "Only one scene here.", "visual": "Solo"},
+            {"text": "Two scenes total ok.", "visual": "Pair"},
+        ],
+    }
+    with pytest.raises(ValueError):
+        _normalize_script(obj)
+
+
+# ── 2. Valid script: HTML escaping in composition output ────────────────
+
+
+def test_composition_escapes_html_in_text():
+    scenes = [
+        MotionScene(text="Opening narration line.", visual="Title Card", kind="title", duration=2.0),
+        MotionScene(text="Middle narration line.", visual="<i>Some words</i>", kind="beat", duration=3.0),
+        MotionScene(text="Closing narration line.", visual="End card", kind="outro", duration=4.0),
+    ]
+    script = MotionScript(title="<b>Hi & Bye</b>", scenes=scenes)
+    html_out = composition_html(script, 1920, 1080, palette_key="ink")
+
+    # Raw unescaped markup must not appear
+    assert "<b>Hi & Bye</b>" not in html_out
+    assert "<i>Some words</i>" not in html_out
+
+    # Escaped forms must be present
+    assert "&lt;b&gt;Hi &amp; Bye&lt;/b&gt;" in html_out
+    assert "&lt;i&gt;Some words&lt;/i&gt;" in html_out
+
+
+# ── 3. All ASPECT_SIZES produce correct data-width / data-height ────────
+
+
+@pytest.mark.parametrize("aspect,expected", list(ASPECT_SIZES.items()))
+def test_aspect_sizes_in_composition(aspect, expected):
+    w, h = expected
+    scenes = [
+        MotionScene(text="First scene narration.", visual="Title Card", kind="title", duration=2.0),
+        MotionScene(text="Second scene narration.", visual="Middle Beat", kind="beat", duration=3.0),
+        MotionScene(text="Third scene narration.", visual="Outro Card", kind="outro", duration=4.0),
+    ]
+    script = MotionScript(title="Aspect Test Film", scenes=scenes)
+    html_out = composition_html(script, w, h, palette_key="ink")
+
+    assert f'data-width="{w}"' in html_out
+    assert f'data-height="{h}"' in html_out
+
+
+# ── 4. Scene offsets and total duration ─────────────────────────────────
+
+
+def test_scene_offsets_and_total_duration():
+    scenes = [
+        MotionScene(text="First scene narration.", visual="Title Card", kind="title", duration=2.0),
+        MotionScene(text="Second scene narration.", visual="Middle Beat", kind="beat", duration=3.0),
+        MotionScene(text="Third scene narration.", visual="Outro Card", kind="outro", duration=4.0),
+    ]
+    script = MotionScript(title="Timing Test Film", scenes=scenes)
+    html_out = composition_html(script, 1920, 1080, palette_key="ink")
+
+    # Scene 0: starts at 0, duration 2s
+    assert 'id="s0"' in html_out
+    assert 'data-start="0.000"' in html_out
+    assert 'data-duration="2.000"' in html_out
+
+    # Scene 1: starts at 2s, duration 3s
+    assert 'id="s1"' in html_out
+    assert 'data-start="2.000"' in html_out
+    assert 'data-duration="3.000"' in html_out
+
+    # Scene 2: starts at 5s, duration 4s
+    assert 'id="s2"' in html_out
+    assert 'data-start="5.000"' in html_out
+    assert 'data-duration="4.000"' in html_out
+
+    # Root total = 9s
+    assert 'data-duration="9.000"' in html_out
