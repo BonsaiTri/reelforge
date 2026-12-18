@@ -71,6 +71,7 @@ class LLM:
         discover: bool | None = None,
         llm_url: str | None = None,
         stream: bool = False,
+        llm_secondary_url: str | None = None,
     ) -> None:
         # Explicit providers win and disable discovery entirely (tests,
         # hermetic callers). Otherwise discovery runs on the first call.
@@ -79,6 +80,7 @@ class LLM:
         self.timeout = timeout
         self.work_dir = Path(work_dir).expanduser() if work_dir else None
         self.llm_url = llm_url
+        self.llm_secondary_url = llm_secondary_url
         self.stream = stream
         # `discover=None` -> discover unless providers were injected;
         # `discover=True` -> always discover (used when a caller wants the
@@ -108,6 +110,11 @@ class LLM:
                 return
             if self.llm_url and not self._explicit:
                 self.providers = [Provider(name="explicit", base_url=self.llm_url, timeout=self.timeout)]
+                if (self.llm_secondary_url
+                        and self.llm_secondary_url.rstrip("/") != self.llm_url.rstrip("/")):
+                    self.providers.append(
+                        Provider(name="secondary", base_url=self.llm_secondary_url, timeout=self.timeout)
+                    )
                 self._discovered = True
                 return
             if self._discover_enabled:
@@ -178,23 +185,34 @@ class LLM:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode())
 
-    def model_for(self, provider: Provider) -> str:
+    def model_for(self, provider: Provider, *, timeout: float = 10.0) -> str:
         if provider.model:
             return provider.model
         if provider.name in self._model_cache:
             return self._model_cache[provider.name]
         try:
-            data = self._get(provider, "/models")
-        except (OSError, ValueError, LLMError) as exc:
-            raise LLMError(f"{provider.name}: model lookup failed ({type(exc).__name__})") from exc
+            data = self._get(provider, "/models", timeout=timeout)
+        except (OSError, ValueError, LLMError):
+            raise LLMError(f"{provider.name}: model lookup failed") from None
+
+        if not isinstance(data, dict):
+            raise LLMError(f"{provider.name}: unexpected /models response format")
         models = data.get("data") or data.get("models") or []
-        if not models:
+        if not isinstance(models, list) or not models:
             raise LLMError(f"{provider.name}: no models advertised")
-        mid = models[0].get("id") or models[0].get("model") or models[0].get("name")
+        mid = None
+        for entry in models:
+            if not isinstance(entry, dict):
+                continue
+            raw = entry.get("id") or entry.get("model") or entry.get("name")
+            if isinstance(raw, str) and raw.strip():
+                mid = raw.strip()
+                break
         if not mid:
             raise LLMError(f"{provider.name}: could not read a model id")
         self._model_cache[provider.name] = mid
         return mid
+
 
     def available(self) -> list[Provider]:
         """Providers that answered since the last connection error.
@@ -209,6 +227,11 @@ class LLM:
         WITHOUT caching it, so the next call re-probes once discovery lands.
         Caching ``[]`` there would make every later call fail with "no LLM
         reachable" until a manual invalidate.
+
+        Limitation (legacy/injected providers only): liveness is determined by a bare GET /models probe;
+        model_for() is not called here, so a provider whose /models returns malformed data will still
+        appear alive until chat() fails on it.
+
         """
         log = _get_logger("llm")
         self._ensure_providers()
@@ -221,7 +244,11 @@ class LLM:
                     if p.name in self._dead:
                         continue
                     try:
-                        self._get(p, "/models", timeout=4.0)
+                        if self.llm_url and not self._explicit:
+                            self.model_for(p, timeout=4.0)
+                        else:
+                            self._get(p, "/models", timeout=4.0)
+
                         alive.append(p)
                     except (OSError, ValueError, LLMError) as exc:
                         self._dead.add(p.name)
