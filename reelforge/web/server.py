@@ -469,6 +469,24 @@ def create_app(
 
     _ensure_listener()
     registry = JobRegistry(max_workers)
+    from .history import load_history
+    _t0 = time.monotonic()
+    for _i, _saved in enumerate(load_history(work_root, registry.keep)):
+        _completed = _saved["status"] == "completed"
+        _job = WebJob(
+            id=_saved["id"],
+            status=_saved["status"],
+            stage="done" if _completed else _saved["status"],
+            input_path=Path(_saved["input"]) if _saved.get("input") else None,
+            manifest=Path(_saved["manifest"]),
+            output=Path(_saved["output"]) if _completed and _saved.get("output") else None,
+            edl=Path(_saved["edl"]) if _completed and _saved.get("edl") else None,
+            args={"mode": _saved["mode"], **({"kind": "motion"} if _saved["mode"] == "motion" else {})},
+            progress=1.0 if _completed else 0.0,
+            started=_t0 + _i * 1e-6,
+            finished=_t0 + _i * 1e-6,
+        )
+        registry.add(_job)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):

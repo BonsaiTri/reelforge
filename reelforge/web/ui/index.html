@@ -289,7 +289,7 @@ textarea { resize: vertical; min-height: 58px; width: 100%; background: var(--in
 .status-pill.running::before { animation: pulse 1.2s infinite; }
 .status-pill.completed { color: var(--emerald-bright); background: var(--emerald-10); border: 1px solid var(--emerald-25); }
 .status-pill.failed { color: #fca5a5; background: var(--red-10); border: 1px solid rgba(248,113,113,.35); }
-.status-pill.cancelled { color: var(--bronze-light); background: var(--bronze-10); border: 1px solid var(--bronze-30); }
+.status-pill.cancelled, .status-pill.interrupted { color: var(--bronze-light); background: var(--bronze-10); border: 1px solid var(--bronze-30); }
 .hspace-sm { flex: 1; }
 
 .stepper { display: flex; align-items: center; margin: 2px 0 12px; overflow-x: auto; }
@@ -1126,7 +1126,7 @@ function buildStepper() {
 function paintStepper(j) {
   const cur = STAGE_INDEX[j.stage];
   const doneAll = j.status === "completed";
-  const failed = j.status === "failed" || j.status === "cancelled";
+  const failed = j.status === "failed" || j.status === "cancelled" || j.status === "interrupted";
   const skipped = new Set();
   for (const line of j.log || []) {
     if (!SKIP_RE.test(line)) continue;
@@ -1245,13 +1245,13 @@ function paint(id, j) {
     toast("ok", dry ? "Plan ready (dry run)" : "Reel forged",
       j.has_video ? "Preview and downloads are ready." : "EDL written — no render was requested.");
     refreshJobs();
-  } else if (j.status === "failed" || j.status === "cancelled") {
+  } else if (j.status === "failed" || j.status === "cancelled" || j.status === "interrupted") {
     stopWatch(id);
     $("foot-stage").textContent = j.status;
     const b = $("err-banner");
     b.textContent = j.error || "Job " + j.status + ".";
     b.classList.remove("hidden");
-    toast("err", j.status === "failed" ? "Job failed" : "Job cancelled", j.error || "");
+    toast("err", j.status === "failed" ? "Job failed" : j.status === "cancelled" ? "Job cancelled" : "Job interrupted", j.error || "");
     refreshJobs();
   }
 }
@@ -1353,7 +1353,7 @@ function mPaintStepper(j) {
   MOTION_STAGE_GROUPS.forEach((g, i) => g[1].forEach((s) => { idx[s] = i; }));
   const cur = idx[j.stage];
   const doneAll = j.status === "completed";
-  const failed = j.status === "failed" || j.status === "cancelled";
+  const failed = j.status === "failed" || j.status === "cancelled" || j.status === "interrupted";
   const skipped = new Set();
   for (const line of j.log || []) {
     if (!SKIP_RE.test(line)) continue;
@@ -1454,13 +1454,13 @@ function mPaint(id, j) {
     toast("ok", dry ? "Plan ready (dry run)" : "Motion ready",
       j.has_video ? "Preview and download are ready." : "Script written — no render was requested.");
     refreshJobs();
-  } else if (j.status === "failed" || j.status === "cancelled") {
+  } else if (j.status === "failed" || j.status === "cancelled" || j.status === "interrupted") {
     stopWatch(id);
     $("foot-stage").textContent = j.status;
     const b = $("m-err-banner");
     b.textContent = j.error || "Job " + j.status + ".";
     b.classList.remove("hidden");
-    toast("err", j.status === "failed" ? "Job failed" : "Job cancelled", j.error || "");
+    toast("err", j.status === "failed" ? "Job failed" : j.status === "cancelled" ? "Job cancelled" : "Job interrupted", j.error || "");
     refreshJobs();
   }
 }
@@ -1519,7 +1519,7 @@ async function refreshJobs() {
   const box = $("jobs-list");
   box.innerHTML = "";
   for (const j of jobs) {
-    const cls = { completed: "ok", running: "run", queued: "q", failed: "fail", cancelled: "canc" }[j.status] || "q";
+    const cls = { completed: "ok", running: "run", queued: "q", failed: "fail", cancelled: "canc", interrupted: "canc" }[j.status] || "q";
     const row = document.createElement("div");
     row.className = "job-row";
     row.innerHTML =
