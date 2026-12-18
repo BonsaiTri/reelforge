@@ -129,6 +129,20 @@ Ming path-only mode is not usable on Windows), Node/HyperFrames with
 Chromium, and may download npm packages or CDN assets; the first ASR call can
 fetch the model — strict offline operation is not proven.
 
+### Native Ming voice catalog
+
+```bash
+reelforge tts-voices --tts-url http://127.0.0.1:8765
+```
+
+Replace the URL with your actual TTS host. The command issues `GET /voices` and prints a JSON object to stdout:
+
+```json
+{"voices": [{"id": "US_Emma", "name": "US_Emma", "language": "en"}]}
+```
+
+No credentials are sent by this command. The catalog lists available voices; it is not narration and does not prove WAV delivery. A native path-only service does **not** qualify as a compatible audio-byte backend.
+
 ## Features
 
 ### Transcription quality (`--asr-quality`)
