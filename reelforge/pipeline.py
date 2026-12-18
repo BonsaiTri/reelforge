@@ -978,8 +978,17 @@ def run_motion(
 
     with CancelController(cancel_event) as cancel:
         try:
+            if not dry_run:
+                ok, detail = motion.prerequisites()
+                log(f"hyperframes runtime: {detail}")
+                if not ok:
+                    raise PipelineError(
+                        f"hyperframes prerequisites not met: {detail}"
+                    )
             # 1. Script: the LLM turns the prompt into timed scenes.
-            llm = llm or LLM(llm_url=llm_url)
+            if llm is None:
+                _url = llm_url or FeatureSettings.from_env().llm_url
+                llm = LLM(llm_url=_url)
             script = motion.generate_script(prompt, llm, target_seconds)
             script_path = job_dir / "script.json"
             _write_json_atomic(script_path, script.to_dict())
@@ -994,8 +1003,6 @@ def run_motion(
 
             # 2. Voice: synthesize first, then let the measured audio define
             #    the scene windows (the film ends when the voice ends).
-            tts_settings = tts_mod.tts_settings(base_url=tts_url, ref_audio=vo_ref)
-            tts = tts_mod.TTS(tts_settings)
             wavs: list[Path] = []
             if dry_run:
                 for i, s in enumerate(script.scenes):
@@ -1006,9 +1013,11 @@ def run_motion(
                     )
                 log(f"dry run: estimating durations from {len(script.scenes)} scenes")
             else:
+                tts_settings = tts_mod.tts_settings(base_url=tts_url, ref_audio=vo_ref)
+                tts = tts_mod.TTS(tts_settings)
                 if not tts.available():
                     raise motion.MotionError(
-                        f"Ming TTS endpoint not reachable at {tts_settings.base_url} "
+                        "Ming TTS endpoint not reachable "
                         "(set REELFORGE_TTS_URL or ~/.config/reelforge/tts.json, "
                         "or send a custom TTS endpoint)"
                     )
@@ -1030,7 +1039,7 @@ def run_motion(
             job.detail(
                 "voice",
                 {"backend": "ming-tts", "seconds": round(script.total_seconds, 1),
-                 "cloned": bool(vo_ref), "endpoint": str(tts_settings.base_url),
+                 "cloned": bool(vo_ref),
                  "estimated": dry_run},
             )
             job.stage_done("voice")
@@ -1055,8 +1064,7 @@ def run_motion(
                      "palette": palette_key},
                 )
             else:
-                ok, detail = motion.prerequisites()
-                log(f"hyperframes runtime: {detail}")
+
                 video = job_dir / "video.mp4"
                 motion.render_video(project, video, log=log)
                 job.detail(
@@ -1084,7 +1092,7 @@ def run_motion(
                     {"output": str(out), "audio_codec": "aac"},
                 )
             job.stage_done("render")
-            if run_qa:
+            if run_qa and not dry_run:
                 _qa_gate(out, None, job, log)
             job.complete()
             return None, job
