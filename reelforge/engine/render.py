@@ -89,6 +89,66 @@ def _ass_filter(ass: Path) -> str:
     return vf
 
 
+_PRECOMPRESS_AF = "acompressor=threshold=0.12:ratio=4:attack=5:release=80,"
+
+
+def _needs_precompression(
+    joined: Path, target_lufs: float, tp_limit: float = -1.5
+) -> bool:
+    """Return True when loudnorm alone cannot reach *target_lufs* without
+    violating the true-peak ceiling (i.e. the source is peak-limited and
+    needs mild precompression before loudness normalisation).
+
+    Measures the joined file with loudnorm in analysis mode, then checks
+    whether the required linear gain would push TP above the limit.
+    Falls back to False on any error (no audio stream, FFError, bad JSON).
+    """
+    try:
+        proc = ff.ffmpeg(
+            [
+                "-nostats",
+                "-i", str(joined),
+                "-vn",
+                "-af", f"loudnorm=I={target_lufs}:TP={tp_limit}:LRA=11:print_format=json",
+                "-f", "null", "-",
+            ],
+            loglevel="info",
+        )
+        # loudnorm JSON is emitted on the last lines of stderr (loglevel=info)
+        text = proc.stderr or ""
+        start = text.rfind("{")
+        end = text.rfind("}")
+        if start < 0 or end <= start:
+            return False
+        data = json.loads(text[start : end + 1])
+        input_i = float(data["input_i"])
+        input_tp = float(data["input_tp"])
+        output_i = float(data.get("output_i", input_i))
+    except (ff.FFError, KeyError, ValueError, TypeError):
+        return False
+
+    if not math.isfinite(input_i) or not math.isfinite(input_tp) or not math.isfinite(output_i):
+        return False
+
+    # Linear gain needed to reach target integrated loudness
+    gain = target_lufs - input_i
+    projected_tp = input_tp + gain
+
+    # If the first-pass output is already >0.7 LU below target AND linear
+    # gain would violate the peak ceiling, precompression is needed.
+    if (target_lufs - output_i) > 0.7 and projected_tp > tp_limit:
+        return True
+    return False
+
+
+
+def _loudnorm_filter(joined: Path, target_lufs: float, *, preview: bool) -> str:
+    base = f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11"
+    if not preview and _needs_precompression(joined, target_lufs):
+        return _PRECOMPRESS_AF + base
+    return base
+
+
 def burn(
     source: str | Path,
     ass: str | Path,
@@ -403,7 +463,8 @@ def render_edl(
                      # whole audio track (and made -af/-c:a dead options).
                      "-map", "[outv]", "-map", "0:a?"]
             if target_lufs is not None:
-                args += ["-af", f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11"]
+                af = _loudnorm_filter(joined, target_lufs, preview=preview)
+                args += ["-af", af]
             args += codectail
             ff.ffmpeg(args, cwd=cwd, loglevel="warning")
     elif tts_files:
@@ -430,7 +491,8 @@ def render_edl(
         if ass_list:
             args += ["-vf", _ass_vf(*[_ass_filter(a) for a in ass_list])]
         if target_lufs is not None:
-            args += ["-af", f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11"]
+            af = _loudnorm_filter(joined, target_lufs, preview=preview)
+            args += ["-af", af]
         args += codectail
         ff.ffmpeg(args, cwd=cwd, loglevel="warning")
 
