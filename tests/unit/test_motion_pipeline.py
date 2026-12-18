@@ -46,8 +46,9 @@ def test_dry_run_skips_tts_prereq_render_mux_qa(tmp_path):
     assert not (tmp_path / "out.mp4").exists()
 
 
-def test_explicit_llm_url_precedence(tmp_path):
+def test_explicit_llm_url_precedence(tmp_path, monkeypatch):
     from reelforge.pipeline import run_motion
+    monkeypatch.setenv("REELFORGE_LLM_STREAM", "1")
     with patch("reelforge.pipeline.LLM") as LLM_cls, \
          patch("reelforge.pipeline.motion.generate_script", return_value=_script()), \
          patch("reelforge.pipeline.motion.prerequisites", return_value=(True, "ok")), \
@@ -59,7 +60,7 @@ def test_explicit_llm_url_precedence(tmp_path):
             "test", tmp_path / "o.mp4", llm_url="http://custom:8080",
             dry_run=True, work_dir=tmp_path / "w", quiet=True,
         )
-    LLM_cls.assert_called_once_with(llm_url="http://custom:8080")
+    LLM_cls.assert_called_once_with(llm_url="http://custom:8080", stream=True)
 
 
 def test_prerequisites_false_raises_no_tts(tmp_path):

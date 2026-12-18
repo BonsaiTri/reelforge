@@ -627,7 +627,7 @@ def run_short(
             log(f"candidates {len(cands)} windows")
             if not cands:
                 raise PipelineError("no clip candidates — nothing to cut")
-            llm = llm or LLM(llm_url=llm_url or getattr(settings, "llm_url", None))
+            llm = llm or LLM(llm_url=llm_url or getattr(settings, "llm_url", None), stream=getattr(settings, "llm_stream", False))
             edl = director.plan_short(
                 media=m,
                 candidates=cands,
@@ -775,7 +775,7 @@ def run_longform(
                     log(f"silence {len(silence)} dead-air span(s) ({overall:.0%} speech)")
                 else:
                     log(f"silence skipped (only {overall:.0%} speech)")
-            llm = llm or LLM(llm_url=llm_url or getattr(settings, "llm_url", None))
+            llm = llm or LLM(llm_url=llm_url or getattr(settings, "llm_url", None), stream=getattr(settings, "llm_stream", False))
             edl = director.plan_longform(
                 media=m,
                 transcript=tr,
@@ -989,8 +989,8 @@ def run_motion(
                     )
             # 1. Script: the LLM turns the prompt into timed scenes.
             if llm is None:
-                _url = llm_url or FeatureSettings.from_env().llm_url
-                llm = LLM(llm_url=_url)
+                _fs = FeatureSettings.from_env()
+                llm = LLM(llm_url=llm_url or _fs.llm_url, stream=_fs.llm_stream)
             script = motion.generate_script(prompt, llm, target_seconds)
             script_path = job_dir / "script.json"
             _write_json_atomic(script_path, script.to_dict())

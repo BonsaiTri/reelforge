@@ -468,7 +468,7 @@ def cmd_edit(args) -> int:
         _print_candidates(ctx.candidates)
 
     settings = _settings(args)
-    llm = LLM(llm_url=settings.llm_url)
+    llm = LLM(llm_url=settings.llm_url, stream=settings.llm_stream)
     t = _tick(f"director ({fmt.name})")
     if fmt.is_short:
         edl = director.plan_short(
@@ -932,6 +932,7 @@ def cmd_config(args) -> int:
         "clean_audio": ("bool", None),
         "diarize": ("bool", None),
         "auto_reframe": ("bool", None),
+        "llm_stream": ("bool", None),
         "hyperframes_cli": ("text", None),
         "reframe_stride": ("int", None),
         "reframe_confidence": ("float", None),
@@ -946,6 +947,7 @@ def cmd_config(args) -> int:
         "clean_audio": "REELFORGE_AUDIO_CLEAN",
         "diarize": "REELFORGE_DIARIZATION",
         "auto_reframe": "REELFORGE_AUTO_REFRAME",
+        "llm_stream": "REELFORGE_LLM_STREAM",
         "hyperframes_cli": "HYPERFRAMES_CLI_PATH",
         "reframe_model": "REELFORGE_REFRAME_MODEL",
     }
