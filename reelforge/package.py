@@ -451,6 +451,83 @@ def fetch_ffmpeg(dest: Path | None = None) -> Path:
     return target_bin
 
 
+def verify_bundled_tools(bundle_dir: Path) -> None:
+    """Fail closed if bundled ffmpeg/ffprobe are missing, broken, or lack ASS.
+
+    Checks both ``bin`` (Windows/Linux) and ``Contents/Resources/bin`` (macOS
+    .app).  Rejects symlinks that escape the bundle directory.  Runs each tool
+    with a bounded subprocess timeout, verifies the version banner starts with
+    ``ffmpeg`` / ``ffprobe``, and confirms ffmpeg has the ``ass`` filter by
+    splitting the ``--filters`` output on whitespace (not substring match).
+    """
+    if bundle_dir.suffix == ".app":
+        bin_dir = bundle_dir / "Contents" / "Resources" / "bin"
+    else:
+        bin_dir = bundle_dir / "bin"
+
+    suffix = ".exe" if os.name == "nt" else ""
+    resolved_bundle = bundle_dir.resolve()
+
+    resolved: dict[str, Path] = {}
+    for name in ("ffmpeg", "ffprobe"):
+        tool = bin_dir / (name + suffix)
+        if not tool.is_file():
+            raise PackageError(f"bundled {name} missing: {tool}")
+        try:
+            real = tool.resolve()
+        except OSError as exc:
+            raise PackageError(f"cannot resolve {tool}: {exc}") from exc
+        if not real.is_relative_to(resolved_bundle):
+            raise PackageError(
+                f"{name} resolves outside bundle ({real}): symlink escape rejected"
+            )
+        resolved[name] = real
+
+    for name, path in resolved.items():
+        try:
+            proc = subprocess.run(
+                [str(path), "-version"],
+                capture_output=True, text=True, timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise PackageError(f"bundled {name} not functional: {exc}") from exc
+        if proc.returncode != 0:
+            raise PackageError(
+                f"bundled {name} exited {proc.returncode}: {(proc.stderr or '')[:500]}"
+            )
+        first_line = (proc.stdout or "").split("\n", 1)[0].strip()
+        if not first_line.startswith(name + " version "):
+            raise PackageError(
+                f"bundled {name} wrong executable: '{first_line}' "
+                f"(expected version line starting with '{name}')"
+            )
+
+    # ASS filter check — exact column match via split, not substring bypass.
+    try:
+        proc = subprocess.run(
+            [str(resolved["ffmpeg"]), "-filters"],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise PackageError(f"cannot query ffmpeg filters: {exc}") from exc
+    if proc.returncode != 0:
+        raise PackageError(
+            f"ffmpeg -filters exited {proc.returncode}: {(proc.stderr or '')[:500]}"
+        )
+    found_ass = False
+    for line in (proc.stdout or "").splitlines():
+        cols = line.split()
+        if (len(cols) >= 3 and cols[1] == "ass" and cols[2] == "V->V"
+                and len(cols[0]) in (2, 3)
+                and all(c in ".TSC" for c in cols[0])):
+            found_ass = True
+            break
+    if not found_ass:
+        raise PackageError(
+            "bundled ffmpeg lacks the 'ass' filter (subtitle burn-in will fail)"
+        )
+    log(f"bundled tools verified in {bin_dir}")
+
 # --------------------------------------------------------------------------
 # platform wrappers
 # --------------------------------------------------------------------------
@@ -662,6 +739,14 @@ def main(argv: list[str] | None = None) -> int:
         target = args.target
         artifacts: list[Path] = []
 
+        _INSTALLER_TARGETS = {"windows", "macos", "linux", "all"}
+        if args.skip_ffmpeg and target in _INSTALLER_TARGETS:
+            raise PackageError(
+                "--skip-ffmpeg is not allowed for installer targets "
+                f"({', '.join(sorted(_INSTALLER_TARGETS))}); "
+                "use 'app' or 'onefile' for a developer build without bundled FFmpeg"
+            )
+
         if target == "ffmpeg":
             fetch_ffmpeg()
             return 0
@@ -684,15 +769,16 @@ def main(argv: list[str] | None = None) -> int:
                     verify_endpoints(exe)
                 artifacts.append(exe)
                 if not args.skip_ffmpeg:
-                    try:
-                        fetch_ffmpeg()
-                    except (PackageError, OSError) as exc:
-                        log(f"FFmpeg staging skipped: {exc}")
+                    fetch_ffmpeg()
+
 
         # `all` means "everything this host can build" — running the macOS
         # branch on Windows just raised "must run on macOS" after a 10-minute
         # build, losing the Windows installer it had already produced.
         wanted = {host_target()} if target == "all" else {target}
+        if wanted & {"windows", "macos", "linux"}:
+            verify_bundled_tools(app_dir(exe))
+
         if "windows" in wanted:
             win = make_windows_installer(app_dir(exe))
             artifacts.append(win)

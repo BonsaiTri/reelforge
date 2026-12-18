@@ -118,21 +118,54 @@ jobs:
           uv run python scripts/gui_smoke.py "$(cat ready.url)" smoke.mp4
           kill "$server_pid" 2>/dev/null || true
 
+
+      - name: "Gate: bundled tools verified"
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run python <<'PY'
+          from pathlib import Path
+          from reelforge.package import (
+              PackageError, _ffmpeg_target_bin, app_dir, app_exe, verify_bundled_tools,
+          )
+          exe = app_exe()
+          bd = app_dir(exe)
+          bin_dir = _ffmpeg_target_bin()
+          ffprobe = bin_dir / ("ffprobe.exe" if __import__("os").name == "nt" else "ffprobe")
+          backup = bin_dir / "ffprobe.bak"
+          try:
+              ffprobe.rename(backup)
+              try:
+                  verify_bundled_tools(bd)
+                  raise SystemExit("ERROR: verify_bundled_tools should have failed")
+              except PackageError as exc:
+                  if "ffprobe" not in str(exc).lower():
+                      raise SystemExit(f"ERROR: unexpected error: {exc}")
+                  print("Gate passed: missing ffprobe correctly rejected")
+          finally:
+              if backup.exists():
+                  backup.rename(ffprobe)
+          verify_bundled_tools(bd)
+          print("Gate passed: bundled tools verified")
+          PY
       # ---- installers -----------------------------------------------------
       # --no-build: the bundle above already passed the gates and has FFmpeg
       # staged into bin/; rebuilding would wipe it and ship an installer with
       # no FFmpeg at all.
       - name: Installer (Windows)
         if: runner.os == 'Windows'
-        run: uv run python -m reelforge.package windows --no-build --skip-ffmpeg
+        run: uv run python -m reelforge.package windows --no-build
+
 
       - name: Installer (macOS)
         if: runner.os == 'macOS'
-        run: uv run python -m reelforge.package macos --no-build --skip-ffmpeg
+        run: uv run python -m reelforge.package macos --no-build
+
 
       - name: Installer (Linux)
         if: runner.os == 'Linux'
-        run: uv run python -m reelforge.package linux --no-build --skip-ffmpeg
+        run: uv run python -m reelforge.package linux --no-build
+
 
       - name: Verify the installer artifact exists
         shell: bash
