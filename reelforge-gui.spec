@@ -81,7 +81,7 @@ def _write_build_info() -> str:
     except (OSError, subprocess.TimeoutExpired):
         pass
     info = {"version": _VERSION, "commit": commit, "dirty": dirty}
-    path = os.path.join(WORKPATH, "_build_info.json")
+    path = os.path.join(workpath, "_build_info.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(info, f)
     return path
