@@ -510,7 +510,7 @@ footer {
   </button>
   <div class="nav-foot">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.7 8.9a1 1 0 0 1-.6 0C7.5 20.5 4 18 4 13V6a1 1 0 0 1 .7-.9l6.6-2.6a1 1 0 0 1 .7 0l6.6 2.6A1 1 0 0 1 20 6z"/></svg>
-    <span>Local only — the API listens on loopback; your media stays on this machine.</span>
+    <span>The API listens on loopback. Configured providers may receive text or reference audio.</span>
   </div>
 </nav>
 
@@ -825,7 +825,7 @@ footer {
           <label class="toggle">
             <input type="checkbox" id="m-f-dry_run">
             <span class="switch"></span>
-            <span class="tt"><b>Plan only (dry run)</b><small>Write the script + timing, skip TTS and render</small></span>
+            <span class="tt"><b>Plan only (dry run)</b><small>Prepare scenes and estimate timing without voice or video.</small></span>
           </label>
         </div>
 
@@ -1361,7 +1361,7 @@ function buildMotionAspects() {
   }
 }
 function buildMotionStyles() {
-  fillSelect($("m-style"), ["ink", "ember", "teal", "paper", "violet"], "LLM picks");
+  fillSelect($("m-style"), ["ink", "ember", "teal", "paper", "violet"], "Auto (match to script)");
 }
 function buildMStepper() {
   $("m-stepper").innerHTML = MOTION_STAGE_GROUPS.map((g, i) =>
