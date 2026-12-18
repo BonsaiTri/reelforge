@@ -1,0 +1,31 @@
+# Validation report
+
+Baseline: `af44d56` (`0.1.1`), Windows, Python 3.13. Validation branch: `rf/validation`. Raw logs and generated fixtures are in the sibling `C:/Users/BonsaiWindow/Desktop/pi/rf-ops/evidence` directory unless stated otherwise. No jobs used private source footage. The fixture is FFmpeg `testsrc2` (640×360, 30 fps) with locally synthesized Windows speech (123.894 s).
+
+| Check | Command or evidence | Result |
+|---|---|---|
+| Baseline build | `uv build --offline --out-dir ../baseline-dist` | Wheel and sdist built. |
+| Baseline offline suite | `REELFORGE_IT=0 PYTHONDONTWRITEBYTECODE=1 uv run --offline --no-sync --with pytest --with httpx python -m pytest -p no:cacheprovider -q --tb=short -m 'not integration'` | 395 passed, 1 skipped, 1 deselected (51.23 s); `baseline-tests.log` in `rf-ops`. |
+| Existing sample QA | `python -m reelforge qa smoke_out.mp4 --edl smoke_short.edl.json` | Six passed: 2400 frames, 48 kHz stereo, decoded cleanly, -14.3 LUFS, no real black runs, no review markers. This is baseline evidence, not a new render. |
+| Targeted changes | `A5.test`, `Aready.test`, `Bready.test` in `rf-ops` | LLM 27 passed; Motion/endpoint regression 7 passed; package 51 passed, 1 skipped (no Windows symbolic-link privilege). |
+| Live LLM | `GET /models` and streaming `POST /chat/completions` at both supplied bases | Both advertised `qwen4-35b-a3b-gsq-rco-iq3_xxs` and returned `READY`; this proves endpoint streaming capability, not integrated streaming implementation. |
+| Native Ming | `GET /health`, `GET /voices`, `POST /tts` | Healthy MLX runtime, 36 voices, one English synthesis reported 3.3 s at 44.1 kHz. Response was JSON with a server-local path, not WAV bytes. `/v1/audio/speech` returned 404. No audio delivery or narrated mux verified. |
+| Motion planning | `motion ... --target 8 --dry-run --llm-url <primary>` (no keys, fresh test work directory) | Real script and composition, 3 scenes, estimated about 12 s, exited successfully without TTS/render/QA. This does not establish adherence to target duration or real rendering. |
+| Source Forge short | `run <fixture> --mode short --target 18 --model tiny.en --asr-backend faster-whisper --asr-quality balanced --alignment coarse --subtitle-engine ass --profile talking --llm <primary>` | Real inference, 296 ASR words, 690 frames / 23 s, 5 QA checks passed; loudness -15.4 LUFS outside -14 ± 0.7. Not ship. |
+| Source Forge long | Same fixture, `--mode longform --retain 0.70 --llm <secondary>` | Real planning, retained footage topped up then pruned; failed `EDL needs a non-empty 'clips' array`. No render. |
+| Windows bundle | `python -m PyInstaller --noconfirm --clean --workpath build/packager --distpath dist reelforge-gui.spec` in isolated checkout; `windows-stage.log` | Frozen app built, pinned FFmpeg archive staged. Tool version and ASS verified. |
+| Missing tool | Removed only the candidate's FFprobe, ran `package windows --no-build`, then restored it (`windows-negative.log`) | Exit 1, `bundled ffprobe missing`, no installer artifact created. |
+| Windows installer compile | `package windows --no-build` using installed Inno Setup 6.7.3 (`windows-installer.log`) | 184.9 MiB candidate built in 90.6 s. SHA-256 in `windows-sha256.txt`. The candidate incorporates the P0 explicit-provider runtime; it predates the Motion dry-run code change. |
+| Unpacked frozen Windows app | Started candidate `ReelForge.exe --no-window` with system-directory-only PATH and isolated app data; requested doctor and posted fixture with explicit endpoint to `/run` | Doctor reported bundled FFmpeg, FFprobe and ASS, no blockers. Forge generated a 660-frame captioned video and decoded it. QA failed on -15.2 LUFS; success is not claimed. |
+
+## Source Forge retests after `064d878` and `635c586`
+
+| Check | Result | Evidence |
+|---|---|---|
+| Integrated offline suite | 418 passed, 2 skipped, 1 deselected in 53.75 s, same command as baseline | `integrated-tests-final.log` |
+| Short, primary, same args as above | 810 frames, 27.00 s in 3 clips, 48 kHz stereo, -14.5 LUFS, ASS subtitles, all 6 QA checks passed; 6.06 s wall time with cached prep. 27 s exceeds the requested 18 s: QA does not test target adherence. | `forge-short-retest.log`, `.mp4`, `.edl.json`, `.ffprobe.json` |
+| Long, secondary, same args as above | 86.73 s in 1 clip with 1 chapter, 70% retained, 2602 frames, 48 kHz stereo, -14.5 LUFS, ASS subtitles, all 6 QA checks passed; 11.21 s wall time with cached prep. | `forge-long-final.log`, `.mp4`, `.edl.json`, `.ffprobe.json` |
+
+Both output hashes are in `forge-video-sha256.txt`. These are synthetic talking-video fixtures with real local inference and caption rendering, not editorial benchmark results. The pre-fix runs were not equivalent cold/warm benchmarks, so no speedup is claimed.
+
+**Outstanding:** Full release sign-off needs a rebuilt Windows candidate with the Forge fixes, narrated Motion with retrieved Ming WAV audio, and fresh/upgrade installer execution in a disposable Windows environment. The current user's normal Inno AppId is already registered to the real install; running the candidate here, even with `/DIR`, could make changes to that registration and shortcuts. No installer was executed, no current installation was replaced, and macOS/Linux artifacts were not built or tested here.
