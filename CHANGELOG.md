@@ -5,7 +5,10 @@
 - Explicit Forge/Motion LLM URLs are resolved before automatic discovery. An unreachable explicit provider no longer falls through to unrelated or cloud discovery. Provider failure messages avoid printing the configured URL.
 - Installer targets require usable staged FFmpeg and FFprobe tools inside the app bundle, including support for ASS subtitle filters. `--no-build` checks the same gate; `--skip-ffmpeg` is developer-build only. Release CI exercises rejection when FFprobe is missing.
 - Motion dry runs complete after writing the script, timing estimate and composition; they no longer synthesize narration, run the renderer or QA-probe a nonexistent MP4. Motion honors the saved LLM URL if there is no job-level override.
-
+- The frozen app's Environment and job manifests report the version and source commit. Windows installers use the bundled build identity in their filenames and get a portable SHA-256 sidecar. Windows AppId and semantic version are unchanged.
+- OpenAI-compatible streaming is opt-in with `reelforge config set llm_stream true` or `REELFORGE_LLM_STREAM=1`. It works in Forge and Motion, and rejects interrupted or malformed streams rather than treating partial output as complete.
+- Forge and Motion can use a saved primary and optional secondary LLM URL (`reelforge config set llm_url …` and `reelforge config set llm_secondary_url …`). Preflight checks advertised models and selects the secondary only if the primary is unusable. An explicit job URL stays isolated; failed completion requests are not automatically replayed. Configuration output redacts stored endpoint URLs.
+- Offline Motion tests cover schema validation, text escaping, supported frame sizes, and scene timing.
 - Long-form pruning preserves a non-empty cut list when top-up merges selected footage and can trim an over-budget span without mutating source spans.
 - Non-preview Forge renders without TTS measure the joined audio; when single-pass loudness is too low and a linear gain would exceed the peak ceiling, they conditionally apply compression before normalization. The loudness QA threshold is unchanged.
 
