@@ -13,6 +13,7 @@ Two rules learned from these servers:
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -26,6 +27,7 @@ from pathlib import Path
 
 from .. import config as _config
 from ..logging import get_logger as _get_logger
+from .openai_stream import parse_sse_stream
 
 
 @dataclass
@@ -68,6 +70,7 @@ class LLM:
         work_dir: str | Path | None = None,
         discover: bool | None = None,
         llm_url: str | None = None,
+        stream: bool = False,
     ) -> None:
         # Explicit providers win and disable discovery entirely (tests,
         # hermetic callers). Otherwise discovery runs on the first call.
@@ -76,6 +79,7 @@ class LLM:
         self.timeout = timeout
         self.work_dir = Path(work_dir).expanduser() if work_dir else None
         self.llm_url = llm_url
+        self.stream = stream
         # `discover=None` -> discover unless providers were injected;
         # `discover=True` -> always discover (used when a caller wants the
         # local endpoints even though it also passed a provider list);
@@ -125,11 +129,45 @@ class LLM:
     def _post(self, provider: Provider, path: str, payload: dict, timeout: float) -> dict:
         body = json.dumps(payload).encode()
         headers = {"Content-Type": "application/json"}
+        if self.stream:
+            headers["Accept"] = "text/event-stream, application/json"
         if provider.api_key:
             headers["Authorization"] = f"Bearer {provider.api_key}"
         req = urllib.request.Request(provider.url(path), data=body, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode())
+            if not self.stream:
+                return json.loads(resp.read().decode())
+            content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            _ALLOWED_MIME = {
+                "text/event-stream",
+                "application/json",
+            }
+            if content_type not in _ALLOWED_MIME:
+                raise LLMError("unsupported response type") from None
+            try:
+                max_bytes = 8 * 1024 * 1024
+                if content_type == "text/event-stream":
+                    return parse_sse_stream(resp, max_bytes)
+                raw = resp.read(max_bytes + 1)
+                if len(raw) > max_bytes:
+                    raise LLMError("stream too large") from None
+                data = json.loads(raw.decode())
+                if not isinstance(data, dict):
+                    raise LLMError("invalid response format") from None
+                if "error" in data:
+                    raise LLMError("invalid response format") from None
+                choices = data.get("choices")
+                if not isinstance(choices, list) or not choices:
+                    raise LLMError("invalid response format") from None
+                first = choices[0]
+                if not isinstance(first, dict):
+                    raise LLMError("invalid response format") from None
+                msg = first.get("message")
+                if not isinstance(msg, dict):
+                    raise LLMError("invalid response format") from None
+                return data
+            except (OSError, http.client.HTTPException, UnicodeError, ValueError) as exc:
+                raise LLMError(f"stream read failed ({type(exc).__name__})") from None
 
     def _get(self, provider: Provider, path: str, timeout: float = 10.0) -> dict:
         timeout = min(timeout, self.timeout)
@@ -223,7 +261,7 @@ class LLM:
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
-            "stream": False,
+            "stream": self.stream,
         }
         # Ask reasoning models to skip the think block. Two spellings because
         # there is no standard: `chat_template_kwargs.enable_thinking=false` is
