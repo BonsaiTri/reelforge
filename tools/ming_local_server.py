@@ -88,16 +88,11 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _check_host(self) -> bool:
-        host = self.headers.get("Host", "")
-        if not host:
+        hosts = self.headers.get_all('Host', [])
+        if len(hosts) != 1:
             return False
-        hostname = host.rsplit(":", 1)[0] if ":" in host else host
-        port_part = host.rsplit(":", 1)[1] if ":" in host else ""
-        if hostname not in ALLOWED_HOSTS:
-            return False
-        if port_part and port_part != str(self.server.server_address[1]):
-            return False
-        return True
+        port = self.server.server_address[1]
+        return hosts[0] in (f'127.0.0.1:{port}', f'localhost:{port}')
 
     def _reject_origin(self) -> bool:
         return self.headers.get("Origin") is not None
