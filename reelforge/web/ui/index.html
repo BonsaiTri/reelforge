@@ -510,7 +510,7 @@ footer {
   </button>
   <div class="nav-foot">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.7 8.9a1 1 0 0 1-.6 0C7.5 20.5 4 18 4 13V6a1 1 0 0 1 .7-.9l6.6-2.6a1 1 0 0 1 .7 0l6.6 2.6A1 1 0 0 1 20 6z"/></svg>
-    <span>Local only — the API listens on loopback and your media never leaves this machine.</span>
+    <span>Local only — the API listens on loopback; your media stays on this machine.</span>
   </div>
 </nav>
 
@@ -763,10 +763,21 @@ footer {
         <div class="card">
           <div class="group-label">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-            Prompt
+            Input
           </div>
-          <div class="field">
+          <div class="seg" style="margin-bottom:11px">
+            <button type="button" id="m-seg-prompt" class="on" aria-pressed="true">Prompt to video<small>LLM writes the script</small></button>
+            <button type="button" id="m-seg-script" aria-pressed="false">Script to video<small>you write it</small></button>
+          </div>
+          <div class="field" id="m-f-prompt">
+            <label class="lbl" for="m-prompt">Prompt</label>
             <textarea id="m-prompt" rows="5" placeholder="e.g. A 30-second hype film for a new energy drink — fast, bold, neon. Open on the logo, land on the slogan."></textarea>
+          </div>
+          <div class="field hidden" id="m-f-script">
+            <label class="lbl" for="m-script_text">Script</label>
+            <textarea id="m-script_text" rows="5" maxlength="6000" placeholder="Write your narration script here…"></textarea>
+            <p class="muted" style="margin-top:4px">No rewriting — runtime follows the narration length.</p>
+            <p class="muted" style="margin-top:4px">Not footage — use a new line to start a scene.</p>
           </div>
         </div>
 
@@ -779,7 +790,7 @@ footer {
             <span class="lbl">Aspect</span>
             <div class="chips" id="m-aspects"></div>
           </div>
-          <div class="field">
+          <div class="field" id="m-f-target">
             <label class="lbl" for="m-target">Target length (s)</label>
             <input type="number" id="m-target" min="5" max="180" placeholder="e.g. 30">
           </div>
@@ -792,16 +803,25 @@ footer {
         <div class="card">
           <div class="group-label">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
-            Voice over <span class="muted" style="letter-spacing:0;text-transform:none">· Ming TTS</span>
+            Narration voice
           </div>
           <div class="field">
+            <label class="lbl" for="m-voice_backend">Narration voice</label>
+            <select id="m-voice_backend">
+              <option value="auto">Auto</option>
+              <option value="windows">Windows</option>
+              <option value="ming">Ming</option>
+            </select>
+            <p class="muted" style="margin-top:4px">Auto uses the installed Windows voice for scripts on Windows, configured Ming otherwise. Ming can send narration and reference audio to its endpoint.</p>
+          </div>
+          <div class="field" id="m-f-vo-ref">
             <label class="filepick" for="m-vo-ref_f">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M15 2v5h5"/></svg>
               <span>Voice reference clip</span><span class="fp-name" id="m-vo-ref-name"></span>
             </label>
             <input type="file" id="m-vo-ref_f" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg" class="hidden">
           </div>
-          <p class="muted">Drop a clean clip of the voice you want cloned. Leave empty to use the TTS endpoint's default voice.</p>
+          <p class="muted" id="m-vo-ref-hint">Drop a clean clip of the voice you want cloned. Leave empty to use the TTS endpoint's default voice.</p>
           <label class="toggle">
             <input type="checkbox" id="m-f-dry_run">
             <span class="switch"></span>
@@ -816,8 +836,8 @@ footer {
             <span class="chev"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
           </button>
           <div id="m-adv-body" class="hidden">
-            <div class="field"><label class="lbl" for="m-llm_url">Custom LLM endpoint</label><input type="text" id="m-llm_url" placeholder="http://127.0.0.1:11434/v1"></div>
-            <div class="field"><label class="lbl" for="m-tts_url">Custom TTS endpoint (Ming)</label><input type="text" id="m-tts_url" placeholder="http://127.0.0.1:8080"></div>
+            <div class="field" id="m-f-llm_url"><label class="lbl" for="m-llm_url">Custom LLM endpoint</label><input type="text" id="m-llm_url" placeholder="http://127.0.0.1:11434/v1"></div>
+            <div class="field" id="m-f-tts_url"><label class="lbl" for="m-tts_url">Custom TTS endpoint (Ming)</label><input type="text" id="m-tts_url" placeholder="http://127.0.0.1:8080"></div>
           </div>
         </div>
 
@@ -826,7 +846,7 @@ footer {
           <span class="spin"></span>
           <span id="m-fb-label">Generate motion</span>
         </button>
-        <p class="forge-hint">Script, voice and render all run locally — nothing leaves this machine.</p>
+        <p class="forge-hint">Configured providers may receive text or reference audio.</p>
       </div>
     </div>
   </section>
@@ -886,7 +906,7 @@ footer {
     <span id="foot-el">0:00</span>
   </div>
   <span id="foot-env" class="muted">checking environment…</span>
-  <span class="badge-local">LOOPBACK ONLY</span>
+  <span class="badge-local">Local API; configured providers may receive text or reference audio.</span>
 </footer>
 
 <div id="toasts"></div>
@@ -1323,6 +1343,7 @@ const MOTION_STAGE_GROUPS = [
 const MOTION_STAGE_NAMES = MOTION_STAGE_GROUPS.flatMap((g) => g[1]);
 let motionAspect = "9:16";
 let motionSubmitting = false;
+let motionInputMode = "prompt";
 
 function buildMotionAspects() {
   const box = $("m-aspects");
@@ -1464,23 +1485,60 @@ function mPaint(id, j) {
     refreshJobs();
   }
 }
+function motionUsesMingControls() {
+  const vb = $("m-voice_backend").value;
+  return vb === "ming" || (motionInputMode === "prompt" && vb !== "windows");
+}
+function setMotionInputMode(m) {
+  motionInputMode = m;
+  $("m-seg-prompt").classList.toggle("on", m === "prompt");
+  $("m-seg-script").classList.toggle("on", m === "script");
+  $("m-seg-prompt").setAttribute("aria-pressed", m === "prompt" ? "true" : "false");
+  $("m-seg-script").setAttribute("aria-pressed", m === "script" ? "true" : "false");
+  $("m-f-prompt").classList.toggle("hidden", m !== "prompt");
+  $("m-f-script").classList.toggle("hidden", m !== "script");
+  $("m-f-target").classList.toggle("hidden", m === "script");
+  $("m-f-llm_url").classList.toggle("hidden", m === "script");
+  const usesMing = motionUsesMingControls();
+  $("m-f-tts_url").classList.toggle("hidden", !usesMing);
+  $("m-f-vo-ref").classList.toggle("hidden", !usesMing);
+  $("m-vo-ref-hint").classList.toggle("hidden", !usesMing);
+}
+$("m-seg-prompt").addEventListener("click", () => setMotionInputMode("prompt"));
+$("m-seg-script").addEventListener("click", () => setMotionInputMode("script"));
+$("m-voice_backend").addEventListener("change", () => setMotionInputMode(motionInputMode));
 $("m-go").addEventListener("click", async () => {
-  const prompt = $("m-prompt").value.trim();
-  if (prompt.length < 12) { toast("err", "Prompt too short", "Describe the film in a sentence or two."); return; }
+  const isScript = motionInputMode === "script";
+  if (isScript) {
+    if (!$("m-script_text").value.trim()) { toast("err", "Script empty", "Write your narration script."); return; }
+  } else {
+    const p = $("m-prompt").value.trim();
+    if (!p) { toast("err", "Prompt empty", "Describe the film in a sentence or two."); return; }
+    if (p.length < 12) { toast("err", "Prompt too short", "Write at least 12 characters."); return; }
+  }
   if (motionSubmitting) return;
   motionSubmitting = true;
   $("m-go").classList.add("busy");
   $("m-fb-label").textContent = "Generating…";
   const fd = new FormData();
-  fd.append("prompt", prompt);
+  if (isScript) {
+    fd.append("script_text", $("m-script_text").value);
+  } else {
+    fd.append("prompt", $("m-prompt").value.trim());
+  }
   fd.append("aspect", motionAspect);
-  const t = $("m-target").value.trim();
-  if (t) fd.append("target", t);
+  const vb = $("m-voice_backend").value;
+  if (vb !== "auto") fd.append("voice_backend", vb);
+  if (!isScript) {
+    const t = $("m-target").value.trim();
+    if (t) fd.append("target", t);
+    if ($("m-llm_url").value.trim()) fd.append("llm_url", $("m-llm_url").value.trim());
+  }
   if ($("m-style").value) fd.append("style", $("m-style").value);
   fd.append("dry_run", $("m-f-dry_run").checked ? "1" : "0");
-  if ($("m-llm_url").value.trim()) fd.append("llm_url", $("m-llm_url").value.trim());
-  if ($("m-tts_url").value.trim()) fd.append("tts_url", $("m-tts_url").value.trim());
-  if ($("m-vo-ref_f").files.length) fd.append("vo_ref", $("m-vo-ref_f").files[0]);
+  const usesMing = motionUsesMingControls();
+  if (usesMing && $("m-tts_url").value.trim()) fd.append("tts_url", $("m-tts_url").value.trim());
+  if (usesMing && $("m-vo-ref_f").files.length) fd.append("vo_ref", $("m-vo-ref_f").files[0]);
   try {
     const res = await fetch("/motion", { method: "POST", body: fd });
     if (!res.ok) {
@@ -1489,7 +1547,7 @@ $("m-go").addEventListener("click", async () => {
       throw new Error(m);
     }
     const job = await res.json();
-    toast("ok", "Job queued", "Writing the script…");
+    toast("ok", "Job queued", isScript ? "Rendering your script…" : "Writing the script…");
     mWatch(job.id);
   } catch (e) {
     toast("err", "Could not start job", e.message);
@@ -1552,6 +1610,7 @@ $("jobs-refresh").addEventListener("click", refreshJobs);
 buildStepper();
 buildMotionAspects();
 buildMotionStyles();
+setMotionInputMode("prompt");
 buildMStepper();
 loadOptions();
 loadDoctor();

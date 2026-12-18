@@ -190,6 +190,79 @@ def generate_script(prompt: str, llm, target_seconds: float = 30.0) -> MotionScr
     return obj
 
 
+MAX_SCRIPT_CHARS = 6000
+MAX_TTS_CHUNK = 400
+
+
+def script_from_text(text: str) -> MotionScript:
+    """Build a MotionScript from raw narration text.
+
+    Splits on sentence boundaries and newlines, then greedily chunks to
+    MAX_TTS_CHUNK characters. First scene is title, last is outro (if multi).
+    Raises ValueError with fixed messages; never echoes input text.
+    """
+    import re
+
+    if not isinstance(text, str):
+        raise ValueError("text must be a string")
+    if len(text) > MAX_SCRIPT_CHARS:
+        raise ValueError(f"text exceeds {MAX_SCRIPT_CHARS} characters")
+    if not any(c.isalnum() for c in text):
+        raise ValueError("text must contain at least one alphanumeric character")
+
+    chunks: list[str] = []
+    all_tokens: list[str] = []
+    current: list[str] = []
+    current_len = 0
+
+    def _flush():
+        nonlocal current, current_len
+        if current:
+            chunks.append(" ".join(current))
+            current = []
+            current_len = 0
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        for piece in re.split(r'(?<=[.!?…])\s+', stripped):
+            for word in piece.split():
+                if len(word) > MAX_TTS_CHUNK:
+                    raise ValueError(f"token exceeds {MAX_TTS_CHUNK} characters")
+                all_tokens.append(word)
+                space = 1 if current else 0
+                if current and current_len + space + len(word) > MAX_TTS_CHUNK:
+                    _flush()
+                current.append(word)
+                current_len += (1 if len(current) > 1 else 0) + len(word)
+            if current_len >= 100:
+                _flush()
+        _flush()
+
+    if not all_tokens:
+        raise ValueError("text contains no words")
+    if len(chunks) > 80:
+        raise ValueError("too many scenes (maximum 80)")
+
+    scenes: list[MotionScene] = []
+    n = len(chunks)
+    for i, chunk in enumerate(chunks):
+        words = chunk.split()
+        visual = " ".join(words[:5])
+        if len(visual) > 42:
+            visual = visual[:42].rsplit(" ", 1)[0] if " " in visual[:42] else visual[:42]
+        kind = "title" if i == 0 else ("outro" if i == n - 1 and n > 1 else "beat")
+        scenes.append(MotionScene(text=chunk, visual=visual, kind=kind))
+
+    title_words = all_tokens[:5]
+    title = " ".join(title_words)
+    if len(title) > 42:
+        title = title[:42].rsplit(" ", 1)[0] if " " in title[:42] else title[:42]
+
+    return MotionScript(title=title, scenes=scenes)
+
+
 # ---------------------------------------------------------------------------
 # Composition builder (deterministic templates, all text escaped)
 # ---------------------------------------------------------------------------
@@ -437,6 +510,8 @@ def render_video(
     npx = _npx()
     if not npx:
         raise MotionError("npx not found on PATH — install Node.js 20+ for HyperFrames")
+    project = project.resolve()
+    out_mp4 = out_mp4.resolve()
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         npx, "--yes", "hyperframes", "render", str(project),
@@ -451,14 +526,14 @@ def render_video(
         proc = subprocess.run(
             cmd,
             capture_output=True, text=True, timeout=timeout, cwd=str(project),
+            encoding="utf-8", errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         )
     except subprocess.TimeoutExpired as exc:
         raise MotionError(f"hyperframes render timed out after {timeout:.0f}s") from exc
     if proc.returncode != 0 or not out_mp4.is_file():
-        tail = "\n".join(
-            "\n".join((proc.stderr or "") + "\n" + (proc.stdout or "")).strip().splitlines()[-15:]
-        )
+        combined = (proc.stderr or "") + "\n" + (proc.stdout or "")
+        tail = "\n".join(combined.strip().splitlines()[-15:])
         raise MotionError(f"hyperframes render failed (exit {proc.returncode}):\n{tail}")
     return out_mp4
 
@@ -509,17 +584,20 @@ def mux(video: Path, audio: Path, out_mp4: Path, *, log=None,
         lufs: float | None = None) -> Path:
     """Copy the rendered video and mux the narration as AAC.
 
-    lufs: when set, the narration runs through single-pass loudnorm to this
-    integrated target first (the same -14 LUFS house target as the footage
-    render path) — so the QA gate loudness check is meaningful for motion
-    films too. None = mux the narration untouched (legacy behaviour).
+    lufs: when set, the narration is normalised to this integrated loudness
+    target via the shared `_loudnorm_filter` helper (which measures whether
+    precompression is needed), then resampled to 48 kHz stereo for AAC output.
+    None = mux the narration untouched (legacy behaviour).
     """
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     args = ["-i", str(video), "-i", str(audio), "-map", "0:v:0"]
     if lufs is not None:
+        from .render import _loudnorm_filter
+        af = _loudnorm_filter(audio, lufs, preview=False)
         args += [
-            "-filter_complex", f"[1:a]loudnorm=I={lufs}:TP=-1.5:LRA=11[a]",
+            "-filter_complex", f"[1:a]{af}[a]",
             "-map", "[a]",
+            "-ar", "48000", "-ac", "2",
         ]
     else:
         args += ["-map", "1:a:0"]

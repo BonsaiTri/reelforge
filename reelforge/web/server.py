@@ -93,7 +93,7 @@ class WebJob:
                 # The UI shows these instead of guessing from log text.
                 "progress": self.progress,
                 "elapsed": round(self.elapsed, 1),
-                "args": {k: v for k, v in self.args.items() if k not in ("work_dir", "llm_url", "tts_url")},
+                "args": {k: v for k, v in self.args.items() if k not in ("work_dir", "llm_url", "tts_url", "script_text")},
                 # A dry run completes with an EDL and no media; the UI must not
                 # offer a video that will 404.
                 "has_video": self.has_video,
@@ -386,8 +386,13 @@ def _worker(job: WebJob, registry: "JobRegistry") -> None:
             return
         try:
             if job.args.get("kind") == "motion":
-                # Motion jobs have no source media: the prompt IS the input,
-                # and the pipeline builds the composition + narration itself.
+                # Motion jobs have no source media: the input is a prompt or
+                # pasted narration, and the pipeline builds composition + voice.
+                _motion_kw = {}
+                if job.args.get("script_text"):
+                    _motion_kw["script_text"] = job.args["script_text"]
+                if job.args.get("voice_backend"):
+                    _motion_kw["voice_backend"] = job.args["voice_backend"]
                 result = pipeline.run_motion(
                     job.args["prompt"],
                     job.output,
@@ -400,6 +405,7 @@ def _worker(job: WebJob, registry: "JobRegistry") -> None:
                     tts_url=job.args.get("tts_url"),
                     llm_url=job.args.get("llm_url"),
                     cancel_event=job.cancel,
+                    **_motion_kw,
                 )
             else:
                 result = pipeline.run(
@@ -756,7 +762,7 @@ def create_app(
 
     @app.post("/motion")
     def create_motion(
-        prompt: str = Form(...),
+        prompt: str | None = Form(None),
         aspect: str | None = Form(None),
         target: str | None = Form(None),
         style: str | None = Form(None),
@@ -764,17 +770,34 @@ def create_app(
         vo_ref: UploadFile | None = Form(None),
         tts_url: str | None = Form(None),
         llm_url: str | None = Form(None),
+        script_text: str | None = Form(None),
+        voice_backend: str | None = Form(None),
     ) -> dict:
-        """Prompt -> LLM script -> Ming TTS narration -> HyperFrames render -> mp4.
-
-        No source media: the prompt is the whole input. The job dir doubles
-        as the HyperFrames project dir, and output lands in it as output.mp4.
-        """
-        prompt = (prompt or "").strip()
-        if len(prompt) < 12:
-            raise HTTPException(
-                400, "prompt must be at least 12 characters — give the film a subject and a vibe"
-            )
+        """Render a prompt or pasted narration as a narrated motion-graphics MP4."""
+        if voice_backend is not None:
+            voice_backend = voice_backend.strip().lower() or None
+        _VOICE_BACKENDS = ("auto", "windows", "ming")
+        if voice_backend and voice_backend not in _VOICE_BACKENDS:
+            raise HTTPException(400, f"invalid voice_backend: {voice_backend!r} (expected one of {', '.join(_VOICE_BACKENDS)})")
+        if script_text is not None:
+            if prompt and prompt.strip():
+                raise HTTPException(400, "provide either prompt or script_text, not both")
+            try:
+                motion_engine.script_from_text(script_text)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from None
+            llm_url = None
+        else:
+            prompt = (prompt or "").strip()
+            if len(prompt) < 12:
+                raise HTTPException(
+                    400, "prompt must be at least 12 characters — give the film a subject and a vibe"
+                )
+        if voice_backend == "windows":
+            if tts_url:
+                raise HTTPException(400, "voice_backend 'windows' cannot be combined with tts_url")
+            if vo_ref is not None:
+                raise HTTPException(400, "voice_backend 'windows' cannot be combined with vo_ref")
         aspect = aspect or "9:16"
         if aspect not in _MOTION_ASPECTS:
             raise HTTPException(
@@ -841,7 +864,7 @@ def create_app(
             args={
                 "kind": "motion",
                 "mode": "motion",
-                "prompt": prompt,
+                "prompt": prompt or "",
                 "aspect": aspect,
                 "target_seconds": target_s,
                 "style": style,
@@ -850,6 +873,8 @@ def create_app(
                 "vo_ref": vo_ref_path,
                 "tts_url": (tts_url or "").strip() or None,
                 "llm_url": (llm_url or "").strip() or None,
+                **({"script_text": script_text} if script_text else {}),
+                **({"voice_backend": voice_backend} if voice_backend else {}),
             },
         )
         registry.add(job)

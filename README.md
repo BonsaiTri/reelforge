@@ -10,6 +10,12 @@ touches ASR or the LLM.
 Works on Windows, macOS (Apple Silicon and Intel), and Linux.
 Speech recognition is **Voxtral** (Mistral), run locally through
 Transformers; any OpenAI-compatible LLM endpoint can be used for planning.
+## Script to video
+
+Motion → **Script to video** → paste plain text → choose aspect ratio and style → Generate motion. Each newline separates a scene; every word in the script is used for narration, and the runtime follows the voice-over length. Limits: 6 000 characters, 80 scenes. The output is animated text and graphics — not sourced footage.
+
+On Windows the Auto path uses an installed local voice; no Ming or LLM is required on the Windows script path. A Ming option needs a compatible audio-return service with transport — the current native API does not work for this. Node/HyperFrames and FFmpeg are needed as described in Requirements below; this is not a strictly offline dependency setup. Plan-only mode does not produce an MP4. The script is plain-text narration — no Markdown or script-parsing extensions.
+
 
 ## Requirements
 

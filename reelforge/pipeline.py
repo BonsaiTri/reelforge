@@ -946,15 +946,64 @@ def run_motion(
     llm_url: str | None = None,
     quiet: bool = False,
     cancel_event: "threading.Event | None" = None,
+    script_text: str | None = None,
+    voice_backend: str | None = None,
 ) -> tuple[None, Job]:
-    """Prompt -> script -> Ming TTS narration -> HyperFrames motion film -> muxed MP4.
+    """Prompt -> script -> TTS narration -> HyperFrames motion film -> muxed MP4.
 
     Unlike `run_short`/`run_longform` there is no source media and no EDL, so
     the first return element is None. Stage order differs from the edit
     pipeline: the voice is synthesized *before* the composition is built, so
     scene windows (and the film's total duration) follow the measured
     narration instead of a fixed timeline.
+
+    *script_text* bypasses LLM generation — pass a pre-written script directly.
+    *voice_backend* selects "auto", "windows" (SAPI), or "ming" (TTS endpoint).
     """
+    # ---- Validate voice_backend --------------------------------------------------
+    _valid_backends = ("auto", "windows", "ming")
+    if voice_backend is not None and voice_backend not in _valid_backends:
+        raise PipelineError(
+            f"invalid voice_backend: {voice_backend!r} "
+            f"(expected one of {', '.join(_valid_backends)})"
+        )
+
+    # ---- Validate prompt / script_text (exactly one non-blank) -------------------
+    _has_prompt = bool(prompt and prompt.strip())
+    _has_script = script_text is not None
+    if _has_prompt and _has_script:
+        raise PipelineError(
+            "provide exactly one of prompt or script_text, not both"
+        )
+    if not _has_prompt and not _has_script:
+        raise PipelineError("prompt or script_text is required")
+
+    # ---- Windows backend constraints (including dry-run) -------------------------
+    _use_windows = voice_backend == "windows" or (
+        voice_backend in (None, "auto")
+        and os.name == "nt"
+        and _has_script
+        and not tts_url
+        and not vo_ref
+    )
+    if _use_windows:
+        if tts_url:
+            raise PipelineError(
+                "Windows SAPI backend does not support a custom TTS endpoint (tts_url)"
+            )
+        if vo_ref:
+            raise PipelineError(
+                "Windows SAPI backend does not support voice cloning (vo_ref)"
+            )
+
+    # ---- Parse script_text before work dir; map ValueError -> PipelineError ------
+    script = None
+    if _has_script:
+        try:
+            script = motion.script_from_text(script_text)
+        except ValueError as exc:
+            raise PipelineError(f"invalid script_text: {exc}") from exc
+
     out = Path(output).expanduser()
     if aspect not in motion.ASPECT_SIZES:
         raise PipelineError(
@@ -968,7 +1017,7 @@ def run_motion(
     job = Job(
         job_dir=job_dir,
         mode="motion",
-        source=prompt.strip()[:300],
+        source="Pasted script" if _has_script else prompt.strip()[:300],
         output=str(out),
         preset=style or "auto",
         dry_run=dry_run,
@@ -976,7 +1025,10 @@ def run_motion(
     )
     job.save()
     log = get_logger("motion")
-    log(f"motion: {prompt.strip()[:120]!r} — {aspect}, target {target_seconds:.0f}s")
+    if _has_script:
+        log(f"motion: pasted script — {aspect}")
+    else:
+        log(f"motion: {prompt.strip()[:120]!r} — {aspect}, target {target_seconds:.0f}s")
 
     with CancelController(cancel_event) as cancel:
         try:
@@ -987,19 +1039,24 @@ def run_motion(
                     raise PipelineError(
                         f"hyperframes prerequisites not met: {detail}"
                     )
-            # 1. Script: the LLM turns the prompt into timed scenes.
-            if llm is None:
-                _fs = FeatureSettings.from_env()
-                llm = LLM(llm_url=llm_url or _fs.llm_url, stream=_fs.llm_stream, llm_secondary_url=_fs.llm_secondary_url if not llm_url else None)
-            script = motion.generate_script(prompt, llm, target_seconds)
+            # 1. Script: LLM turns the prompt into timed scenes, or use parsed text.
+            if script is None:
+                if llm is None:
+                    _fs = FeatureSettings.from_env()
+                    llm = LLM(llm_url=llm_url or _fs.llm_url, stream=_fs.llm_stream, llm_secondary_url=_fs.llm_secondary_url if not llm_url else None)
+                script = motion.generate_script(prompt, llm, target_seconds)
             script_path = job_dir / "script.json"
             _write_json_atomic(script_path, script.to_dict())
-            log(f"script: {script.title!r} — {len(script.scenes)} scenes")
-            job.detail(
-                "script",
-                {"title": script.title, "scenes": len(script.scenes),
-                 "target_seconds": target_seconds},
-            )
+            if _has_script:
+                log(f"pasted script: {len(script.scenes)} scenes")
+                job.detail("script", {"scenes": len(script.scenes)})
+            else:
+                log(f"script: {script.title!r} — {len(script.scenes)} scenes")
+                job.detail(
+                    "script",
+                    {"title": script.title, "scenes": len(script.scenes),
+                     "target_seconds": target_seconds},
+                )
             job.stage_done("script")
             cancel.check()
 
@@ -1015,14 +1072,18 @@ def run_motion(
                     )
                 log(f"dry run: estimating durations from {len(script.scenes)} scenes")
             else:
-                tts_settings = tts_mod.tts_settings(base_url=tts_url, ref_audio=vo_ref)
-                tts = tts_mod.TTS(tts_settings)
-                if not tts.available():
-                    raise motion.MotionError(
-                        "Ming TTS endpoint not reachable "
-                        "(set REELFORGE_TTS_URL or ~/.config/reelforge/tts.json, "
-                        "or send a custom TTS endpoint)"
-                    )
+                if _use_windows:
+                    from .engine.windows_voice import WindowsVoiceSynthesizer
+                    tts = WindowsVoiceSynthesizer()
+                else:
+                    tts_settings = tts_mod.tts_settings(base_url=tts_url, ref_audio=vo_ref)
+                    tts = tts_mod.TTS(tts_settings)
+                    if not tts.available():
+                        raise motion.MotionError(
+                            "Ming TTS endpoint not reachable "
+                            "(set REELFORGE_TTS_URL or ~/.config/reelforge/tts.json, "
+                            "or send a custom TTS endpoint)"
+                        )
                 for i, s in enumerate(script.scenes):
                     cancel.check()
                     wav = job_dir / f"scene-{i:02d}.wav"
@@ -1040,7 +1101,8 @@ def run_motion(
             _write_json_atomic(script_path, script.to_dict())
             job.detail(
                 "voice",
-                {"backend": "ming-tts", "seconds": round(script.total_seconds, 1),
+                {"backend": "windows-sapi" if _use_windows else "ming-tts",
+                 "seconds": round(script.total_seconds, 1),
                  "cloned": bool(vo_ref),
                  "estimated": dry_run},
             )
@@ -1048,7 +1110,7 @@ def run_motion(
             cancel.check()
 
             # 3. HyperFrames: write the deterministic composition, render it.
-            palette_key = motion.pick_palette(style, prompt)
+            palette_key = motion.pick_palette(style, script.title if _has_script else prompt)
             html_text = motion.composition_html(
                 script, width, height, palette_key=palette_key
             )
@@ -1104,6 +1166,7 @@ def run_motion(
         except Exception as exc:
             job.fail(exc)
             raise
+
 
 
 def run(
