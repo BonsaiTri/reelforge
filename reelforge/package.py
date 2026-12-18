@@ -550,13 +550,19 @@ def make_windows_installer(exe_dir: Path) -> Path:
     iss = ROOT / "packaging" / "windows" / "reelforge.iss"
     if not iss.is_file():
         raise PackageError(f"missing Inno Setup script: {iss}")
+    build_id = _windows_build_id(exe_dir)
+    if build_id == f"{VERSION}+unknown":
+        raise PackageError(
+            "cannot determine build provenance (build_id is 'unknown'); "
+            "build from a Git checkout with Git on PATH"
+        )
     iscc = shutil.which("iscc") or shutil.which("ISCC")
     if not iscc:
         cand = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Inno Setup 6" / "ISCC.exe"
         iscc = str(cand) if cand.is_file() else None
     if not iscc:
         raise PackageError("Inno Setup not found (winget install JRSoftware.InnoSetup)")
-    base_name = f'ReelForge-Setup-{_windows_build_id(exe_dir)}'
+    base_name = f'ReelForge-Setup-{build_id}'
     run([iscc, f"/DAppVersion={VERSION}", f"/DSourceDir={exe_dir}", f"/DOutputDir={DIST}", f"/DOutputBaseFilename={base_name}", str(iss)])
     out = DIST / f'{base_name}.exe'
     if not out.is_file():
