@@ -93,7 +93,7 @@ class WebJob:
                 # The UI shows these instead of guessing from log text.
                 "progress": self.progress,
                 "elapsed": round(self.elapsed, 1),
-                "args": {k: v for k, v in self.args.items() if k != "work_dir"},
+                "args": {k: v for k, v in self.args.items() if k not in ("work_dir", "llm_url", "tts_url")},
                 # A dry run completes with an EDL and no media; the UI must not
                 # offer a video that will 404.
                 "has_video": self.has_video,
@@ -262,6 +262,31 @@ def _route_progress(stage: str, msg: str) -> None:
             del job.log[: len(job.log) - 500]
 
 
+def _validate_url(name: str, value: str | None) -> None:
+    """Validate that *value* is a well-formed http(s) URL; raise 400 otherwise."""
+    from urllib.parse import urlsplit
+
+    raw = (value or '').strip(' ')
+    if not raw:
+        return
+    try:
+        if '?' in raw or '#' in raw:
+            raise ValueError
+        for c in raw:
+            if c.isspace() or ord(c) < 33 or ord(c) == 127 or c == '\\':
+                raise ValueError
+        parsed = urlsplit(raw)
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+            raise ValueError
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError
+        _ = parsed.port  # raises ValueError on malformed port
+        if parsed.port == 0:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(400, f'{name} must be a valid http(s) URL') from None
+
+
 def _validate_form(
     mode: str | None,
     target: str | None,
@@ -330,11 +355,7 @@ def _validate_form(
     # Per-job endpoint overrides (GUI "Custom endpoints"): when set, they win
     # over env/tts.json/settings for this job; must be absolute http(s) URLs.
     for name, value in (("llm_url", llm_url), ("tts_url", tts_url)):
-        value = (value or "").strip()
-        if value and not value.startswith(("http://", "https://")):
-            raise HTTPException(
-                400, f"{name} must be a http(s) URL, got {value!r}"
-            )
+        _validate_url(name, value)
     # Boolean switches: the GUI sends "1"/"true" and "0"/"false"; reject
     # anything that isn't a recognizable spelling.
     for name, value in (
@@ -771,9 +792,7 @@ def create_app(
                 400, f"invalid style: {style!r} (expected one of {', '.join(motion_engine.PALETTES)})"
             )
         for name, value in (("llm_url", llm_url), ("tts_url", tts_url)):
-            value = (value or "").strip()
-            if value and not value.startswith(("http://", "https://")):
-                raise HTTPException(400, f"{name} must be a http(s) URL, got {value!r}")
+            _validate_url(name, value)
         if dry_run is not None and dry_run != "" and dry_run not in _TRUE and dry_run not in _FALSE:
             raise HTTPException(400, f"dry_run must be a true/false switch, got {dry_run!r}")
 
