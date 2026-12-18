@@ -272,7 +272,8 @@ def _version() -> str:
 
         return f"reelforge {version('reelforge')}"
     except Exception:  # source checkout without egg-info
-        return "reelforge 0.1.0"
+        from . import __version__
+        return f"reelforge {__version__}"
 
 
 def main(argv: list[str] | None = None) -> int:

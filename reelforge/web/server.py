@@ -192,6 +192,8 @@ _STAGE_PROGRESS = {
     "hyperframes": 0.86,
     "tts": 0.88,
     "render": 0.92,
+    # The ship-gate QA runs after the render lands and before "done".
+    "qa": 0.96,
     # Longform's dead-air removal runs after candidates but before planning.
     "silence": 0.71,
     "done": 1.0,
