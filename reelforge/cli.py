@@ -123,6 +123,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--dry-run", action="store_true", help="plan + write EDL only, no render")
     _add_features(sp)
     _add_render_opts(sp)
+    sp.add_argument("--no-qa", action="store_true",
+                    help="skip the automated QA gate (ship/no-ship verdict)")
     _add_vo(sp)
     sp.set_defaults(func="cmd_run")
 
@@ -138,6 +140,8 @@ def build_parser() -> argparse.ArgumentParser:
     sm.add_argument("--tts-url", default=None, help="OpenAI-compatible TTS base URL (default: REELFORGE_TTS_URL / tts.json)")
     sm.add_argument("--llm-url", default=None, help="OpenAI-compatible LLM base URL (default: config/env discovery)")
     sm.add_argument("--dry-run", action="store_true", help="write the LLM script + timing only, no TTS/render")
+    sm.add_argument("--no-qa", action="store_true",
+                    help="skip the automated QA gate (ship/no-ship verdict)")
     sm.set_defaults(func="cmd_motion")
 
     sp = sub.add_parser("probe", help="inspect a video")
@@ -210,6 +214,8 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("--no-loudnorm", action="store_true")
     _add_features(sr)
     _add_render_opts(sr)
+    sr.add_argument("--no-qa", action="store_true",
+                    help="skip the automated QA gate (ship/no-ship verdict)")
     _add_vo(sr)
     sr.set_defaults(func="cmd_render")
 
@@ -217,6 +223,22 @@ def build_parser() -> argparse.ArgumentParser:
                          parents=[analysis])
     sca.set_defaults(func="cmd_candidates")
 
+    sq = sub.add_parser("qa", help="automated QA gate on a rendered MP4 (ship/no-ship verdict)")
+    sq.add_argument("file", help="rendered MP4 to gate")
+    sq.add_argument("--edl", default=None, metavar="PATH",
+                    help="EDL JSON to purity-scan (hook/title/clips/sections)")
+    sq.add_argument("--target-lufs", type=float, default=-14.0)
+    sq.add_argument("--tol-lufs", type=float, default=0.7)
+    sq.add_argument("--samples", type=int, default=None,
+                    help="accent frame grabs (default: 3 when --accent is given, else 0)")
+    sq.add_argument("--accent", default=None, metavar="HEX",
+                    help="accent colour for the pixel check, e.g. #F2A541 (default: hyper-video amber)")
+    sq.add_argument("--no-purity", action="store_true",
+                    help="skip the review-marker purity scan")
+    sq.add_argument("--report", default=None, metavar="PATH",
+                    help="write the QA report JSON here")
+    sq.add_argument("--quiet", action="store_true", help="only the verdict line")
+    sq.set_defaults(func="cmd_qa")
     sd = sub.add_parser("doctor", help="what this install can do, and how to fix gaps")
     sd.add_argument("--json", action="store_true")
     sd.set_defaults(func="cmd_doctor")

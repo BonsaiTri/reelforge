@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 SUBCOMMANDS = [
     "run", "probe", "transcribe", "caption", "edit", "highlight",
-    "candidates", "render", "serve", "assets",
+    "candidates", "render", "qa", "serve", "assets",
 ]
 
 

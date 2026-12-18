@@ -32,6 +32,7 @@ from .engine import llm as llm_mod
 from .engine import media as media_mod
 from .engine import motion
 from .engine import proxy as proxy_mod
+from .engine import qa as qa_mod
 from .engine import render as render_mod
 from .engine import scenes as scenes_mod
 from .engine import signals as sig_mod
@@ -369,6 +370,35 @@ def _default_edl_path(out: Path) -> Path:
     return out.with_name(f"{out.stem}.edl.json")
 
 
+def _qa_gate(out: Path, edl, job: Job, log, *, loudness_required: bool = True,
+             samples: int = 0, accent=None) -> None:
+    """Run the automated QA gate (engine.qa); raise when the verdict is no-ship.
+
+    Parity with hyper-video's stage-5 gate: the job is only marked complete
+    when the rendered file ships. A no-ship verdict raises PipelineError, so
+    run_* marks the job failed while the output file and qa_report.json stay
+    on disk for review.
+    """
+    result = qa_mod.run_qa(
+        out,
+        edl=edl,
+        loudness_required=loudness_required,
+        samples=samples,
+        accent=accent,
+        report_path=job.job_dir / "qa_report.json",
+        log=log,
+    )
+    job.stage_done("qa")
+    job.detail("qa", result.as_dict())
+    if not result.ok:
+        raise PipelineError(
+            "QA gate failed: "
+            + "; ".join(f"{c.name}: {c.detail}" for c in result.fails)
+            + f" — {out} is not cleared to ship (report: {job.job_dir / 'qa_report.json'})"
+        )
+    log(f"qa {result.verdict}")
+
+
 def _finish(
     edl: Edl,
     job: Job,
@@ -397,6 +427,7 @@ def _finish(
     vo_ref: Path | None = None,
     vo_mode: str = "duck",
     tts_url: str | None = None,
+    run_qa: bool = True,
 ):
     """EDL save, dry-run stop, subtitles, voice-over, final render, job complete."""
     from .engine import hyperframes as hf
@@ -486,6 +517,8 @@ def _finish(
         tts_tracks=tts_tracks, vo_mode=vo_mode,
     )
     job.stage_done("render")
+    if run_qa:
+        _qa_gate(out, edl, job, log)
     job.complete()
 
 
@@ -524,6 +557,7 @@ def run_short(
     vo_mode: str = "duck",
     tts_url: str | None = None,
     llm_url: str | None = None,
+    run_qa: bool = True,
 ) -> tuple[Edl, Job]:
     """Highlight pipeline: probe -> transcribe -> proxy -> signals -> scenes
     -> candidates -> LLM plan -> EDL -> captions -> voice-over -> render."""
@@ -631,6 +665,7 @@ def run_short(
                 vo_ref=vo_ref,
                 vo_mode=vo_mode,
                 tts_url=tts_url,
+                run_qa=run_qa,
             )
             return edl, job
         except Cancelled:
@@ -675,6 +710,7 @@ def run_longform(
     vo_mode: str = "duck",
     tts_url: str | None = None,
     llm_url: str | None = None,
+    run_qa: bool = True,
 ) -> tuple[Edl, Job]:
     """Longform pipeline: probe -> transcribe -> proxy -> signals -> silence
     analysis -> LLM outline plan -> EDL -> chapters/captions -> voice-over -> render."""
@@ -778,6 +814,7 @@ def run_longform(
                 vo_ref=vo_ref,
                 vo_mode=vo_mode,
                 tts_url=tts_url,
+                run_qa=run_qa,
             )
             return edl, job
         except Cancelled:
@@ -804,6 +841,7 @@ def render_from_edl(
     vo_ref: Path | None = None,
     vo_mode: str = "duck",
     tts_url: str | None = None,
+    run_qa: bool = True,
 ) -> Path:
     """Render an existing EDL — no LLM needed, ASR only if re-laying captions.
 
@@ -878,6 +916,8 @@ def render_from_edl(
                    tts_tracks=tts_tracks, vo_mode=vo_mode)
             job.stage_done("render")
             cancel.check()
+            if run_qa:
+                _qa_gate(out, edl, job, log)
             job.complete()
         except Cancelled:
             job.interrupt()
@@ -900,6 +940,7 @@ def run_motion(
     dry_run: bool = False,
     vo_ref: Path | None = None,
     tts_url: str | None = None,
+    run_qa: bool = True,
     llm_url: str | None = None,
     quiet: bool = False,
     cancel_event: "threading.Event | None" = None,
@@ -1037,12 +1078,14 @@ def run_motion(
                     narration,
                     log=log,
                 )
-                motion.mux(video, narration, out, log=log)
+                motion.mux(video, narration, out, log=log, lufs=qa_mod.TARGET_LUFS)
                 job.detail(
                     "render",
                     {"output": str(out), "audio_codec": "aac"},
                 )
             job.stage_done("render")
+            if run_qa:
+                _qa_gate(out, None, job, log)
             job.complete()
             return None, job
         except Cancelled:
@@ -1090,6 +1133,7 @@ def run(
     vo_mode: str | None = None,
     tts_url: str | None = None,
     llm_url: str | None = None,
+    run_qa: bool = True,
 ):
     """Dispatch by mode. Returns (Edl, Job) for run pipelines, Path for renders."""
     # None = "not given": resolve against the feature-settings layer
@@ -1141,6 +1185,7 @@ def run(
             vo_mode="duck" if vo_mode is None else vo_mode,
             tts_url=tts_url,
             llm_url=llm_url,
+            run_qa=run_qa,
         )
     if mode == "longform":
         return run_longform(
@@ -1176,5 +1221,6 @@ def run(
             vo_mode="duck" if vo_mode is None else vo_mode,
             tts_url=tts_url,
             llm_url=llm_url,
+            run_qa=run_qa,
         )
     raise PipelineError(f"unknown mode: {mode!r} (expected short|longform)")

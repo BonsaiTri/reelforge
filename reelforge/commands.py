@@ -650,8 +650,24 @@ def cmd_render(args) -> int:
     )
     print(" " * 40, end="\r")
     t(f"{stats['size'][0]}x{stats['size'][1]}, {stats['duration']:.1f}s")
+
+    qa_rc = 0
+    if not getattr(args, "no_qa", False):
+        from .engine import qa as qa_mod
+
+        result = qa_mod.run_qa(
+            out,
+            edl=edl,
+            loudness_required=not args.no_loudnorm,
+            report_path=out.with_suffix(".qa.json"),
+        )
+        for line in result.lines():
+            print(line)
+        if not result.ok:
+            print(f"QA {result.verdict}: {result.summary()}")
+            qa_rc = 1
     print(f"\noutput: {_rel(out)}")
-    return 0
+    return qa_rc
 
 
 # --------------------------------------------------------------------------
@@ -715,6 +731,7 @@ def cmd_run(args) -> int:
         vo_ref=Path(args.vo_ref) if args.vo_ref else None,
         vo_mode=args.vo_mode,
         tts_url=args.tts_url,
+        run_qa=not getattr(args, "no_qa", False),
     )
     print()
     print(outline(edl))
@@ -754,6 +771,7 @@ def cmd_motion(args) -> int:
         tts_url=args.tts_url,
         llm_url=args.llm_url,
         dry_run=args.dry_run,
+        run_qa=not getattr(args, "no_qa", False),
     )
     print()
     script_path = job.job_dir / "script.json"
@@ -772,6 +790,41 @@ def cmd_motion(args) -> int:
         print(f"\noutput: {_rel(out)}")
     print(f"job:    {_rel(job.job_dir)}")
     return 0
+
+
+# --------------------------------------------------------------------------
+# qa — automated ship/no-ship gate on a rendered file
+# --------------------------------------------------------------------------
+def cmd_qa(args) -> int:
+    """Run the automated QA gate (engine.qa) on a rendered MP4.
+
+    Exit 0 = ship, 1 = no-ship. The accent pixel check is opt-in:
+    --samples N (or --accent HEX alone, which implies 3 grabs).
+    """
+    from .edl import Edl
+    from .engine import qa as qa_mod
+
+    video = Path(args.file).expanduser().resolve()
+    if not video.is_file():
+        print(f"error: no such file: {video}", file=sys.stderr)
+        return 1
+    edl = Edl.load(args.edl) if args.edl else None
+    samples = args.samples if args.samples is not None else (3 if args.accent else 0)
+    result = qa_mod.run_qa(
+        video,
+        edl=edl,
+        target_lufs=args.target_lufs,
+        tol_lufs=args.tol_lufs,
+        samples=samples,
+        accent=args.accent,
+        run_purity=not args.no_purity,
+        report_path=Path(args.report).expanduser() if args.report else None,
+    )
+    if not args.quiet:
+        for line in result.lines():
+            print(line)
+    print(result.summary())
+    return 0 if result.ok else 1
 
 
 # --------------------------------------------------------------------------

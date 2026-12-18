@@ -502,19 +502,29 @@ def assemble_narration(
     return out_wav
 
 
-def mux(video: Path, audio: Path, out_mp4: Path, *, log=None) -> Path:
-    """Copy the rendered video and mux the narration as AAC."""
+def mux(video: Path, audio: Path, out_mp4: Path, *, log=None,
+        lufs: float | None = None) -> Path:
+    """Copy the rendered video and mux the narration as AAC.
+
+    lufs: when set, the narration runs through single-pass loudnorm to this
+    integrated target first (the same -14 LUFS house target as the footage
+    render path) — so the QA gate loudness check is meaningful for motion
+    films too. None = mux the narration untouched (legacy behaviour).
+    """
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
-    ffmpeg(
-        [
-            "-i", str(video),
-            "-i", str(audio),
-            "-map", "0:v:0", "-map", "1:a:0",
-            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-            "-movflags", "+faststart",
-            str(out_mp4),
-        ],
-        timeout=900,
-    )
+    args = ["-i", str(video), "-i", str(audio), "-map", "0:v:0"]
+    if lufs is not None:
+        args += [
+            "-filter_complex", f"[1:a]loudnorm=I={lufs}:TP=-1.5:LRA=11[a]",
+            "-map", "[a]",
+        ]
+    else:
+        args += ["-map", "1:a:0"]
+    args += [
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+        "-movflags", "+faststart",
+        str(out_mp4),
+    ]
+    ffmpeg(args, timeout=900)
     log and log(f"mux {video.name} + {audio.name} -> {out_mp4.name}")
     return out_mp4
