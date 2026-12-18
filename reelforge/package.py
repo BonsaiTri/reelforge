@@ -531,6 +531,42 @@ def verify_bundled_tools(bundle_dir: Path) -> None:
 # --------------------------------------------------------------------------
 # platform wrappers
 # --------------------------------------------------------------------------
+def _windows_build_id(exe_dir: Path) -> str:
+    """Read the build stamp from a PyInstaller onedir bundle.
+
+    Returns ``VERSION+<commit>`` or ``VERSION+<commit>.dirty``, falling back to
+    ``VERSION+unknown`` when the metadata file is absent, corrupt, oversized,
+    or fails validation.
+    """
+    import json
+    import re
+
+    fallback = f"{VERSION}+unknown"
+    try:
+        root = exe_dir.resolve()
+        p = (root / "_internal" / "reelforge" / "_build_info.json").resolve()
+        if not p.is_relative_to(root):
+            return fallback
+        with p.open("rb") as fh:
+            raw = fh.read(8193)
+        if len(raw) > 8192:
+            return fallback
+        data = json.loads(raw)
+    except (OSError, ValueError, RuntimeError):
+        return fallback
+    if not isinstance(data, dict):
+        return fallback
+    if data.get("version") != VERSION:
+        return fallback
+    commit = data.get("commit")
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{12,64}", commit):
+        return fallback
+    dirty = data.get("dirty")
+    if not isinstance(dirty, bool):
+        return fallback
+    return VERSION + "+" + commit + (".dirty" if dirty else "")
+
+
 def make_windows_installer(exe_dir: Path) -> Path:
     iss = ROOT / "packaging" / "windows" / "reelforge.iss"
     if not iss.is_file():
@@ -541,10 +577,12 @@ def make_windows_installer(exe_dir: Path) -> Path:
         iscc = str(cand) if cand.is_file() else None
     if not iscc:
         raise PackageError("Inno Setup not found (winget install JRSoftware.InnoSetup)")
-    run([iscc, f"/DAppVersion={VERSION}", f"/DSourceDir={exe_dir}", f"/DOutputDir={DIST}", str(iss)])
-    out = DIST / f"ReelForge-Setup-{VERSION}.exe"
+    base_name = f'ReelForge-Setup-{_windows_build_id(exe_dir)}'
+    run([iscc, f"/DAppVersion={VERSION}", f"/DSourceDir={exe_dir}", f"/DOutputDir={DIST}", f"/DOutputBaseFilename={base_name}", str(iss)])
+    out = DIST / f'{base_name}.exe'
     if not out.is_file():
         raise PackageError(f"Inno Setup did not produce {out}")
+    out.with_suffix('.exe.sha256').write_text(f'{sha256(out)}  {out.name}\n', encoding='ascii', newline='\n')
     return out
 
 

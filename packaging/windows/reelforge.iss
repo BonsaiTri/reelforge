@@ -16,6 +16,9 @@
 #ifndef OutputDir
   #define OutputDir "..\..\dist"
 #endif
+#ifndef OutputBaseFilename
+  #define OutputBaseFilename "ReelForge-Setup-" + AppVersion
+#endif
 
 [Setup]
 AppId={{8F3A5C1E-2B47-4E19-9C6A-7D5E01B2A4C7}
@@ -26,7 +29,7 @@ DefaultDirName={autopf}\ReelForge
 DefaultGroupName=ReelForge
 DisableProgramGroupPage=yes
 OutputDir={#OutputDir}
-OutputBaseFilename=ReelForge-Setup-{#AppVersion}
+OutputBaseFilename={#OutputBaseFilename}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

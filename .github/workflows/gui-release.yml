@@ -199,6 +199,7 @@ jobs:
         with:
           files: |
             artifacts/reelforge-windows/*.exe
+            artifacts/reelforge-windows/*.exe.sha256
             artifacts/reelforge-macos/*.dmg
             artifacts/reelforge-linux/*.deb
             artifacts/reelforge-linux/*.tar.gz
