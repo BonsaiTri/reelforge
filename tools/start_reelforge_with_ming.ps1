@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$ReelForgeExe,
     [int]$Port = 18765,
     [switch]$NoWindow,
-    [string]$ReadyFile
+    [string]$ReadyFile,
+    [string]$ProfileRoot
 )
 $ErrorActionPreference = 'Stop'
 $srv = $null
@@ -32,7 +33,8 @@ try {
     foreach ($key in @(
         'HYPERFRAMES_FFMPEG_PATH', 'HYPERFRAMES_FFPROBE_PATH',
         'REELFORGE_TTS_URL', 'REELFORGE_TTS_MODEL', 'REELFORGE_MOTION_VOICE',
-        'REELFORGE_TTS_KEY', 'REELFORGE_TTS_VOICE', 'REELFORGE_TTS_REF', 'REELFORGE_TTS_REF_TEXT'
+        'REELFORGE_TTS_KEY', 'REELFORGE_TTS_VOICE', 'REELFORGE_TTS_REF', 'REELFORGE_TTS_REF_TEXT',
+        'LOCALAPPDATA', 'npm_config_cache'
     )) { $saved[$key] = [System.Environment]::GetEnvironmentVariable($key) }
     try {
         $env:HYPERFRAMES_FFMPEG_PATH = $ffmpeg
@@ -62,13 +64,25 @@ try {
                 } finally { $resp.Close(); $resp.Dispose() }
                 $json = $body | ConvertFrom-Json
                 if ($json.model -ne 'inclusionAI/Ming-3.0-tts-0.5B' -or $json.status -ne 'ok') {
-                    throw "Unexpected health response: $body"
+                    throw "Unexpected health response"
                 }
                 $ready = $true; break
             } catch [System.Net.WebException] { }
         }
         if (-not $ready) { throw "Ming server not ready after 120s. See $logErr" }
         Write-Host "Ming TTS healthy on port $Port"
+        if ($ProfileRoot) {
+            if (-not (Test-Path -LiteralPath $ProfileRoot)) { New-Item -ItemType Directory -Path $ProfileRoot -Force | Out-Null }
+            $ProfileRoot = (Resolve-Path -LiteralPath $ProfileRoot).Path
+            if (-not $env:npm_config_cache) {
+                $laDir = [System.Environment]::GetEnvironmentVariable('LOCALAPPDATA')
+                if ($laDir) {
+                    $candidate = Join-Path $laDir 'npm-cache'
+                    if (Test-Path -LiteralPath $candidate) { $env:npm_config_cache = $candidate }
+                }
+            }
+            $env:LOCALAPPDATA = $ProfileRoot
+        }
         $appArgs = @()
         if ($NoWindow) { $appArgs += '--no-window' }
         if ($ReadyFile) { $appArgs += "--ready-file `"$ReadyFile`"" }
@@ -82,7 +96,8 @@ try {
         foreach ($key in @(
             'HYPERFRAMES_FFMPEG_PATH', 'HYPERFRAMES_FFPROBE_PATH',
             'REELFORGE_TTS_URL', 'REELFORGE_TTS_MODEL', 'REELFORGE_MOTION_VOICE',
-            'REELFORGE_TTS_KEY', 'REELFORGE_TTS_VOICE', 'REELFORGE_TTS_REF', 'REELFORGE_TTS_REF_TEXT'
+            'REELFORGE_TTS_KEY', 'REELFORGE_TTS_VOICE', 'REELFORGE_TTS_REF', 'REELFORGE_TTS_REF_TEXT',
+            'LOCALAPPDATA', 'npm_config_cache'
         )) {
             if ($null -ne $saved[$key]) { [System.Environment]::SetEnvironmentVariable($key, $saved[$key]) }
             else { Remove-Item "Env:$key" -ErrorAction SilentlyContinue }
