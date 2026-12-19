@@ -30,7 +30,7 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 | RF-04 Dependencies + truthful readiness | P0 | DONE | doctor UNVERIFIED state (align/reframe/clean no longer false-green); private paths sanitized; DeepFilterNet model-asset probe; lock-boundary regression tests; full suite 621 passed |
 | RF-05 Loudness + audio | P0 | DONE | true-peak/sync/narration QA gates on final encoded file; single-measurement render seam; 27 new tests (10 real-FFmpeg fixtures); -14±0.7 retained; suite 648 passed |
 | RF-06 Resilient jobs + checkpoint recovery | P0 | DONE | jobs.py lifecycle contract + manifest v2 + bounded startup recovery + explicit CLI/web resume + draft preview gating; cancel-aware FFmpeg with bounded child cleanup; 27 new tests; suite 675 passed |
-| RF-07 Incremental scene render | P1 | PENDING | |
+| RF-07 Incremental scene render | P1 | DONE | per-clip part identity (position-independent) + probe-gated stream-copy concat with re-encode fallback + staged corruption repair at all three stages; motion path records full-composition fallback; 13 new tests; suite 688 passed |
 | RF-08 Hardware encoders + proxies | P1 | PENDING | |
 | RF-09 Scheduler + retention | P1 | PENDING | |
 | RF-10 Benchmarks | P1 | PENDING | |
@@ -272,3 +272,34 @@ Listening assessment with authorized real speech: no authorized speech asset shi
 - A full crash-at-each-stage integration run (kill a real pipeline mid-render and resume) needs real FFmpeg/model workloads; the resume wiring, cache-reuse fingerprints, and rejection paths are covered by unit tests, and cache reuse itself is covered by RF-03 tests. Owner-gated for a live end-to-end run.
 - "No external request during startup recovery" is structural (recover_stale imports no provider code and performs no I/O beyond bounded manifest reads) rather than network-isolated by test.
 - Delivery profile unchanged: `-14 LUFS ±0.7` retained (no owner-approved change existed to justify altering it).
+
+## RF-07 — Incremental scene rendering — DONE (2026-12-19)
+
+Design spike (verified experiment + architecture audit) is on disk in
+`docs/implementation/rf07-design.md`; this section records what was built.
+
+### Changes made this task
+
+- NEW `reelforge/engine/incremental.py`:
+  - `part_identity(cache, source, start, end, *, vf, aspect, out_w, out_h, crf, preset)` — position-independent scene identity: source fingerprint, clip range, that clip's own filter chain (including a recorded `<error …>` state when `vf_for_clip` raises), output geometry, encode settings, schema version. Timeline placement and global assembly params are deliberately excluded.
+  - `video_signature` / `audio_signature` / `probe_duration` — comparable probe extracts.
+  - `concat_compatible(parts)` — stream copy only when every part probes and all signatures agree; None-audio parts compatible only when ALL parts lack audio.
+  - `part_usable(part, expected_duration)` — probe-able + duration within `DURATION_TOLERANCE_S = 0.5`.
+- `reelforge/engine/render.py` (`render_edl` restructured, return contract unchanged):
+  - **Part stage**: one cache identity PER clip (`render-part-*`); hit requires `Cache.hit` AND `part_usable`; miss sweeps only stale `tmp*.mp4` older than `STALE_TMP_AGE_SECONDS`, stages via closed-fd `mkstemp`, commits with `cache.write_file` (atomic).
+  - **Join stage**: key = source fingerprint + ordered part identities + geometry (`v: 2`); caption/TTS/overlay params NOT in this key. Hit requires probe-valid join; miss probes compatibility → stream-copy `concat` when sound, else new `concat_reencode`.
+  - **Final stage**: key = joined digest + caption digests + overlay key/digests + loudness target + encode settings + VO settings + TTS (offset, digest) list (`v: 1`). Hit requires probe-valid final; miss re-encodes to a staged temp, `ffprobe`-validates, commits `final.mp4` + `audio.json` (measurement record), then copies to the output. A corrupt final rebuilds from cached parts/join without cascading.
+  - `_staged_tmp` helper: `mkstemp` with the descriptor CLOSED — Windows refuses to unlink a file whose handle is open (WinError 32); POSIX hides the bug. Both staging sites use it.
+- `reelforge/pipeline.py`: the motion (HyperFrames) path records `"incremental": False` + fallback reason in its `job.detail("hyperframes", …)` — HyperFrames renders one composition; there is no per-scene entry point.
+- NEW `tests/unit/test_render_incremental.py` — 13 tests over a self-describing fake-FFmpeg harness (JSON media headers read back by a fake ffprobe; producer call counters per stage): full-cache reuse with byte-identical output; reorder re-cuts nothing but rebuilds join+final; single-clip edit re-cuts only that clip; caption/TTS/overlay changes rebuild ONLY the final pass; corrupt part re-cut + repaired; corrupt join rebuilt from cached parts (byte-identical rebuild → cached final correctly NOT cascaded); corrupt final rebuilt from cached upstream with `audio.json` re-recorded; audio-less source uses stream copy; divergent codec signatures force re-encode; raising `vf_for_clip` yields per-clip distinct error identities and still renders; progress callback cached flags.
+
+### Evidence
+
+- `uv run pytest tests/unit/test_render_incremental.py -q` → **13 passed**.
+- Full suite `uv run pytest -q` → **688 passed, 3 skipped** (prior 675 passed, 3 skipped).
+
+### Not covered (documented)
+
+- Corruption that preserves probeability AND duration (content swap within tolerance) is not detectable without recording per-part digests into the join key; out of scope per the design doc's risk list.
+- HyperFrames motion path: no incremental rendering possible (single composition); recorded as fallback rather than faked.
+- Live end-to-end render with real FFmpeg + cache reuse across CLI runs: owner-gated (real media workload).

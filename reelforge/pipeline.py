@@ -1525,7 +1525,13 @@ def run_motion(
                 job.detail(
                     "hyperframes",
                     {"renderer": "hyperframes", "palette": palette_key,
-                     "seconds": round(script.total_seconds, 1)},
+                     "seconds": round(script.total_seconds, 1),
+                     # RF-07: HyperFrames renders one composition; there is no
+                     # per-scene entry point, so the motion path keeps the
+                     # established full-composition render and records why.
+                     "incremental": False,
+                     "fallback": "hyperframes renders a single composition; "
+                                 "per-scene caching not supported"},
                 )
             job.stage_done("hyperframes")
             cancel.check()

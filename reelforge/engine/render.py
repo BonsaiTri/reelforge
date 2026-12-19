@@ -4,13 +4,29 @@ from __future__ import annotations
 
 import json
 import math
-import hashlib
+import os
+import shutil
+import tempfile
+import time
 from pathlib import Path
 
 from . import ffmpeg as ff
-from .cache import Cache
+from . import incremental as inc
+from .cache import Cache, STALE_TMP_AGE_SECONDS
 
 VO_MODES = ("duck", "mix", "replace")
+
+
+def _staged_tmp(dir_: Path, suffix: str = ".mp4") -> Path:
+    """mkstemp with the descriptor CLOSED.
+
+    ``tempfile.mkstemp`` leaves the fd open; Windows refuses to unlink a file
+    whose handle is still open (WinError 32), so the cleanup path would fail
+    on every staged write. POSIX tolerates it — this is a Windows-only trap.
+    """
+    fd, path = tempfile.mkstemp(suffix=suffix, dir=dir_)
+    os.close(fd)
+    return Path(path)
 
 
 ASPECTS: dict[str, tuple[int, int] | None] = {
@@ -259,6 +275,42 @@ def concat(parts: list[Path], out: Path, *, cancel_event=None) -> Path:
     return out
 
 
+def _valid_media(path: Path) -> bool:
+    """Probe-verify a cached artifact before serving it (RF-07 repair).
+
+    Presence and size alone cannot detect a truncated or tail-corrupt entry
+    written by an external actor or a failed commit; one ffprobe per render
+    is negligible and makes every served artifact probe-clean.
+    """
+    try:
+        ff.ffprobe(path)
+        return True
+    except (ff.FFError, OSError, ValueError):
+        return False
+
+
+def concat_reencode(parts: list[Path], out: Path, *, crf: int, preset: str,
+                    cancel_event=None) -> Path:
+    """Re-encoding concat fallback (RF-07): correct output when the parts'
+    stream layouts are not mutually compatible, so stream copy would be
+    unsound. Same codec family as `cut_clip`, re-encoded through the concat
+    demuxer."""
+    listing = out.with_suffix(".txt")
+    listing.write_text("".join(f"file '{p.as_posix()}'\n" for p in parts))
+    try:
+        ff.ffmpeg(
+            ["-f", "concat", "-safe", "0", "-i", listing,
+             "-c:v", "libx264", "-crf", str(crf), "-preset", preset,
+             "-pix_fmt", "yuv420p",
+             "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+             "-movflags", "+faststart", out],
+            loglevel="warning", cancel_event=cancel_event,
+        )
+    finally:
+        listing.unlink(missing_ok=True)
+    return out
+
+
 def _tts_graph(
     tts_files: list[tuple[float, Path]],
     first_input: int,
@@ -390,155 +442,226 @@ def render_edl(
     if ass_list:
         _check_libass()
 
-    # `vf_for_clip` is a callable (auto-reframe), so the filter chain of *every*
-    # clip is fingerprinted. Hashing only clip 0 meant a re-planned track that
-    # changed clips 1..n still served the old parts.
-    vf_key = ""
-    if vf_for_clip and edl.clips:
-        h = hashlib.sha256()
-        for i, clip in enumerate(edl.clips):
-            try:
-                chain = vf_for_clip(i, clip, vf)
-            except Exception as exc:
-                # A constant "unstable" here collapsed *every* variant of the
-                # plan into one cache entry, so a re-planned crop track served
-                # the previous render. A failure is itself a distinct state and
-                # must be part of the key.
-                chain = f"<error {type(exc).__name__}>"
-            h.update(f"{i}|{clip.start:.3f}|{clip.end:.3f}|--{chain}\n".encode("utf-8"))
-        vf_key = h.hexdigest()[:16]
+    # RF-07: per-clip filter chains are fingerprinted inside each part's own
+    # cache identity (see `incremental.part_identity`), not in one whole-EDL
+    # hash — so a re-planned crop track re-cuts exactly the clips whose chain
+    # changed. The error-state rule is preserved: a failing `vf_for_clip` is
+    # itself a distinct state and must be part of the identity, otherwise a
+    # constant here would collapse every variant of the plan into one entry.
+    def _clip_vf(i, clip) -> str:
+        if not vf_for_clip:
+            return vf
+        try:
+            return vf_for_clip(i, clip, vf)
+        except Exception as exc:
+            return f"<error {type(exc).__name__}>"
 
+    # -- visual stage: one cache identity PER clip (RF-07) ------------------
+    # Position-independent: the source, the clip range, that clip's own
+    # filter chain, the output geometry and the encode settings. Reordering or
+    # editing unrelated scenes never re-cuts an untouched part.
+    parts: list[Path] = []
+    part_ids: list[dict] = []
+    for i, clip in enumerate(edl.clips):
+        clip_vf = _clip_vf(i, clip)
+        pid = inc.part_identity(cache, source, clip.start, clip.end,
+                                vf=clip_vf, aspect=aspect,
+                                out_w=out_w, out_h=out_h, crf=crf, preset=preset)
+        pd = cache.dir_for("render-part", pid)
+        p = pd / "part.mp4"
+        cached = Cache.hit(p, min_bytes=1000) and inc.part_usable(p, clip.duration)
+        if not cached:
+            # Sweep crash leftovers in THIS part dir only (mkstemp names start
+            # with "tmp"); fresh temps of live writers are never touched.
+            cutoff = time.time() - STALE_TMP_AGE_SECONDS
+            for stale in pd.glob("tmp*.mp4"):
+                try:
+                    if stale.stat().st_mtime < cutoff:
+                        stale.unlink()
+                except OSError:
+                    pass
+            # Stage to a unique temp, then commit atomically: a crash mid-cut
+            # leaves the old part or nothing, never a truncated part (RF-03).
+            staged = _staged_tmp(pd)
+            try:
+                cut_clip(source, clip.start, clip.end, staged, vf=clip_vf,
+                         crf=crf, preset=preset, cancel_event=cancel_event)
+                cache.write_file(p, staged)
+            finally:
+                staged.unlink(missing_ok=True)
+        parts.append(p)
+        part_ids.append(pid)
+        if progress:
+            progress(i + 1, len(edl.clips), cached)
+
+    # -- visual assembly: concat of the ordered part identities -------------
+    # Caption/TTS/overlay parameters are NOT in this key — they belong to the
+    # final assembly below, so a caption change never re-cuts parts.
     d = cache.dir_for(
         "render",
         {
             # size alone collides: a different source of the same byte count
             # (or an in-place edit) would serve stale part files.
             "src": cache.fingerprint(source),
-            "clips": [(c.start, c.end) for c in edl.clips],
+            "parts": part_ids,
             "aspect": aspect,
             "w": out_w,
-            "crf": crf,
-            "preset": preset,
-            "ass": [cache.digest_file(a) for a in ass_list],
-            "lufs": target_lufs,
-            "overlay": overlay_key,
-            "vf": vf_key,
-            "tts": [
-                (round(float(off), 3), cache.digest_file(Path(p).expanduser().resolve()))
-                for off, p in (tts_tracks or [])
-            ],
-            "vo_mode": vo_mode,
-            "vo_vol": vo_vol,
-            "v": 7,
+            "h": out_h,
+            "v": 2,
         },
     )
-
-    parts: list[Path] = []
-    for i, clip in enumerate(edl.clips):
-        p = d / f"part_{i:02d}.mp4"
-        cached = Cache.hit(p, min_bytes=1000)
-        if not cached:
-            clip_vf = vf_for_clip(i, clip, vf) if vf_for_clip else vf
-            cut_clip(source, clip.start, clip.end, p, vf=clip_vf, crf=crf,
-                     preset=preset, cancel_event=cancel_event)
-        parts.append(p)
-        if progress:
-            progress(i + 1, len(edl.clips), cached)
-
     joined = d / "joined.mp4"
-    if not Cache.hit(joined, min_bytes=1000):
-        concat(parts, joined, cancel_event=cancel_event)
+    if not (Cache.hit(joined, min_bytes=1000) and _valid_media(joined)):
+        # RF-07: stream copy only when compatibility is ESTABLISHED by
+        # probing; otherwise fall back to a correct re-encode.
+        compatible, _reason = inc.concat_compatible(parts)
+        if compatible:
+            concat(parts, joined, cancel_event=cancel_event)
+        else:
+            concat_reencode(parts, joined, crf=crf, preset=preset,
+                            cancel_event=cancel_event)
 
-    # One loudnorm analysis pass: feeds the precompression decision AND the
-    # recorded measurement (spec RF-05 — record measurement and applied
-    # processing). None when loudness normalisation is off or in preview.
+    # -- final assembly (RF-07): cached separately from parts and joined ----
+    # Key: the joined digest (any visual change rebuilds it), caption digests,
+    # overlay plan + overlay file digests, loudness target, encode settings,
+    # voice-over settings and the TTS (offset, digest) list. A caption/TTS/
+    # overlay-only change rebuilds JUST this pass — parts and joined survive.
+    final_key = {
+        "joined": cache.digest_file(joined),
+        "ass": [cache.digest_file(a) for a in ass_list],
+        "overlay": overlay_key,
+        "overlay_inputs": [
+            cache.digest_file(Path(p).expanduser().resolve())
+            for p in (overlay_inputs or [])
+        ],
+        "lufs": target_lufs,
+        "crf": crf,
+        "preset": preset,
+        "preview": preview,
+        "vo_mode": vo_mode,
+        "vo_vol": vo_vol,
+        "tts": [
+            (round(float(off), 3), cache.digest_file(Path(p).expanduser().resolve()))
+            for off, p in (tts_tracks or [])
+        ],
+        "v": 1,
+    }
+    fd = cache.dir_for("render-final", final_key)
+    final_entry = fd / "final.mp4"
+    audio_entry = fd / "audio.json"
+
     audio_info: dict | None = None
-    if target_lufs is not None and not preview:
-        audio_info = _measure_loudnorm(joined, target_lufs, cancel_event=cancel_event)
-        if audio_info is not None:
-            audio_info["precompression_needed"] = _needs_precompression(
-                joined, target_lufs, measurement=audio_info)
-
-    tts_files: list[tuple[float, Path]] = [
-        (float(off), Path(p).expanduser().resolve()) for off, p in (tts_tracks or [])
-    ]
-    codectail = [
-        "-c:v", "libx264", "-crf", str(crf), "-preset", preset,
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-        "-movflags", "+faststart",
-        out,
-    ]
-    cwd = ass_list[0].parent if ass_list else d
-
-    if overlay_graph:
-        # One filter_complex: burn captions into [base], then overlay the
-        # HyperFrames segments onto it. Overlays are inputs 1..N (absolute,
-        # so cwd does not matter for them), but the ASS filter needs the
-        # subtitle's *own* directory as cwd — burning `ass=filename=x.ass`
-        # from anywhere else fails with `ass_read_file: fopen failed`.
-        overlay_files = [str(Path(p).expanduser().resolve()) for p in (overlay_inputs or [])]
-        chain = (
-            f"[0:v]{_ass_vf(*[_ass_filter(a) for a in ass_list])}[base]"
-            if ass_list
-            else "[0:v]null[base]"
-        )
-        args: list = ["-i", joined]
-        for f in overlay_files:
-            args += ["-i", f]
-        if tts_files:
-            # TTS wavs follow the overlay inputs; their indices shift by N.
-            for _off, p in tts_files:
-                args += ["-i", str(p)]
-            tts_chains, audio_map = _tts_graph(
-                tts_files, 1 + len(overlay_files),
-                vo_mode=vo_mode, vo_vol=vo_vol, lufs=target_lufs,
-            )
-            args += ["-filter_complex", chain + ";" + overlay_graph + ";" + ";".join(tts_chains),
-                     "-map", "[outv]", "-map", audio_map]
-            args += codectail
-            ff.ffmpeg(args, cwd=cwd, loglevel="warning", cancel_event=cancel_event)
-        else:
-            args += ["-filter_complex", chain + ";" + overlay_graph,
-                     # video comes from the graph; audio is passed through from the
-                     # joined clip. Mapping only the graph silently dropped the
-                     # whole audio track (and made -af/-c:a dead options).
-                     "-map", "[outv]", "-map", "0:a?"]
-            if target_lufs is not None:
-                af = _loudnorm_filter(joined, target_lufs, preview=preview,
-                                     precompressed=(audio_info or {}).get("precompression_needed"))
-                args += ["-af", af]
-            args += codectail
-            ff.ffmpeg(args, cwd=cwd, loglevel="warning", cancel_event=cancel_event)
-    elif tts_files:
-        # Voice-over without overlays: one filter_complex for the audio mix
-        # (and the ASS burn-in if any), video mapped from the graph or raw.
-        args = ["-i", joined] + [["-i", str(p)] for _off, p in tts_files]
-        tts_chains, audio_map = _tts_graph(
-            tts_files, 1, vo_mode=vo_mode, vo_vol=vo_vol, lufs=target_lufs,
-        )
-        if ass_list:
-            graph = (
-                f"[0:v]{_ass_vf(*[_ass_filter(a) for a in ass_list])}[outv];"
-                + ";".join(tts_chains)
-            )
-            video_map = "[outv]"
-        else:
-            graph = ";".join(tts_chains)
-            video_map = "0:v"
-        args += ["-filter_complex", graph, "-map", video_map, "-map", audio_map]
-        args += codectail
-        ff.ffmpeg(args, cwd=cwd, loglevel="warning", cancel_event=cancel_event)
+    if Cache.hit(final_entry, min_bytes=1000) and _valid_media(final_entry):
+        # Everything upstream is unchanged: copy the validated final assembly
+        # instead of re-encoding, and reuse the recorded loudness measurement.
+        shutil.copyfile(final_entry, out)
+        if audio_entry.is_file():
+            try:
+                audio_info = json.loads(audio_entry.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                audio_info = None
     else:
-        args = ["-i", joined]
-        if ass_list:
-            args += ["-vf", _ass_vf(*[_ass_filter(a) for a in ass_list])]
-        if target_lufs is not None:
-            af = _loudnorm_filter(joined, target_lufs, preview=preview,
-                                 precompressed=(audio_info or {}).get("precompression_needed"))
-            args += ["-af", af]
-        args += codectail
-        ff.ffmpeg(args, cwd=cwd, loglevel="warning", cancel_event=cancel_event)
+        # One loudnorm analysis pass: feeds the precompression decision AND the
+        # recorded measurement (spec RF-05 — record measurement and applied
+        # processing). None when loudness normalisation is off or in preview.
+        if target_lufs is not None and not preview:
+            audio_info = _measure_loudnorm(joined, target_lufs, cancel_event=cancel_event)
+            if audio_info is not None:
+                audio_info["precompression_needed"] = _needs_precompression(
+                    joined, target_lufs, measurement=audio_info)
+
+        tts_files: list[tuple[float, Path]] = [
+            (float(off), Path(p).expanduser().resolve()) for off, p in (tts_tracks or [])
+        ]
+        staged = _staged_tmp(fd)
+        codectail = [
+            "-c:v", "libx264", "-crf", str(crf), "-preset", preset,
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+            "-movflags", "+faststart",
+            staged,
+        ]
+        cwd = ass_list[0].parent if ass_list else d
+
+        try:
+            if overlay_graph:
+                # One filter_complex: burn captions into [base], then overlay the
+                # HyperFrames segments onto it. Overlays are inputs 1..N (absolute,
+                # so cwd does not matter for them), but the ASS filter needs the
+                # subtitle's *own* directory as cwd — burning `ass=filename=x.ass`
+                # from anywhere else fails with `ass_read_file: fopen failed`.
+                overlay_files = [str(Path(p).expanduser().resolve()) for p in (overlay_inputs or [])]
+                chain = (
+                    f"[0:v]{_ass_vf(*[_ass_filter(a) for a in ass_list])}[base]"
+                    if ass_list
+                    else "[0:v]null[base]"
+                )
+                args: list = ["-i", joined]
+                for f in overlay_files:
+                    args += ["-i", f]
+                if tts_files:
+                    # TTS wavs follow the overlay inputs; their indices shift by N.
+                    for _off, p in tts_files:
+                        args += ["-i", str(p)]
+                    tts_chains, audio_map = _tts_graph(
+                        tts_files, 1 + len(overlay_files),
+                        vo_mode=vo_mode, vo_vol=vo_vol, lufs=target_lufs,
+                    )
+                    args += ["-filter_complex", chain + ";" + overlay_graph + ";" + ";".join(tts_chains),
+                             "-map", "[outv]", "-map", audio_map]
+                    args += codectail
+                    ff.ffmpeg(args, cwd=cwd, loglevel="warning", cancel_event=cancel_event)
+                else:
+                    args += ["-filter_complex", chain + ";" + overlay_graph,
+                             # video comes from the graph; audio is passed through from the
+                             # joined clip. Mapping only the graph silently dropped the
+                             # whole audio track (and made -af/-c:a dead options).
+                             "-map", "[outv]", "-map", "0:a?"]
+                    if target_lufs is not None:
+                        af = _loudnorm_filter(joined, target_lufs, preview=preview,
+                                             precompressed=(audio_info or {}).get("precompression_needed"))
+                        args += ["-af", af]
+                    args += codectail
+                    ff.ffmpeg(args, cwd=cwd, loglevel="warning", cancel_event=cancel_event)
+            elif tts_files:
+                # Voice-over without overlays: one filter_complex for the audio mix
+                # (and the ASS burn-in if any), video mapped from the graph or raw.
+                args = ["-i", joined] + [["-i", str(p)] for _off, p in tts_files]
+                tts_chains, audio_map = _tts_graph(
+                    tts_files, 1, vo_mode=vo_mode, vo_vol=vo_vol, lufs=target_lufs,
+                )
+                if ass_list:
+                    graph = (
+                        f"[0:v]{_ass_vf(*[_ass_filter(a) for a in ass_list])}[outv];"
+                        + ";".join(tts_chains)
+                    )
+                    video_map = "[outv]"
+                else:
+                    graph = ";".join(tts_chains)
+                    video_map = "0:v"
+                args += ["-filter_complex", graph, "-map", video_map, "-map", audio_map]
+                args += codectail
+                ff.ffmpeg(args, cwd=cwd, loglevel="warning", cancel_event=cancel_event)
+            else:
+                args = ["-i", joined]
+                if ass_list:
+                    args += ["-vf", _ass_vf(*[_ass_filter(a) for a in ass_list])]
+                if target_lufs is not None:
+                    af = _loudnorm_filter(joined, target_lufs, preview=preview,
+                                         precompressed=(audio_info or {}).get("precompression_needed"))
+                    args += ["-af", af]
+                args += codectail
+                ff.ffmpeg(args, cwd=cwd, loglevel="warning", cancel_event=cancel_event)
+
+            # Validate the assembled file before committing it: a corrupt final
+            # would otherwise be served to every later render (RF-07 repair).
+            ff.ffprobe(staged)
+            cache.write_file(final_entry, staged)
+            if audio_info is not None:
+                cache.write_atomic_text(audio_entry, json.dumps(audio_info, sort_keys=True))
+            shutil.copyfile(final_entry, out)
+        finally:
+            staged.unlink(missing_ok=True)
 
     total = sum(c.duration for c in edl.clips)
     return {
@@ -547,6 +670,6 @@ def render_edl(
         "duration": round(total, 3),
         "clips": len(parts),
         "bytes": out.stat().st_size,
-        "workdir": str(d),
+        "workdir": str(fd),
         "audio": audio_info,
     }
