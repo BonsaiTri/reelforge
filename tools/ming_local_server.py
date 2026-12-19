@@ -2,18 +2,25 @@
 """Standalone local Ming 3.0 TTS sidecar for ReelForge."""
 
 import argparse
+import base64
 import io
 import json
 import os
 import wave
 import sys
+import re
+import shutil
+import tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 MODEL_ID = "inclusionAI/Ming-3.0-tts-0.5B"
 LEGACY_MODEL_ID = "inclusionAI/Ming-omni-tts-0.5B"
-MAX_BODY_BYTES = 64 * 1024
+MAX_BODY_BYTES = 12 * 1024 * 1024
 MAX_TEXT_LEN = 6000
+MAX_REF_AUDIO_BYTES = 6 * 1024 * 1024
+MAX_REF_DURATION_SEC = 60
+MAX_REF_TEXT_LEN = 2000
 ALLOWED_HOSTS = {"localhost", "127.0.0.1"}
 
 _engine = None
@@ -149,7 +156,17 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._send_error(400, "Invalid Content-Length")
             return
-        if body_len <= 0 or body_len > MAX_BODY_BYTES:
+        if body_len <= 0:
+            self._send_error(400, "Invalid body size")
+            return
+        if body_len > MAX_BODY_BYTES:
+            # Drain (capped) so the client is not aborted mid-send.
+            remaining = min(body_len, 64 * 1024 * 1024)
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
             self._send_error(400, "Invalid body size")
             return
         raw = self.rfile.read(body_len)
@@ -194,16 +211,58 @@ class Handler(BaseHTTPRequestHandler):
         if voice != "default":
             self._send_error(400, "Only default voice supported")
             return
-        for key in ("ref_audio", "ref_text", "instructions"):
-            if key in payload:
-                self._send_error(400, f"Unsupported field: {key}")
+        if "instructions" in payload:
+            self._send_error(400, "Unsupported field: instructions")
+            return
+        ref_audio_b64 = payload.get("ref_audio")
+        ref_text = payload.get("ref_text")
+        ref_wav_path = None
+        tmp_dir = None
+        if ref_audio_b64 is not None:
+            if not isinstance(ref_audio_b64, str):
+                self._send_error(400, "ref_audio must be a base64-encoded string")
                 return
+            try:
+                ref_bytes = base64.b64decode(ref_audio_b64)
+            except Exception:
+                self._send_error(400, "ref_audio is not valid base64")
+                return
+            if len(ref_bytes) > MAX_REF_AUDIO_BYTES:
+                self._send_error(400, "ref_audio exceeds 6 MB limit")
+                return
+            try:
+                with wave.open(io.BytesIO(ref_bytes), "rb") as wf:
+                    nframes = wf.getnframes()
+                    frate = wf.getframerate()
+            except Exception:
+                self._send_error(400, "ref_audio is not a valid WAV file")
+                return
+            if frate <= 0 or nframes / frate > MAX_REF_DURATION_SEC:
+                self._send_error(400, f"ref_audio exceeds {MAX_REF_DURATION_SEC} second limit")
+                return
+        if ref_text is not None:
+            if not isinstance(ref_text, str) or len(ref_text) > MAX_REF_TEXT_LEN:
+                self._send_error(400, "ref_text must be a string <= 2000 chars")
+                return
+        if not re.search(r"[^\W_]", text):
+            self._send_error(400, "input has no speakable content")
+            return
         try:
-            audio_bytes = self._synthesize(text)
+            if ref_audio_b64 is not None:
+                tmp_dir = tempfile.mkdtemp()
+                ref_wav_path = os.path.join(tmp_dir, "ref.wav")
+                with open(ref_wav_path, "wb") as f:
+                    f.write(ref_bytes)
+                audio_bytes = self._synthesize(text, prompt_wav_path=ref_wav_path, prompt_text=ref_text)
+            else:
+                audio_bytes = self._synthesize(text)
         except Exception as exc:
             print(f"ERROR: synthesis failed ({type(exc).__name__})", file=sys.stderr)
             self._send_error(500, "Synthesis failed")
             return
+        finally:
+            if tmp_dir is not None:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
         if not _validate_wav(audio_bytes):
             self._send_error(500, "Invalid WAV output")
             return
@@ -213,14 +272,25 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(audio_bytes)
 
-    def _synthesize(self, text: str) -> bytes:
+    def _synthesize(self, text: str, prompt_wav_path=None, prompt_text=None) -> bytes:
         import soundfile as sf
-        waveform = _engine.synthesize(
-            task="TTS",
-            text=text,
-            language_id=self.language,
-            use_zero_spk_emb=True,
-        )
+        if prompt_wav_path is not None:
+            waveform = _engine.synthesize(
+                task="TTS",
+                text=text,
+                language_id=self.language,
+                prompt_wav_path=prompt_wav_path,
+                prompt_text=prompt_text,
+                use_spk_emb=True,
+                use_zero_spk_emb=False,
+            )
+        else:
+            waveform = _engine.synthesize(
+                task="TTS",
+                text=text,
+                language_id=self.language,
+                use_zero_spk_emb=True,
+            )
         buf = io.BytesIO()
         sf.write(buf, waveform.detach().float().cpu().numpy().reshape(-1), _sample_rate, subtype="PCM_16", format="WAV")
         return buf.getvalue()

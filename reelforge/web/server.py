@@ -400,6 +400,8 @@ def _worker(job: WebJob, registry: "JobRegistry") -> None:
                     _motion_kw["script_text"] = job.args["script_text"]
                 if job.args.get("voice_backend"):
                     _motion_kw["voice_backend"] = job.args["voice_backend"]
+                if job.args.get("ref_text"):
+                    _motion_kw["ref_text"] = job.args["ref_text"]
                 result = pipeline.run_motion(
                     job.args["prompt"],
                     job.output,
@@ -779,6 +781,7 @@ def create_app(
         llm_url: str | None = Form(None),
         script_text: str | None = Form(None),
         voice_backend: str | None = Form(None),
+        ref_text: str | None = Form(None),
     ) -> dict:
         """Render a prompt or pasted narration as a narrated motion-graphics MP4."""
         if voice_backend is not None:
@@ -808,8 +811,6 @@ def create_app(
         if voice_backend == "ming-local":
             if tts_url:
                 raise HTTPException(400, "voice_backend 'ming-local' cannot be combined with tts_url")
-            if vo_ref is not None:
-                raise HTTPException(400, "voice_backend 'ming-local' cannot be combined with vo_ref")
         aspect = aspect or "9:16"
         if aspect not in _MOTION_ASPECTS:
             raise HTTPException(
@@ -887,6 +888,7 @@ def create_app(
                 "llm_url": (llm_url or "").strip() or None,
                 **({"script_text": script_text} if script_text else {}),
                 **({"voice_backend": voice_backend} if voice_backend else {}),
+                **({"ref_text": ref_text} if ref_text else {}),
             },
         )
         registry.add(job)

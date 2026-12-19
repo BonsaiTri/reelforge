@@ -481,5 +481,74 @@ class LocalMingTTS(TTS):
         except (urllib.error.URLError, OSError, json.JSONDecodeError,
                 UnicodeDecodeError, RecursionError, ValueError):
             return False
+
+    def synthesize(self, text: str, out: Path, *, reference: bytes | None = None, ref_text: str | None = None) -> Path:
+        """POST /v1/audio/speech; write WAV to *out* atomically.
+
+        When *reference* (wav bytes) is provided the request includes
+        ``ref_audio`` (base64-encoded) and optionally ``ref_text``, enabling
+        zero-shot voice cloning.  Without a reference the payload is identical
+        to the parent :meth:`TTS.synthesize`.
+        """
+        text = text.strip()
+        if not text:
+            raise TtsError("empty TTS text")
+        if not self.settings.base_url:
+            raise TtsError(
+                "no TTS endpoint configured. Set REELFORGE_TTS_URL or edit "
+                f"{TTS_CONFIG_PATH} (base_url of a served Ming model)."
+            )
+        payload: dict = {
+            "model": self.settings.model or "inclusionAI/Ming-omni-tts-0.5B",
+            "input": text,
+            "response_format": "wav",
+        }
+        if self.settings.voice:
+            payload["voice"] = self.settings.voice
+        if self.settings.instructions:
+            payload["instructions"] = self.settings.instructions
+        if reference is not None:
+            payload["ref_audio"] = base64.b64encode(reference).decode("ascii")
+            if ref_text:
+                payload["ref_text"] = ref_text
+
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            self.settings.base_url + "/v1/audio/speech",
+            data=body,
+            headers=self._headers(),
+            method="POST",
+        )
+        try:
+            with self._open(req, timeout=self.settings.timeout) as resp:
+                data = resp.read()
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = exc.read(2000).decode("utf-8", "replace")
+            except Exception:  # noqa: BLE001
+                detail = str(exc)
+            raise TtsError(f"TTS endpoint returned HTTP {exc.code}: {detail[:300]}") from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise TtsError(f"TTS endpoint unreachable ({self.settings.base_url}): {exc}") from exc
+
+        if data[:1] == b"{" and data.lstrip()[:1] in (b"{",):
+            try:
+                err = json.loads(data.decode("utf-8"))
+                if isinstance(err, dict) and err.get("error"):
+                    raise TtsError(f"TTS rejected the request: {str(err['error'])[:300]}")
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                pass
+
+        out = Path(out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(out.name + ".tmp")
+        try:
+            with open(tmp, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp, out)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        return out
 def _log(msg: str) -> None:
     _get_logger("tts")(msg)

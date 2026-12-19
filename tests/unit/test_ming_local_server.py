@@ -2,6 +2,7 @@
 
 import http.client
 import io
+import os
 import json
 import struct
 import threading
@@ -194,10 +195,71 @@ def test_rejects_invalid_model(server):
         c.close()
 
 
-# ── reference field rejected ─────────────────────────────────────────────────
+# ── instructions field still rejected ───────────────────────────────────────
 
-def test_rejects_reference_field(server):
-    payload = json.dumps({"input": "hello", "ref_audio": "data:audio"}).encode()
+def test_rejects_instructions_field(server):
+    payload = json.dumps({"input": "hello", "instructions": "speak louder"}).encode()
+    c = _conn(server)
+    try:
+        c.request("POST", "/v1/audio/speech", body=payload,
+                  headers={"Content-Type": "application/json"})
+        r = c.getresponse()
+        assert r.status == 400
+        body = json.loads(r.read())
+        assert "instructions" in body["error"]
+    finally:
+        c.close()
+
+
+# ── punctuation-only text rejected as non-speakable ─────────────────────────
+
+def test_rejects_punctuation_only_text(server):
+    payload = json.dumps({"input": "}" + chr(39)}).encode()
+    c = _conn(server)
+    try:
+        c.request("POST", "/v1/audio/speech", body=payload,
+                  headers={"Content-Type": "application/json"})
+        r = c.getresponse()
+        assert r.status == 400
+        body = json.loads(r.read())
+        assert "speakable" in body["error"]
+    finally:
+        c.close()
+
+
+# ── valid ref_audio + ref_text reaches engine with voice cloning ────────────
+
+def test_ref_audio_reaches_engine(server, monkeypatch):
+    import tempfile as _tf
+    wav_bytes = _make_wav(44100)
+    ref_b64 = __import__("base64").b64encode(wav_bytes).decode()
+    captured = {}
+
+    def fake_synth(self, text, prompt_wav_path=None, prompt_text=None):
+        captured["prompt_wav_path"] = prompt_wav_path
+        captured["prompt_text"] = prompt_text
+        if prompt_wav_path:
+            assert os.path.isfile(prompt_wav_path)
+        return wav_bytes
+
+    monkeypatch.setattr(srv.Handler, "_synthesize", fake_synth)
+    payload = json.dumps({"input": "hello", "ref_audio": ref_b64, "ref_text": "reference"}).encode()
+    c = _conn(server)
+    try:
+        c.request("POST", "/v1/audio/speech", body=payload,
+                  headers={"Content-Type": "application/json"})
+        r = c.getresponse()
+        assert r.status == 200
+        assert captured["prompt_text"] == "reference"
+        assert captured["prompt_wav_path"] is not None
+    finally:
+        c.close()
+
+
+# ── invalid base64 ref_audio returns 400 ────────────────────────────────────
+
+def test_invalid_ref_audio_returns_400(server):
+    payload = json.dumps({"input": "hello", "ref_audio": "not-valid-base64!!!"}).encode()
     c = _conn(server)
     try:
         c.request("POST", "/v1/audio/speech", body=payload,
@@ -209,6 +271,23 @@ def test_rejects_reference_field(server):
     finally:
         c.close()
 
+
+# ── valid base64 but not WAV returns 400 ────────────────────────────────────
+
+def test_non_wav_ref_audio_returns_400(server):
+    import base64 as _b64
+    fake = _b64.b64encode(b"this is not a wav file at all").decode()
+    payload = json.dumps({"input": "hello", "ref_audio": fake}).encode()
+    c = _conn(server)
+    try:
+        c.request("POST", "/v1/audio/speech", body=payload,
+                  headers={"Content-Type": "application/json"})
+        r = c.getresponse()
+        assert r.status == 400
+        body = json.loads(r.read())
+        assert "ref_audio" in body["error"]
+    finally:
+        c.close()
 
 # ── blank script rejected ───────────────────────────────────────────────────
 

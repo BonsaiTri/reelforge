@@ -11,7 +11,7 @@ manifest.json (PLAN §10). Stages are cached via the engine cache, so a
 re-run resumes from the first stage that is not already complete.
 """
 from __future__ import annotations
-
+import hashlib
 import json
 import os
 import signal
@@ -948,6 +948,7 @@ def run_motion(
     cancel_event: "threading.Event | None" = None,
     script_text: str | None = None,
     voice_backend: str | None = None,
+    ref_text: str | None = None,
 ) -> tuple[None, Job]:
     """Prompt -> script -> TTS narration -> HyperFrames motion film -> muxed MP4.
 
@@ -982,7 +983,6 @@ def run_motion(
     _use_ming_local = voice_backend == "ming-local" or (
         voice_backend in (None, "auto")
         and not tts_url
-        and not vo_ref
         and os.environ.get("REELFORGE_MOTION_VOICE") == "ming"
     )
     if voice_backend == "ming-local":
@@ -990,10 +990,7 @@ def run_motion(
             raise PipelineError(
                 "ming-local backend does not support a custom TTS endpoint (tts_url)"
             )
-        if vo_ref:
-            raise PipelineError(
-                "ming-local backend does not support voice cloning (vo_ref)"
-            )
+
 
     # ---- Windows backend constraints (including dry-run) -------------------------
     _use_windows = voice_backend == "windows" or (
@@ -1110,11 +1107,17 @@ def run_motion(
                             "(set REELFORGE_TTS_URL or ~/.config/reelforge/tts.json, "
                             "or send a custom TTS endpoint)"
                         )
+                _ref_bytes: bytes | None = None
+                if vo_ref is not None and _use_ming_local:
+                    _ref_bytes = Path(vo_ref).read_bytes()
                 for i, s in enumerate(script.scenes):
                     cancel.check()
                     wav = job_dir / f"scene-{i:02d}.wav"
                     log(f"voice scene {i + 1}/{len(script.scenes)} ({len(s.text)} chars)")
-                    tts.synthesize(s.text, wav)
+                    if _use_ming_local:
+                        tts.synthesize(s.text, wav, reference=_ref_bytes, ref_text=ref_text)
+                    else:
+                        tts.synthesize(s.text, wav)
                     dur = tts_mod.wav_duration(wav)
                     s.duration = dur + (
                         motion.OUTRO_TAIL_SECONDS
@@ -1130,7 +1133,9 @@ def run_motion(
                 {"backend": ("ming-local" if _use_ming_local else "windows-sapi" if _use_windows else "ming-tts"),
                  "seconds": round(script.total_seconds, 1),
                  "cloned": bool(vo_ref),
-                 "estimated": dry_run},
+                 "estimated": dry_run,
+                 **({"ref_sha256": hashlib.sha256(_ref_bytes).hexdigest(),
+                    "ref_text": ref_text or ""} if _use_ming_local and vo_ref else {})},
             )
             job.stage_done("voice")
             cancel.check()
