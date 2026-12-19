@@ -43,7 +43,7 @@ import re
 import shutil
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -400,7 +400,7 @@ class Cache:
         d: str | Path,
         *,
         stage: str,
-        outputs: dict[str, str | Path],
+        outputs: Mapping[str, str | Path],
         config: dict | None = None,
         model: str | None = None,
         verify: bool = True,
@@ -456,7 +456,7 @@ class Cache:
     def stage_complete(
         self,
         d: str | Path,
-        outputs: dict[str, str | Path],
+        outputs: Mapping[str, str | Path],
         *,
         min_bytes: dict[str, int] | None = None,
         verify: str = "auto",
@@ -469,7 +469,10 @@ class Cache:
         with self.activity():
             return self._check_stage(d, outputs, min_bytes=min_bytes, verify=verify)
 
-    def _check_stage(self, d, outputs, *, min_bytes, verify) -> bool:
+    def _check_stage(
+        self, d: str | Path, outputs: Mapping[str, str | Path], *,
+        min_bytes: dict[str, int] | None, verify: str,
+    ) -> bool:
         ok = self._stage_valid(d, outputs, min_bytes=min_bytes, verify=verify)
         if ok:
             self.hits += 1
@@ -485,7 +488,7 @@ class Cache:
     @staticmethod
     def _stage_valid(
         d: str | Path,
-        outputs: dict[str, str | Path],
+        outputs: Mapping[str, str | Path],
         *,
         min_bytes: dict[str, int] | None = None,
         verify: str = "auto",

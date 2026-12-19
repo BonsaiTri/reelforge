@@ -519,12 +519,15 @@ def _b2(ctx: RunContext, sample: int) -> dict:
 
 
 def _motion_script(scenes: int) -> str:
-    """A pasted script whose sentence count controls the scene count."""
-    sentences = [
-        f"Scene {i + 1} opens with a clear idea stated in plain words."
+    """Size the fixture for the parser's character-based scene chunking."""
+    text = "\n".join(
+        f"Scene {i + 1} starts with a clear idea in plain words and gives the viewer one example "
+        "to help them remember what they just learned."
         for i in range(scenes)
-    ]
-    return " ".join(sentences)
+    )
+    if len(motion_mod.script_from_text(text).scenes) != scenes:
+        raise BenchError(f"Motion fixture no longer produces {scenes} scenes")
+    return text
 
 
 def _b3_b4(ctx: RunContext, workload: str, sample: int, scenes: int,
@@ -561,7 +564,10 @@ def _b3_b4(ctx: RunContext, workload: str, sample: int, scenes: int,
         rec["output"] = probe_output(out)
         rec["qa_disposition"] = manifest.get("qa_disposition")
         rec["status"] = manifest.get("status")
-        rec["scenes"] = scenes
+        rec["scenes"] = (manifest.get("details") or {}).get("script", {}).get("scenes")
+        if rec["scenes"] != scenes:
+            rec["status"] = "failed"
+            rec["notes"].append(f"Expected {scenes} scenes, rendered {rec['scenes']}")
         rec["peak_mem_bytes_process_only"] = mem.peak or None
         rec["peak_disk_cache_bytes"] = rec["cache"]["bytes"]
         rec["film_duration_s"] = (manifest.get("details") or {}).get(

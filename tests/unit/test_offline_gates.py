@@ -123,17 +123,23 @@ def test_refine_words_degrades_with_visible_reason(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------
 # motion: the hyperframes npm package is fetched by npx on first run
 # --------------------------------------------------------------------------
-def test_hyperframes_provisioned_scans_npx_cache(tmp_path, monkeypatch):
+def test_hyperframes_provisioning_requires_explicit_complete_local_package(tmp_path, monkeypatch):
     from reelforge.engine import motion
 
     monkeypatch.setenv("NPM_CONFIG_CACHE", str(tmp_path))
-    monkeypatch.setattr("shutil.which", lambda name: None)
-    assert motion._hyperframes_provisioned() is False
-
-    pkg = tmp_path / "_npx" / "abc123" / "node_modules" / "hyperframes" / "package.json"
-    pkg.parent.mkdir(parents=True)
-    pkg.write_text("{}", encoding="utf-8")
-    assert motion._hyperframes_provisioned() is True
+    monkeypatch.delenv("REELFORGE_MOTION_HYPERFRAMES_DIR", raising=False)
+    monkeypatch.setattr("shutil.which", lambda name: "node" if name == "node" else None)
+    pkg = tmp_path / "_npx" / "abc123" / "node_modules" / "hyperframes"
+    cli = pkg / "bin" / "hyperframes.mjs"
+    cli.parent.mkdir(parents=True)
+    cli.touch()
+    assert motion._hyperframes_provisioned() is False  # no implicit cache executable
+    monkeypatch.setenv("REELFORGE_MOTION_HYPERFRAMES_DIR", str(pkg))
+    assert motion._hyperframes_provisioned() is False  # missing GSAP
+    gsap = pkg / "dist" / "vendor" / "npm" / "gsap@3.15.0" / "dist" / "gsap.min.js"
+    gsap.parent.mkdir(parents=True)
+    gsap.touch()
+    assert motion._local_hyperframes() == ("node", cli.resolve(), gsap.resolve())
 
 
 def test_probe_prerequisites_strict_offline_never_spawns_npx(monkeypatch):
@@ -150,7 +156,7 @@ def test_probe_prerequisites_strict_offline_never_spawns_npx(monkeypatch):
     ok, detail = motion._probe_prerequisites(30.0)
     assert ok is False
     assert "does not" in detail or "not provisioned" in detail
-    assert "external" in detail  # the remedy names the escape hatch
+    assert "REELFORGE_MOTION_HYPERFRAMES_DIR" in detail  # fix provisioning, not the policy
 
 
 def test_probe_prerequisites_strict_offline_provisioned_ok(monkeypatch):
