@@ -291,7 +291,8 @@ def test_run_motion_tts_cache_hits_on_rerun(tmp_path):
 
 
 def test_script_from_text_merges_short_chunks():
-    text = "Short one. Another short one here. This is a much longer sentence that should stay its own scene because it carries the main idea of the paragraph and gives the visuals something to focus on for a while."
+    text = ("Short one.\nAnother short one here.\n"
+            "This is a much longer sentence that should stay its own scene because it carries the main idea of the paragraph and gives the visuals something to focus on for a while.")
     script = script_from_text(text)
     joined = " ".join(s.text for s in script.scenes)
     assert "Short one. Another short one here." in joined
