@@ -61,6 +61,30 @@ class LLMError(RuntimeError):
     pass
 
 
+def _endpoint_origin(url: str) -> str:
+    """Return scheme://host[:port] or '[unavailable]' for safe logging."""
+    from urllib.parse import urlsplit
+    try:
+        if not isinstance(url, str):
+            return "[unavailable]"
+        if any(ord(c) < 32 or ord(c) == 127 for c in url):
+            return "[unavailable]"
+        parsed = urlsplit(url)
+        if parsed.scheme not in ("http", "https"):
+            return "[unavailable]"
+        host = parsed.hostname
+        if host is None or not re.fullmatch(r"[a-zA-Z0-9.:-]+", host):
+            return "[unavailable]"
+        if ':' in host:
+            host = f'[{host}]'
+        origin = f"{parsed.scheme}://{host}"
+        if parsed.port is not None:
+            origin += f":{parsed.port}"
+        return origin
+    except (ValueError, TypeError):
+        return "[unavailable]"
+
+
 class LLM:
     def __init__(
         self,
@@ -300,6 +324,7 @@ class LLM:
         payload["think"] = False
         payload["reasoning_effort"] = "low"
 
+        _get_logger("llm-endpoint")(_endpoint_origin(provider.base_url))
         t0 = time.perf_counter()
         try:
             data = self._post(

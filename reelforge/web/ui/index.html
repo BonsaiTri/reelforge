@@ -732,6 +732,7 @@ footer {
             <span class="pct" id="m-pct">0%</span>
             <span class="elapsed" id="m-elapsed">0:00</span>
           </div>
+          <p class="muted" id="m-llm-status" style="margin-top:6px"></p>
           <div class="err-banner hidden" id="m-err-banner"></div>
           <video id="m-player" class="hidden" controls preload="metadata"></video>
           <div class="dl-row hidden" id="m-dl-row">
@@ -810,9 +811,10 @@ footer {
             <select id="m-voice_backend">
               <option value="auto">Auto</option>
               <option value="windows">Windows</option>
-              <option value="ming">Ming</option>
+              <option value="ming">Ming TTS (configured endpoint)</option>
+              <option value="ming-local">Local Ming TTS</option>
             </select>
-            <p class="muted" style="margin-top:4px">Auto uses Ming when launched with a local Ming sidecar, otherwise Windows voice for pasted scripts on Windows. Ming may send narration and reference audio to its endpoint.</p>
+            <p class="muted" style="margin-top:4px">Auto uses Local Ming when launched with the Ming launcher. Otherwise, pasted scripts use Windows voice on Windows unless you choose another backend. Local Ming does not support cloning. Configured Ming sends narration and any reference audio to its configured endpoint.</p>
           </div>
           <div class="field" id="m-f-vo-ref">
             <label class="filepick" for="m-vo-ref_f">
@@ -1404,6 +1406,7 @@ function mWatch(id) {
   $("m-err-banner").classList.add("hidden"); $("m-err-banner").textContent = "";
   $("m-log").textContent = "";
   $("m-elapsed").textContent = "0:00";
+  $("m-llm-status").textContent = "";
   setFootIdle();
   $("m-prog").style.width = "0%"; $("m-pct").textContent = "0%";
   stopWatch(id);
@@ -1438,6 +1441,16 @@ function mPaint(id, j) {
   $("foot-el").textContent = fmtDur(j.elapsed);
   $("m-elapsed").textContent = fmtDur(j.elapsed);
   mPaintStepper(j);
+  const llmStatus = $("m-llm-status");
+  if (j.args && j.args.script_input) {
+    llmStatus.textContent = "No LLM used (pasted script)";
+  } else if (j.llm_endpoint) {
+    llmStatus.textContent = "LLM endpoint contacted: " + j.llm_endpoint;
+  } else if (j.status === "queued" || j.status === "running") {
+    llmStatus.textContent = "LLM endpoint: waiting for generation";
+  } else {
+    llmStatus.textContent = "No LLM endpoint recorded";
+  }
 
   const log = $("m-log");
   const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 24;
@@ -1487,7 +1500,7 @@ function mPaint(id, j) {
 }
 function motionUsesMingControls() {
   const vb = $("m-voice_backend").value;
-  return vb === "ming" || (motionInputMode === "prompt" && vb !== "windows");
+  return vb === 'ming' || (motionInputMode === 'prompt' && vb === 'auto');
 }
 function setMotionInputMode(m) {
   motionInputMode = m;
