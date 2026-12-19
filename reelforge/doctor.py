@@ -26,6 +26,9 @@ from .build_info import get_build_info
 OK = "ok"
 MISSING = "missing"
 DEGRADED = "degraded"
+# Assets are absent but the feature can bootstrap them on first use (model
+# auto-download). Present != tested: this is NOT a false "ok".
+UNVERIFIED = "unverified"
 
 # stage name -> (label, what the user must install when it is missing)
 REQUIREMENTS = {
@@ -193,8 +196,17 @@ def check_asr() -> list[Check]:
         )
     else:
         model_cached = _hf_model_present("facebook/wav2vec2-base-960h")
-        note = "" if model_cached else " (model auto-downloads on first use, ~1.1 GB)"
-        out.append(Check("align", OK, f"Wav2Vec2 forced alignment (CTC Viterbi){note}"))
+        if model_cached:
+            out.append(Check("align", OK, "Wav2Vec2 forced alignment (CTC Viterbi), model cached"))
+        else:
+            out.append(
+                Check(
+                    "align",
+                    UNVERIFIED,
+                    "Wav2Vec2 forced alignment (CTC Viterbi); model not cached — "
+                    "auto-downloads on first use (~1.1 GB), unverified until then",
+                )
+            )
     # diarize: whisperx is importable, but the pyannote speaker model is
     # GATED on the Hugging Face hub — without a token it can never run.
     if _module("whisperx"):
@@ -215,8 +227,21 @@ def check_asr() -> list[Check]:
             Check("diarize", MISSING, "whisperx not importable. Fix: pip install 'reelforge[diarize]'")
         )
     # clean: DeepFilterNet via the `df` python API (not an external binary).
+    # Package availability, model availability and usable inference are
+    # DISTINCT facts (RF-04): an importable package with no locatable model
+    # assets is UNVERIFIED, never a false "ok".
     if _module("df.enhance"):
-        out.append(Check("clean", OK, "DeepFilterNet (df.enhance, models ship with the package)"))
+        if _df_models_present():
+            out.append(Check("clean", OK, "DeepFilterNet (df.enhance), model assets present"))
+        else:
+            out.append(
+                Check(
+                    "clean",
+                    UNVERIFIED,
+                    "DeepFilterNet package importable, but no model assets locatable — "
+                    "first use must fetch/cache them; unverified until then",
+                )
+            )
     else:
         out.append(
             Check("clean", MISSING, "DeepFilterNet not installed. Fix: pip install 'reelforge[clean]'")
@@ -228,12 +253,15 @@ def check_asr() -> list[Check]:
         if reframe.yolo_weights_present():
             out.append(Check("reframe", OK, f"ultralytics (YOLO) + {reframe.DEFAULT_WEIGHTS_FILENAME}"))
         else:
+            # Weights absent: the feature bootstraps on first use, but that is
+            # NOT a tested operation — report UNVERIFIED, never a false "ok",
+            # and never leak the private weights directory path (RF-04).
             out.append(
                 Check(
                     "reframe",
-                    OK,
-                    f"ultralytics (YOLO); {reframe.DEFAULT_WEIGHTS_FILENAME} auto-downloads "
-                    f"on first use (~6 MB) into {reframe.default_weights_path().parent}",
+                    UNVERIFIED,
+                    f"ultralytics (YOLO); {reframe.DEFAULT_WEIGHTS_FILENAME} not cached — "
+                    "auto-downloads on first use (~6 MB), unverified until then",
                 )
             )
     else:
@@ -241,6 +269,28 @@ def check_asr() -> list[Check]:
             Check("reframe", MISSING, "ultralytics (YOLO) not installed. Fix: pip install 'reelforge[reframe]'")
         )
     return out
+
+
+def _df_models_present() -> bool:
+    """True when DeepFilterNet model assets are locatable (fast, offline).
+
+    Mirrors the spec's split of readiness facts: the `df` package importing is
+    NOT the same as its model weights being present. Searches the package
+    directory for *.dfml (DeepFilterNet model files); defensive against both
+    bundled-model and data-dir layouts.
+    """
+    try:
+        import df  # local import: optional heavy dep, never at module import
+    except ImportError:
+        return False
+    pkg = Path(df.__file__).resolve().parent
+    try:
+        if any(pkg.rglob("*.dfml")):
+            return True
+        data = pkg.parent / "deepfilternet"
+        return data.is_dir() and any(data.rglob("*.dfml"))
+    except OSError:
+        return False
 
 
 def _hf_model_present(repo_id: str) -> bool:
@@ -435,7 +485,7 @@ def format_report(data: dict) -> str:
         lines.insert(1, f"Build: {_bld['build_id']}")
         lines.insert(2, "")
     # ASCII only: the Windows console defaults to cp1252 and dies on ticks.
-    icon = {OK: "OK  ", MISSING: "MISS", DEGRADED: "WARN"}
+    icon = {OK: "OK  ", MISSING: "MISS", DEGRADED: "WARN", UNVERIFIED: "UNVT"}
     for c in data["checks"]:
         lines.append(f" [{icon.get(c['status'], '??')}] {c['label']:<32} {c['detail']}")
         if c.get("hint"):

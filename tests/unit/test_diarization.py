@@ -139,6 +139,29 @@ def test_diarizer_available_engine_none(monkeypatch):
     assert not ok and "disabled" in reason
 
 
+def test_diarizer_available_with_token_is_ready(monkeypatch):
+    import sys
+    import types
+
+    monkeypatch.setitem(sys.modules, "whisperx", types.ModuleType("whisperx"))
+    monkeypatch.setenv("HF_TOKEN", "test-token")
+    monkeypatch.delenv("HUGGINGFACE_TOKEN", raising=False)
+    ok, reason = dz.diarizer_available("whisperx")
+    assert ok and reason == ""
+
+
+def test_diarizer_available_no_token_is_honest(monkeypatch):
+    import sys
+    import types
+
+    monkeypatch.setitem(sys.modules, "whisperx", types.ModuleType("whisperx"))
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HUGGINGFACE_TOKEN", raising=False)
+    ok, reason = dz.diarizer_available("whisperx")
+    assert not ok
+    assert reason.startswith(dz.STATUS_NO_TOKEN)
+
+
 # --- stage ---------------------------------------------------------------
 def test_diarize_stage_disabled_returns_transcript_untouched(tmp_path):
     tr = Transcript(language="en", duration=4.0, words=_words(), segments=(), path=Path("t.json"))

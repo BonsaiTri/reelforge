@@ -27,7 +27,7 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 | RF-01 CI diagnosis | P0 | IMPLEMENTED (locally verified; GitHub run BLOCKED) | failing run `50513330955` on `46904e6`: ubuntu-latest fails at "Build PyInstaller onedir", windows-latest + macos-latest fail at "Unit tests (offline, mocked backends)". Same pattern in runs `50429556108`, `50425344085`. Job logs require repo admin rights (GitHub API 403 "Must have admin rights to Repository") → exact log lines BLOCKED. Node.js 20 deprecation warnings on checkout@v4/setup-python@v5/setup-uv@v5. Root causes confirmed locally: win/mac lack FFmpeg (hiding it fails exactly 17 `test_qa.py` tests) and `reelforge.spec` SPECPATH double-dirname breaks every PyInstaller build. Fixes: spec `_ROOT`, FFmpeg on all platforms, pinned toolchain (uv 0.11.23, pyinstaller 6.22.3), action majors v7/v7/v10/v7, junit diagnostics uploaded `if: always()`. GitHub run still BLOCKED (no admin rights / no gh CLI; ci.yml needs dispatch or PR). |
 | RF-02 Duration + EDL integrity | P0 | DONE | duration.py (policy/evaluate/quantize) + edl.fit_to_budget (deterministic drop/trim/extend, section rebase) + QA duration gate wired into run_qa/_finish; run_motion strict_duration; 35 new tests; suite 603 passed |
 | RF-03 Cache integrity/memory/races | P0 | DONE | schema v2 commit protocol + owner-PID locks + streaming writes; Windows lock-release deadlock root-caused & fixed; full suite 568 passed |
-| RF-04 Dependencies + truthful readiness | P0 | PENDING | |
+| RF-04 Dependencies + truthful readiness | P0 | DONE | doctor UNVERIFIED state (align/reframe/clean no longer false-green); private paths sanitized; DeepFilterNet model-asset probe; lock-boundary regression tests; full suite 621 passed |
 | RF-05 Loudness + audio | P0 | PENDING | |
 | RF-06 Resilient jobs + checkpoint recovery | P0 | PENDING | |
 | RF-07 Incremental scene render | P1 | PENDING | |
@@ -147,3 +147,32 @@ Baseline defects identified in `reelforge/engine/cache.py` (schema v1):
 - Full suite `uv run pytest -q --tb=short` → **568 passed, 3 skipped** (baseline 553 passed, 3 skipped).
 - Concurrent-writer repro script: 0/30 error trials (was 24/30).
 - Debug scaffolds removed after diagnosis: `tests/unit/test_cache_lock_debug.py`, `tests/unit/test_lock_fine_debug.py`, `scripts/debug_lock_repro.py`, `scripts/debug_lock_trials.py`.
+
+## RF-04 — Dependency compatibility and truthful readiness — DONE (2026-12-19)
+
+### What was already in place (prior work, verified not rebuilt)
+
+- **Compatibility boundaries documented and locked** (`pyproject.toml` `[tool.uv] override-dependencies`): `ctranslate2>=4.5` (whisperx 3.3.1 pins `<4.5.0` but 4.4.x ships no cp313 wheels → `uv sync` fails on 3.13; 4.5+ is API-compatible), `torch==2.8.0`/`torchaudio==2.8.0` (avoids whisperx 3.8.x's `torch~=2.8`/`huggingface-hub<1.0` cascade), `torchvision==0.23.0` (0.29.x C++ ops are built for torch 2.9+ → "operator torchvision::nms does not exist"). `uv lock --check` passes (218 packages resolved).
+- **Opt-in live inference** (`tests/integration/test_ai_features_live.py`, `REELFORGE_IT=1`): alignment provenance, honest no-token diarization report, real DeepFilterNet inference (output differs + energy reduced), YOLO download+detection+CropTrack. No real HF tokens or gated weights anywhere in tests/installers (verified by grep for `hf_*` patterns — clean).
+- **Heavy-import gate** (`tests/unit/test_imports.py`): subprocess sys.modules baseline-diff proves `--help`/probe/render never import torch/transformers/etc. (baseline-diff needed because PEP 420 `nspkg.pth` auto-registers `pyannote.*` at interpreter startup).
+- **Manifest fallback recording** (`reelforge/engine/stages.py` `prepare()`): `info["clean"]`/`info["transcribe"]`/`info["diarization"]` carry status+reason; unusable cleaner output is re-marked FAILED and the original audio re-extracted; degraded results are never cached as successful stages (`audio_clean.py` caches only `STATUS_OK`).
+
+### Changes made this task
+
+- `reelforge/doctor.py`: new `UNVERIFIED = "unverified"` state — present-but-untested assets are no longer a false green:
+  - **align**: model not in HF cache → `UNVERIFIED` (was `OK` + parenthetical note); cached → `OK`.
+  - **reframe**: YOLO weights not cached → `UNVERIFIED` (was `OK` — false-ready claim); also **removed the private weights-directory path from the detail string** (spec: actionable reasons, not private paths).
+  - **clean**: new `_df_models_present()` probe (offline, locates `*.dfml` under the `df` package dir, defensive data-dir fallback) — importable package without locatable model assets → `UNVERIFIED`; assets present → `OK` "model assets present". Package/model/inference/usable-output are now distinct facts.
+  - `format_report` icon map gains `UNVERIFIED: "UNVT"` (ASCII, cp1252-safe).
+  - Contract preserved: `Check.as_dict` fields unchanged; `report()` blocking logic unchanged (only MISSING blocks); workflow dicts unchanged (UNVERIFIED neither blocks nor is silently listed as degraded).
+- `reelforge/web/ui/index.html`: one CSS rule `.check.unverified .ic` (dashed bronze pill) so the new state renders without a GUI redesign; JS icon fallback already maps unknown statuses to the warn icon.
+- `tests/unit/test_doctor_states.py` (new, 12 tests): align unverified/ok/degraded; reframe unverified-no-private-path/ok/missing; clean unverified/ok/missing; diarize ok-with-token/degraded-without-token; format_report renders UNVT; UNVERIFIED does not block workflows.
+- `tests/unit/test_dependency_boundaries.py` (new, 3 tests): locked torch family == 2.8.0/2.8.0/0.23.x; ctranslate2 >= 4.5; pyproject declares all four overrides with documented rationale strings (regression guard against silent lock bumps reintroducing the historical breakage).
+- `tests/unit/test_diarization.py` (+2 tests): `diarizer_available` with token → ready; without token → honest `no-token` status (mocked via `sys.modules`, no real token/weights).
+
+### Evidence
+
+- Focused run `uv run pytest tests/unit/test_doctor_states.py tests/unit/test_dependency_boundaries.py tests/unit/test_diarization.py tests/unit/test_doctor_workflows.py -q --tb=short` → **38 passed**.
+- Full suite `uv run pytest -q --tb=short` → **621 passed, 3 skipped** (prior 603 passed, 3 skipped).
+- `uv lock --check` → resolved clean; no lockfile changes made (spec: focused documented changes only — none needed).
+- Historical-defect retest: the whisperx/pyannote/HF-auth boundary is retested at two levels — mocked unit tests (token honesty, doctor states) + opt-in live suite (real inference, gated-model honesty). Live suite was NOT run here (no REELFORGE_IT authorization in this environment); that is the documented opt-in gate, not a failure.
