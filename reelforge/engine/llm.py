@@ -13,9 +13,11 @@ Two rules learned from these servers:
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import os
+import random
 import re
 import threading
 import time
@@ -47,6 +49,56 @@ class Result:
 
 class LLMError(RuntimeError):
     pass
+
+
+class LLMRecoveryError(LLMError):
+    """Typed bounded-recovery failure (RF-12).
+
+    `reason` is one of: ``attempts_exhausted``, ``wall_time_exhausted``,
+    ``budget_exhausted``, ``cancelled``. The detail is always sanitized
+    (validator error classes, never prompts or transcripts).
+    """
+
+    def __init__(self, reason: str, detail: str = "") -> None:
+        super().__init__(f"{reason}: {detail}" if detail else reason)
+        self.reason = reason
+        self.detail = detail
+
+
+#: HTTP statuses eligible for bounded SAME-provider retry with backoff+jitter
+#: (RF-12). Everything else is a definitive answer: no retry, no failover.
+_TRANSIENT_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
+_TRANSIENT_MAX_RETRIES = 2
+_TRANSIENT_BASE_DELAY_S = 0.5
+_TRANSIENT_JITTER_S = 0.25
+#: Output token ceiling for budget-repair escalation.
+_MAX_TOKEN_CEILING = 32768
+
+
+def stage_identity(*parts) -> str:
+    """Deterministic cache identity (RF-12).
+
+    Hash of the provider/model/prompt/schema/context parts — callers pass
+    what they know; the digest never contains the raw prompt or transcript.
+    Only validated complete results may be stored under such a key.
+    """
+    blob = json.dumps([str(p) for p in parts], sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def _sleep_cancelled(delay: float, cancel_event) -> bool:
+    """Sleep in bounded slices; return True when cancellation fired."""
+    if cancel_event is None:
+        time.sleep(delay)
+        return False
+    deadline = time.monotonic() + delay
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        if cancel_event.is_set():
+            return True
+        time.sleep(min(0.25, remaining))
 
 
 #: Task roles a provider may serve (RF-11). An empty `Provider.roles` means
@@ -515,6 +567,8 @@ class LLM:
         max_tokens: int = 4096,
         attempt_provider: Provider | None = None,
         task: str = "generate",
+        response_format: dict | None = None,
+        cancel_event=None,
     ) -> Result:
         self._ensure_providers()
         candidates = [attempt_provider] if attempt_provider is not None else self.route(task)
@@ -552,30 +606,78 @@ class LLM:
                 payload["chat_template_kwargs"] = {"enable_thinking": False}
                 payload["think"] = False
                 payload["reasoning_effort"] = "low"
+                if response_format:
+                    # RF-12: structured output only when the caller (json())
+                    # verified the selected provider supports schemas.
+                    payload["response_format"] = response_format
 
                 _get_logger("llm-endpoint")(_endpoint_origin(provider.base_url))
                 t0 = time.perf_counter()
-                try:
-                    data = self._post(
-                        provider, "/chat/completions", payload, provider.timeout or self.timeout
-                    )
-                except urllib.error.URLError as exc:
-                    # Connection-level failure: generation never started, so a
-                    # compatible next provider is a safe retry under routing policy.
-                    self.mark_dead(provider)
-                    self.health.record_failure(provider.name, type(exc).__name__)
-                    self._record_attempt(provider, task, "unreachable",
-                                         time.perf_counter() - t0, type(exc).__name__, model)
-                    last_error = exc
-                    continue
-                except (OSError, http.client.HTTPException) as exc:
-                    # Ambiguous: the body may already have been processed. Never
-                    # switch destination or replay (RF-12) — surface a typed failure.
-                    self.mark_dead(provider)
-                    self.health.record_failure(provider.name, type(exc).__name__)
-                    self._record_attempt(provider, task, "ambiguous_failure",
-                                         time.perf_counter() - t0, type(exc).__name__, model)
-                    raise LLMError(f"{provider.name} request failed ({type(exc).__name__})") from exc
+                transient_left = _TRANSIENT_MAX_RETRIES
+                unreachable = False
+                while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise LLMError(f"{provider.name}: cancelled before request")
+                    try:
+                        data = self._post(
+                            provider, "/chat/completions", payload,
+                            provider.timeout or self.timeout
+                        )
+                        break
+                    except urllib.error.HTTPError as exc:
+                        # A definitive HTTP answer: the request WAS received and
+                        # classified (RF-12). HTTPError subclasses URLError, so
+                        # this must be caught first — a 4xx is never an
+                        # "unreachable" failover candidate.
+                        status = getattr(exc, "code", 0)
+                        if (status in _TRANSIENT_STATUSES and transient_left > 0
+                                and not (cancel_event is not None and cancel_event.is_set())):
+                            transient_left -= 1
+                            attempt_no = _TRANSIENT_MAX_RETRIES - transient_left
+                            delay = _TRANSIENT_BASE_DELAY_S * (2 ** (attempt_no - 1))
+                            delay += random.uniform(0.0, _TRANSIENT_JITTER_S)
+                            self.health.record_failure(provider.name, f"HTTP{status}")
+                            self._record_attempt(provider, task, "transient_retry",
+                                                 time.perf_counter() - t0, f"HTTP{status}", model)
+                            _log(f"{provider.name}: HTTP {status} — bounded retry "
+                                 f"{_TRANSIENT_MAX_RETRIES - transient_left}/{_TRANSIENT_MAX_RETRIES} "
+                                 f"in {delay:.2f}s")
+                            if _sleep_cancelled(delay, cancel_event):
+                                raise LLMError(f"{provider.name}: cancelled during retry backoff") from None
+                            continue
+                        # Definitive rejection (auth/4xx/model-incompatible/
+                        # policy) or transient retries exhausted: typed failure,
+                        # NO retry classification, NO destination switch.
+                        self.mark_dead(provider)
+                        self.health.record_failure(provider.name, f"HTTP{status}")
+                        self._record_attempt(provider, task, "rejected",
+                                             time.perf_counter() - t0, f"HTTP{status}", model)
+                        raise LLMError(
+                            f"{provider.name} rejected the request (HTTP {status})"
+                        ) from exc
+                    except urllib.error.URLError as exc:
+                        # Connection-level failure: generation never started, so a
+                        # compatible next provider is a safe retry under routing policy
+                        # (RF-11 failover; RF-12 keeps this split: only pre-body
+                        # connection failures may fail over). NOTE: break the retry
+                        # loop here — `continue` would re-POST the SAME provider.
+                        self.mark_dead(provider)
+                        self.health.record_failure(provider.name, type(exc).__name__)
+                        self._record_attempt(provider, task, "unreachable",
+                                             time.perf_counter() - t0, type(exc).__name__, model)
+                        last_error = exc
+                        unreachable = True
+                        break
+                    except (OSError, http.client.HTTPException) as exc:
+                        # Ambiguous: the body may already have been processed. Never
+                        # switch destination or replay (RF-12) — surface a typed failure.
+                        self.mark_dead(provider)
+                        self.health.record_failure(provider.name, type(exc).__name__)
+                        self._record_attempt(provider, task, "ambiguous_failure",
+                                             time.perf_counter() - t0, type(exc).__name__, model)
+                        raise LLMError(f"{provider.name} request failed ({type(exc).__name__})") from exc
+                if unreachable:
+                    continue  # next candidate provider (routing-policy failover)
                 elapsed = time.perf_counter() - t0
                 self.health.record_success(provider.name, elapsed, model_ok=True)
                 self._record_attempt(provider, task, "ok", elapsed, model=model)
@@ -620,6 +722,11 @@ class LLM:
         attempts: int = 3,
         temperature: float = 0.1,
         max_tokens: int = 4096,
+        schema: dict | None = None,
+        deadline_s: float | None = None,
+        cache=None,
+        cache_key: str | None = None,
+        cancel_event=None,
     ):
         """Chat, then extract + validate JSON. On failure, tell the model why.
 
@@ -628,17 +735,64 @@ class LLM:
         problem, not a bad answer, so the budget is doubled and retried once
         before any of the JSON-repair machinery is involved — telling the user
         to "increase max_tokens" would make them edit code to use the app.
+
+        RF-12 bounded recovery:
+        * ``schema`` enables structured output ONLY when the selected provider
+          declares ``capabilities["structured_output"]``; otherwise the robust
+          extract_json path is used (never eval/exec of returned content).
+        * ``deadline_s`` caps total wall time for the whole recovery loop;
+          ``cancel_event`` aborts immediately between attempts.
+        * ``cache`` + ``cache_key`` (see :func:`stage_identity`) cache only
+          VALIDATED complete results; corrupt cache files are regenerated.
+        * Exhaustion raises :class:`LLMRecoveryError` with a typed reason:
+          ``attempts_exhausted``, ``wall_time_exhausted``, ``budget_exhausted``
+          or ``cancelled``. Definitive provider failures (auth, model
+          incompatible, policy) propagate as-is and are never retried.
         """
+        deadline = time.monotonic() + deadline_s if deadline_s else None
+        budget_exhausted = False
         last_error = ""
         convo = list(messages)
+
+        cache_path = None
+        cached = None
+        if cache is not None and cache_key:
+            cache_path = Path(cache.root) / "llm" / f"{cache_key}.json"
+            if cache_path.exists():
+                try:
+                    cached = json.loads(cache_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    cached = None  # corrupt/partial: regenerate, never trust
+                if cached is not None:
+                    if validate is None:
+                        return cached
+                    try:
+                        return validate(cached)
+                    except Exception:
+                        cached = None  # stale against a new validator: regenerate
+
         for i in range(attempts):
+            if deadline is not None and time.monotonic() > deadline:
+                raise LLMRecoveryError("wall_time_exhausted", last_error)
+            if cancel_event is not None and cancel_event.is_set():
+                raise LLMRecoveryError("cancelled", last_error)
+            response_format = None
+            if schema is not None and self._supports_structured():
+                response_format = {"type": "json_schema", "json_schema": schema}
             try:
-                res = self.chat(convo, temperature=temperature, max_tokens=max_tokens)
+                res = self.chat(convo, temperature=temperature, max_tokens=max_tokens,
+                                response_format=response_format, cancel_event=cancel_event)
             except LLMError as exc:
-                if "whole budget thinking" in str(exc) and max_tokens < 32768:
-                    max_tokens = min(max_tokens * 2, 32768)
+                if "whole budget thinking" in str(exc) and max_tokens < _MAX_TOKEN_CEILING:
+                    max_tokens = min(max_tokens * 2, _MAX_TOKEN_CEILING)
                     _log(f"model only reasoned (no content); retrying with max_tokens={max_tokens}")
                     continue
+                if max_tokens >= _MAX_TOKEN_CEILING:
+                    # Budget ceiling reached: this is a bounded-budget failure,
+                    # not a malformed answer — typed and terminal.
+                    budget_exhausted = True
+                    last_error = str(exc)
+                    break
                 raise
             try:
                 obj = extract_json(res.text)
@@ -646,23 +800,40 @@ class LLM:
                 last_error = str(exc)
                 # A reply cut off by max_tokens is not a bad answer, it is an
                 # unfinished one: retry with a bigger budget instead of asking
-                # the model to "correct" JSON that was never malformed. A real
-                # run wasted a ~2 minute generation this way and surfaced the
-                # useless "rejected JSON → no parseable JSON in 491 chars".
-                if res.finish_reason == "length" and max_tokens < 32768:
-                    max_tokens = min(max_tokens * 2, 32768)
-                    _log(
-                        "reply truncated at max_tokens; retrying with "
-                        f"max_tokens={max_tokens}"
-                    )
-                    continue
+                # the model to "correct" JSON that was never malformed.
+                if res.finish_reason == "length":
+                    # A reply cut off by max_tokens is not a bad answer, it is an
+                    # unfinished one: retry with a bigger budget instead of asking
+                    # the model to "correct" JSON that was never malformed. At the
+                    # ceiling the budget itself is the failure — typed and terminal.
+                    if max_tokens < _MAX_TOKEN_CEILING:
+                        max_tokens = min(max_tokens * 2, _MAX_TOKEN_CEILING)
+                        _log(
+                            "reply truncated at max_tokens; retrying with "
+                            f"max_tokens={max_tokens}"
+                        )
+                        continue
+                    budget_exhausted = True
+                    break
             else:
                 if validate is None:
+                    if cache_path is not None:
+                        try:
+                            cache.write_atomic_text(cache_path, json.dumps(obj))
+                        except OSError as exc:
+                            _log(f"cache write failed ({type(exc).__name__}); continuing without")
                     return obj
                 try:
-                    return validate(obj)
-                except Exception as exc:  # schema violation
+                    result = validate(obj)
+                except Exception as exc:  # schema violation / semantic invalidity
                     last_error = f"{type(exc).__name__}: {exc}"
+                else:
+                    if cache_path is not None:
+                        try:
+                            cache.write_atomic_text(cache_path, json.dumps(obj))
+                        except OSError as exc:
+                            _log(f"cache write failed ({type(exc).__name__}); continuing without")
+                    return result
             _log(f"attempt {i + 1}/{attempts} rejected JSON → {last_error[:300]}")
             convo = list(messages) + [
                 {"role": "assistant", "content": res.text[:4000]},
@@ -675,7 +846,18 @@ class LLM:
                     ),
                 },
             ]
-        raise LLMError(f"could not obtain valid JSON after {attempts} attempts: {last_error}")
+        reason = "budget_exhausted" if budget_exhausted else "attempts_exhausted"
+        raise LLMRecoveryError(reason, last_error)
+
+    def _supports_structured(self) -> bool:
+        """True only when a configured provider declares schema support (RF-12).
+
+        'Not established' is never 'supported': without an explicit
+        ``capabilities['structured_output'] = true`` the robust extraction path
+        is used instead of ``response_format``.
+        """
+        self._ensure_providers()
+        return any(bool(p.capabilities.get("structured_output")) for p in self.providers)
 
 
 # --------------------------------------------------------------------------

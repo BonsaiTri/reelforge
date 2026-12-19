@@ -170,6 +170,10 @@ def llm_providers() -> list[dict]:
         cap = spec.get("max_concurrency")
         if isinstance(cap, int) and cap > 0:
             entry["max_concurrency"] = cap
+        caps = spec.get("capabilities")
+        if isinstance(caps, dict):
+            # RF-12: owner-declared provider capabilities (e.g. structured_output)
+            entry["capabilities"] = {str(k): bool(v) for k, v in caps.items()}
         if entry["base_url"]:
             out.append(entry)
     for spec in DEFAULT_LLM_PROVIDERS:

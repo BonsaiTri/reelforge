@@ -35,7 +35,7 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 | RF-09 Scheduler + retention | P1 | DONE | bounded per-class FIFO lanes (cpu/asr/align/llm/tts/render/encoder/io) with queue limits, cancel-aware waits, memory ceiling, labelled metrics; cache retention (size cap + free floor + age window, LRU eviction, pins, quarantine/bookkeeping never evicted) ON by default via owner env; wired config/pipeline/CLI (`rf cache [--dry-run]`); 26 unit + 2 integration tests; full suite 742 passed |
 | RF-10 Benchmarks | P1 | DONE | `reelforge/bench.py` (B1–B9 workloads, isolated cold/warm cache roots, machine report, JSON/CSV/MD writers, `stage_times` in job manifests); CLI `reelforge bench --workloads --samples --out --label [--live]`; 15 unit + 1 integration test; baseline recorded 2026-12-19 (docs/implementation/benchmarks/baseline-2026-12-19/); suite 785 passed |
 | RF-11 Multi-provider config/routing | P1 | DONE | provider roles + per-provider concurrency permits; circuit breaker (closed/open/half-open, threshold 3, cooldown 60s, single-flight probes); owner-configurable `providers` list in llm.json; conservative defaults (primary_only, cloud fallback explicit-only via `REELFORGE_ALLOW_CLOUD_FALLBACK`); sanitized origins/attempt records in job manifests (`llm_attempts`, bounded 20); doctor reports origins+roles; 24 routing tests + updated discovery test; suite 785 passed. Endpoint probe 2026-12-19: primary `192.168.68.100:8080/v1` reachable (model `qwen4-35b-a3b-gsq-rco-iq3_xxs`, 131072 ctx); secondary `100.91.60.109:8080` UNREACHABLE; Ming `192.168.68.102:8765` UNREACHABLE from this machine — production code carries no hardcoded addresses (owner config only) |
-| RF-12 Structured responses + recovery | P1 | PENDING | |
+| RF-12 Structured responses + recovery | P1 | DONE | `LLMRecoveryError` typed reasons (attempts/wall-time/budget/cancelled); HTTPError caught BEFORE URLError — 4xx/5xx now definitive (bounded same-provider retry w/ backoff+jitter for 408/425/429/5xx only), never a failover candidate; ambiguous mid-body failures never replayed; structured `response_format` only when provider declares `capabilities.structured_output`; wall-time deadline + cancel_event between attempts; token-budget ceiling typed; `stage_identity()` cache digests (private, validated-complete-only, corrupt→regenerate); 20 recovery tests; suite 805 passed. See rf12-design.md §4 for deferred items (mid-stream cancel, director cache adoption) |
 | RF-13 Context-aware transcript planning | P1 | PENDING | |
 | RF-14 Ming audio-return + voice fidelity | P1 | PENDING | remote Ming unreachable from this machine → end-to-end remote validation BLOCKED pending owner/network access |
 | RF-15 Editorial QA + scene repair | P1 | PENDING | |
@@ -490,3 +490,56 @@ Design spike: `docs/implementation/rf11-design.md`.
   `100.91.60.109:8080` and Ming `192.168.68.102:8765` were UNREACHABLE from this
   machine at probe time (2026-12-19), so multi-provider failover is verified with
   injected stubs only.
+
+---
+
+## RF-12 — Structured responses, bounded recovery, cache identity — DONE (2026-12-19)
+
+Design: `docs/implementation/rf12-design.md`.
+
+**Changes**
+- `reelforge/engine/llm.py`:
+  - `LLMRecoveryError(LLMError)` — typed `reason` (attempts_exhausted /
+    wall_time_exhausted / budget_exhausted / cancelled) + sanitized detail.
+  - `chat(..., response_format=..., cancel_event=...)`; POST wrapped in a
+    bounded retry loop: `HTTPError` caught FIRST (subclasses URLError — the
+    RF-11 misclassification that let 4xx fail over is fixed); transient
+    {408,425,429,500,502,503,504} → ≤2 same-provider retries, exponential
+    backoff (0.5 s base) + ≤0.25 s jitter, cancel-aware; other statuses →
+    definitive `rejected the request (HTTP n)` with NO destination switch;
+    URLError → unchanged RF-11 failover; OSError/HTTPException mid-body →
+    typed ambiguous failure, never replayed.
+  - `json(..., schema=..., deadline_s=..., cache=..., cache_key=...,
+    cancel_event=...)`: structured `response_format` only when provider
+    declares `capabilities["structured_output"]` (`_supports_structured()`);
+    wall-time + cancellation checks between attempts; budget ceiling 32768
+    typed as `budget_exhausted`; exhaustion raises `LLMRecoveryError`
+    (subclass of LLMError — all existing handlers keep working).
+  - `stage_identity(*parts)` — sha256 digest (provider/model/prompt/schema/
+    context); cache files under `cache.root/"llm"/<key>.json`; only validated
+    complete results written; corrupt files regenerated; write failure never
+    breaks generation; digests never contain prompts/transcripts.
+- `reelforge/config.py`: owner `providers` entries may declare `capabilities`
+  dict (normalized to bools).
+
+**Evidence**
+- `tests/unit/test_llm_recovery.py` — 20 tests (spec list: valid JSON, fenced/
+  trailing text, malformed exhaustion, validator-class propagation, malicious
+  content never executed, 401 no-retry/no-failover, 429 bounded retry, 503
+  budget bound, ambiguous single-POST, URLError failover regression, cancel
+  before request + in loop, wall-time, budget ceiling, structured gate,
+  cache roundtrip/corruption/no-cache-on-failure, identity determinism +
+  privacy, cache write failure tolerance).
+- Full suite: **805 passed, 3 skipped** (87 s), no regressions in RF-11
+  routing tests.
+- SSE strictness (openai_stream) unchanged and still covered by
+  `tests/unit/test_openai_stream.py`; partial streams never accepted.
+
+**Not covered (recorded, not silently dropped)**
+- Mid-stream cancellation of an in-flight SSE read is bounded by the request
+  timeout, not instant (urlopen blocking read); cancel surfaces owned here are
+  the scheduler lane permit and between-attempt checks.
+- No owner provider declares `structured_output` yet → structured mode is
+  dormant until the owner establishes the capability (spec-correct).
+- Director/pipeline stage-cache adoption of `stage_identity` deferred to RF-13
+  integration (mechanism + tests exist).
