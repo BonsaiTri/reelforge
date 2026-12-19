@@ -19,7 +19,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..format import Format
-from .llm import LLM
+from .context import ContextBudget, build_budget, chunk_transcript
+from .llm import LLM, stage_identity
 from .transcribe import Transcript
 from .trim import Span, speech_ratio
 
@@ -33,6 +34,9 @@ class Block:
     end: float
     lines: tuple[tuple[float, float, str], ...] = ()   # (start, end, text)
     speech: float = 0.0
+    #: RF-13: tail of the previous chunk — background context for reference
+    #: resolution only; segments may NEVER be selected from these timestamps.
+    context: tuple[tuple[float, float, str], ...] = ()
 
     @property
     def duration(self) -> float:
@@ -119,9 +123,39 @@ def timed_lines(transcript: Transcript, start: float, end: float, max_words: int
     return lines
 
 
-def make_blocks(transcript: Transcript, duration: float, block_seconds: float) -> list[Block]:
+def make_blocks(
+    transcript: Transcript,
+    duration: float,
+    block_seconds: float,
+    *,
+    budget: ContextBudget | None = None,
+    overlap_s: float = 10.0,
+    turns: list[dict] | None = None,
+) -> list[Block]:
     if block_seconds <= 0:
         block_seconds = max(60.0, duration)
+    if budget is not None:
+        # RF-13: budget-aware chunking — token-capped pieces split at word
+        # boundaries, overlap context lines, speaker-turn preference. Stable
+        # source IDs come from Chunk.id (index + absolute range).
+        chunks = chunk_transcript(
+            transcript,
+            budget=budget,
+            block_seconds=block_seconds,
+            overlap_s=overlap_s,
+            turns=turns,
+        )
+        return [
+            Block(
+                index=c.index,
+                start=c.start,
+                end=c.end,
+                lines=c.lines,
+                context=c.context,
+                speech=speech_ratio(transcript.words, c.start, c.end),
+            )
+            for c in chunks
+        ]
     blocks: list[Block] = []
     t = 0.0
     i = 0
@@ -188,6 +222,7 @@ def plan_block(
     retain: float = 0.75,
     signals=None,
     content_type: str = "general",
+    cache=None,
 ) -> BlockPlan:
     if not block.lines:
         # No speech at all: in cut-list mode keep it (B-roll and gameplay are valid),
@@ -203,11 +238,20 @@ def plan_block(
     hint_line = (
         "\nPeaks (seconds, kind): " + ", ".join(f"{t:.1f} {k}" for t, k in hints) if hints else ""
     )
+    context_part = ""
+    if block.context:
+        # RF-13: previous-chunk tail, explicitly NOT selectable.
+        ctx_lines = "\n".join(f"{a:.1f}-{b:.1f}: {text}" for a, b, text in block.context)
+        context_part = (
+            "\n\nBackground from the previous section (context only — NEVER select "
+            "segments from these timestamps):\n" + ctx_lines
+        )
     user = (
         f"Section: {block.start:.1f}s - {block.end:.1f}s "
         f"({block.duration:.0f}s, speech coverage {block.speech * 100:.0f}%)\n"
         f"{hint_line}\n\n"
-        f"{_fmt_lines(block)}\n\nReturn the JSON."
+        f"{_fmt_lines(block)}\n"
+        f"{context_part}\n\nReturn the JSON."
     )
     system = _BLOCK_SYSTEM.format(
         retain=retain * 100, ct=content_type, ct_note=notes.get(content_type, "")
@@ -231,13 +275,31 @@ def plan_block(
              "why": str(s.get("why") or "")[:200]}
             for s in obj["segments"]
         ]
+        # RF-13 deterministic hygiene: a model that repeats a segment must not
+        # get it twice. Sort chronologically, drop duplicates after clamping.
+        obj["segments"].sort(key=lambda s: (s["start"], s["end"]))
+        deduped, seen = [], set()
+        for s in obj["segments"]:
+            key = (round(s["start"], 2), round(s["end"], 2))
+            if key not in seen:
+                seen.add(key)
+                deduped.append(s)
+        obj["segments"] = deduped
         return obj
 
     try:
+        # RF-13: validated block plans are cacheable — the prompt fully
+        # determines the result (chunk timestamps, lines, context, hints).
+        cache_key = (
+            stage_identity("outline.plan_block", system, user, retain, content_type)
+            if cache is not None else None
+        )
         obj = llm.json(
             [{"role": "system", "content": system}, {"role": "user", "content": user}],
             validate=validate,
             attempts=2,
+            cache=cache,
+            cache_key=cache_key,
         )
     except Exception as exc:
         # Keep the footage. A failed plan must not delete content.
@@ -354,8 +416,15 @@ def plan(
     retain: float = 0.75,
     signals=None,
     content_type: str = "general",
+    budget: ContextBudget | None = None,
+    turns: list[dict] | None = None,
+    cache=None,
 ) -> tuple[list[BlockPlan], list[Chapter]]:
-    blocks = make_blocks(transcript, duration, fmt.block_seconds)
+    if budget is None:
+        # RF-13: resolve the real context capacity once per planning run.
+        providers = getattr(llm, "providers", None) or []
+        budget = build_budget(llm, providers[0] if providers else None)
+    blocks = make_blocks(transcript, duration, fmt.block_seconds, budget=budget, turns=turns)
     if not blocks:
         # make_blocks yields nothing below ~2s; failing deep in the assembly
         # with "no retained footage" would point at the wrong cause.
@@ -366,7 +435,8 @@ def plan(
 
     def work(b: Block) -> BlockPlan:
         nonlocal done
-        p = plan_block(llm, b, fmt, retain=retain, signals=signals, content_type=content_type)
+        p = plan_block(llm, b, fmt, retain=retain, signals=signals, content_type=content_type,
+                       cache=cache)
         done += 1
         if progress:
             progress(done, len(blocks), b, p)

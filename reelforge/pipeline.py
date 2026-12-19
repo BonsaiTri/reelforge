@@ -928,6 +928,7 @@ def run_short(
                 output={"aspect": aspect, "width": out_w, "height": out_h},
                 extra_instructions=note,
                 verbose=not quiet,
+                cache=cache,
             )
             job.stage_done("plan")
             cancel.check()
@@ -1153,6 +1154,7 @@ def run_longform(
                 output={"aspect": aspect, "width": out_w, "height": out_h},
                 extra_instructions=note,
                 verbose=not quiet,
+                cache=cache,
             )
             job.stage_done("plan")
             cancel.check()

@@ -36,7 +36,7 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 | RF-10 Benchmarks | P1 | DONE | `reelforge/bench.py` (B1–B9 workloads, isolated cold/warm cache roots, machine report, JSON/CSV/MD writers, `stage_times` in job manifests); CLI `reelforge bench --workloads --samples --out --label [--live]`; 15 unit + 1 integration test; baseline recorded 2026-12-19 (docs/implementation/benchmarks/baseline-2026-12-19/); suite 785 passed |
 | RF-11 Multi-provider config/routing | P1 | DONE | provider roles + per-provider concurrency permits; circuit breaker (closed/open/half-open, threshold 3, cooldown 60s, single-flight probes); owner-configurable `providers` list in llm.json; conservative defaults (primary_only, cloud fallback explicit-only via `REELFORGE_ALLOW_CLOUD_FALLBACK`); sanitized origins/attempt records in job manifests (`llm_attempts`, bounded 20); doctor reports origins+roles; 24 routing tests + updated discovery test; suite 785 passed. Endpoint probe 2026-12-19: primary `192.168.68.100:8080/v1` reachable (model `qwen4-35b-a3b-gsq-rco-iq3_xxs`, 131072 ctx); secondary `100.91.60.109:8080` UNREACHABLE; Ming `192.168.68.102:8765` UNREACHABLE from this machine — production code carries no hardcoded addresses (owner config only) |
 | RF-12 Structured responses + recovery | P1 | DONE | `LLMRecoveryError` typed reasons (attempts/wall-time/budget/cancelled); HTTPError caught BEFORE URLError — 4xx/5xx now definitive (bounded same-provider retry w/ backoff+jitter for 408/425/429/5xx only), never a failover candidate; ambiguous mid-body failures never replayed; structured `response_format` only when provider declares `capabilities.structured_output`; wall-time deadline + cancel_event between attempts; token-budget ceiling typed; `stage_identity()` cache digests (private, validated-complete-only, corrupt→regenerate); 20 recovery tests; suite 805 passed. See rf12-design.md §4 for deferred items (mid-stream cancel, director cache adoption) |
-| RF-13 Context-aware transcript planning | P1 | PENDING | |
+| RF-13 Context-aware transcript planning | P1 | DONE | new `engine/context.py`: conservative token estimation (CJK-aware), capacity resolution (probe `/models` → provider `context_tokens` → env `REELFORGE_MODEL_CONTEXT` → 8192 default; 10% margin probed / 25% configured), budget-sized chunking with speaker-turn boundary preference + overlap context (never selectable), deterministic span dedupe; budget-aware `make_blocks` (legacy path preserved), `Block.context`, post-clamp sort+dedupe in `plan_block`, `_fit_prompt` (quote shortening then lowest-score drops, floor 5), `_editorial_review` (secondary provider, `task="review"`, deterministic window [min_total×0.8, max_total×1.15] + ≤half-clips cut authority — single provider = unchanged behavior), RF-12 `stage_identity` cache adoption for plan_short/plan_block (validated-hit skips provider call; pipeline passes cache); 25 tests incl. end-to-end cache-hit; suite 830 passed. Diarization turns not yet wired into pipeline plan calls (recorded); selection-quality benchmark comparison UNMEASURED — no authorized long-form benchmark source on this machine |
 | RF-14 Ming audio-return + voice fidelity | P1 | PENDING | remote Ming unreachable from this machine → end-to-end remote validation BLOCKED pending owner/network access |
 | RF-15 Editorial QA + scene repair | P1 | PENDING | |
 | RF-16 Technical QA + artifact gate | P1 | PENDING | |
@@ -542,4 +542,86 @@ Design: `docs/implementation/rf12-design.md`.
 - No owner provider declares `structured_output` yet → structured mode is
   dormant until the owner establishes the capability (spec-correct).
 - Director/pipeline stage-cache adoption of `stage_identity` deferred to RF-13
-  integration (mechanism + tests exist).
+  integration (mechanism + tests exist) — COMPLETED in RF-13 (see RF-13 section).
+
+## RF-13 — Context-aware transcript planning — DONE (2026-12-19)
+
+Design: this section (no separate rf13-design.md; the ledger is the record).
+
+**Changes**
+- NEW `reelforge/engine/context.py`:
+  - `estimate_tokens(text)` — conservative: CJK chars ≈ 1 token each,
+    non-CJK ≈ ceil(chars/3), floor ceil(words×1.3); never under-counts.
+  - `ContextBudget(context_tokens, reserved_response=1024,
+    prompt_overhead=512, safety_margin)`; `input_tokens` = what the prompt
+    may use (floor 256). Capacity is RESOLVED, never assumed:
+    `resolve_context_capacity` probes the provider's `/models` (scanning
+    context_length / n_ctx / max_context_length / max_input_tokens / ctx_len
+    in data entries) → provider `context_tokens` → env
+    `REELFORGE_MODEL_CONTEXT` → 8192 default. Margins: 10% when probed (the
+    endpoint states its own real capacity), 25% when configured/default.
+  - `chunk_transcript(transcript, budget, block_seconds, overlap_s, turns)`
+    — word-timestamp windows split by sentence (16-word cap), recursively
+    halved at word boundaries until the token estimate fits; speaker-turn
+    starts inside the tail quarter close the window early (grace = min(30s,
+    block×0.25)) so cuts land on natural speech boundaries; overlap context
+    = previous chunk's tail lines, explicitly non-selectable; `Chunk.id`
+    stable (`index-start-end`), absolute source ranges never rebased.
+  - `_speaker_changes` counts real switches inside a window, never
+    fabricates; `dedupe_spans` sorts chronologically and drops exact
+    duplicates and contained spans (tol 0.05s) — order-independent.
+- `reelforge/engine/llm.py`: `Provider.context_tokens` field; `json(...,
+  task="generate", attempt_provider=None)` so reviews can pin the secondary.
+- `reelforge/config.py`: owner provider entries may declare `context_tokens`.
+- `reelforge/engine/outline.py`: budget-aware `make_blocks` (chunk path; legacy
+  windowing preserved when no budget), `Block.context`, plan_block prompt gains
+  a context-only background section, post-clamp sort+dedupe of returned
+  segments, `cache=` adoption via `stage_identity("outline.plan_block", …)`;
+  `plan(..., budget, turns, cache)` resolves the budget once per run.
+- `reelforge/engine/director.py`: `_fit_prompt` — on budget pressure quotes
+  shorten 220→80 chars, then lowest-scoring candidates are dropped one at a
+  time (floor 5); the drop count is logged. `_editorial_review` — optional
+  independent review pinned to the SECOND provider (`task="review"`); the cut
+  list is advisory only: ≤ half the clips, in-range indices, and the result
+  must stay within [min_total×0.8, max_total×1.15] or it is rejected;
+  single-provider setups keep working unchanged (review skipped). Longform
+  merges deduped spans before `_merge_close` (dedupe-then-merge, not
+  merge-then-dedupe). `plan_short`/`plan_longform` accept `cache=` and pass
+  `stage_identity` keys; validate() re-injects source/mode/output on every
+  cache hit, so a different output spec never reuses stale fields.
+- `reelforge/pipeline.py`: passes `cache=cache` into both plan calls (RF-12
+  deferral closed).
+
+**Evidence**
+- `tests/unit/test_context_planning.py` — 25 tests: estimator conservatism
+  (CJK, word floor, monotone), budget arithmetic + floor, all capacity
+  spellings (0/True rejected), probe-wins + probe-failure fallback,
+  precedence (probe > configured > env > default), margin split, chunks fit
+  budget (incl. 2000-word input ≥ 15 chunks), overlap context non-selectable
+  + range-disjoint, timestamp ordering + stable ids, speaker boundary
+  preference (no turn cut mid-chunk; `_speaker_changes` unit checks), missing
+  words, very short/empty/sub-second, dedupe determinism, budget-vs-legacy
+  blocks, duplicate-segment hygiene, `_fit_prompt` drop/floor/kept-scores,
+  review applied/rejected/skipped/failed, and cache adoption: end-to-end
+  validated cache hit skips the second provider call (real `llm.json` +
+  stubbed transport), deterministic 64-hex identity, note-sensitive keys,
+  per-block keys in `plan`.
+- Full suite: **830 passed, 3 skipped** (84 s), no regressions.
+- Context usage: measured via resolution (probed endpoint reports its real
+  capacity; budgets derived from it, not from config assumptions). Provider
+  requests: job manifests record LLM attempts (RF-11 `llm_attempts`); review
+  calls are attributed to the secondary provider in tests.
+
+**Not covered (recorded, not silently dropped)**
+- Diarization turns are accepted by chunking (`turns=`) but the pipeline does
+  not yet pass diarization output into plan calls — natural integration point
+  is RF-15 editorial QA; recorded here so it is not silently dropped.
+- `plan_chapters` is not cached: one compact reduce call derived entirely from
+  cached block plans; caching it would add disk churn for a cheap call.
+- Selection-quality comparison against real authorized benchmarks: UNMEASURED
+  — this machine has no authorized long-form benchmark source; deterministic
+  tests cover ordering/dedupe/bounds, and the RF-10 bench suite covers
+  timing. Subjective quality claims are withheld (spec: evaluation evidence
+  required, not additional LLM calls).
+- Timeline adherence remains enforced by RF-02 duration checks + RF-05 QA
+  gates (unchanged, still authoritative).

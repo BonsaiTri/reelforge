@@ -174,6 +174,11 @@ def llm_providers() -> list[dict]:
         if isinstance(caps, dict):
             # RF-12: owner-declared provider capabilities (e.g. structured_output)
             entry["capabilities"] = {str(k): bool(v) for k, v in caps.items()}
+        ctx = spec.get("context_tokens")
+        if isinstance(ctx, int) and ctx > 0:
+            # RF-13: owner-declared context capacity; treated as an assumption
+            # (larger safety margin) unless a live probe reports the real value.
+            entry["context_tokens"] = ctx
         if entry["base_url"]:
             out.append(entry)
     for spec in DEFAULT_LLM_PROVIDERS:

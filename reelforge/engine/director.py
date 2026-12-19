@@ -18,7 +18,8 @@ from pathlib import Path
 
 from ..edl import Clip, Edl, Section, from_obj
 from ..format import Format
-from .llm import LLM
+from .context import ContextBudget, build_budget, dedupe_spans, estimate_tokens
+from .llm import LLM, stage_identity
 from . import outline as outline_mod
 from . import trim as trim_mod
 from .candidates import Candidate
@@ -51,10 +52,10 @@ Return ONLY JSON, exactly this schema:
 # --------------------------------------------------------------------------
 # shared helpers
 # --------------------------------------------------------------------------
-def _candidate_lines(candidates: list[Candidate]) -> str:
+def _candidate_lines(candidates: list[Candidate], quote_limit: int = 220) -> str:
     lines = []
     for i, c in enumerate(candidates, 1):
-        quote = " ".join(c.text.split())[:220]
+        quote = " ".join(c.text.split())[:quote_limit]
         f = c.features
         lines.append(
             f"[{i}] {c.start:.1f}s-{c.end:.1f}s ({c.duration:.1f}s) score={c.score:+.2f} "
@@ -103,6 +104,127 @@ def _merge_close(
 # --------------------------------------------------------------------------
 # short: narrative selection
 # --------------------------------------------------------------------------
+def _fit_prompt(
+    system: str,
+    head: str,
+    tail: str,
+    candidates: list[Candidate],
+    max_tokens: int,
+) -> tuple[str, list[Candidate], int, int]:
+    """Deterministically shrink the candidate listing until the prompt fits
+    (RF-13). Quotes shorten first (220 → 80 chars); then the lowest-scoring
+    candidates are dropped one at a time, floor of 5 (the format's min_clips).
+    Never raises: if even the floor does not fit, the prompt goes as-is and
+    the provider's own context limit is the final authority."""
+    quote_limit = 220
+    pool = list(candidates)
+    dropped = 0
+    user = head + _candidate_lines(pool, quote_limit) + tail
+    while estimate_tokens(system) + estimate_tokens(user) > max_tokens:
+        if quote_limit > 80:
+            quote_limit -= 40
+            user = head + _candidate_lines(pool, quote_limit) + tail
+            continue
+        if len(pool) > 5:
+            pool.sort(key=lambda c: (c.score, c.start))
+            pool = pool[1:]  # drop the single lowest-scoring candidate
+            dropped += 1
+            user = head + _candidate_lines(pool, quote_limit) + tail
+            continue
+        break
+    return user, pool, dropped, quote_limit
+
+
+_REVIEW_SYSTEM = """You are an independent editorial reviewer for one short-form \
+video edit. You receive the FINAL clip list (index, timestamps, quote). Flag \
+clips that should be CUT: repetition, dead air, weak payoff, off-topic, or a \
+beat that does not land.
+
+Return ONLY JSON: {"cut": [clip indices to cut], "reason": "one sentence"}
+- Never add, reorder or retime clips. Only flag indices to cut.
+- An empty cut list is a valid, common answer.
+- Cut at most half the clips."""
+
+
+def _editorial_review(llm: LLM, edl_obj: dict, fmt: Format, verbose: bool = True) -> dict:
+    """Optional independent review pass (RF-13).
+
+    Runs only when at least two providers are eligible for the ``review`` role,
+    so the reviewer is a SECOND provider rather than the planner answering
+    itself. Deterministic checks remain authoritative: cuts are applied only
+    when the edited total stays inside the format's duration window, and any
+    failure or out-of-window result leaves the plan untouched. Prompts are
+    never logged — the LLM records sanitized attempt metadata only.
+    """
+    try:
+        reviewers = llm.route("review")
+    except Exception:
+        return edl_obj
+    if len(reviewers) < 2:
+        return edl_obj  # single provider: keep the working behaviour unchanged
+    secondary = reviewers[-1]
+    clips = edl_obj.get("clips") or []
+    if not clips:
+        return edl_obj
+    listing = "\n".join(
+        f"[{i}] {float(c['start']):.1f}-{float(c['end']):.1f}s: "
+        f"{' '.join(str(c.get('text', '')).split())[:120]}"
+        for i, c in enumerate(clips)
+    )
+
+    def validate(obj: dict) -> dict:
+        cut = obj.get("cut")
+        if not isinstance(cut, list):
+            raise ValueError("'cut' must be an array of clip indices")
+        idxs = []
+        for i in cut:
+            i = int(i)
+            if not (0 <= i < len(clips)):
+                raise ValueError(f"clip index {i} out of range")
+            idxs.append(i)
+        if len(idxs) > len(clips) // 2:
+            raise ValueError("cut list exceeds half the clips; review may not gut the edit")
+        obj["cut"] = sorted(set(idxs))
+        return obj
+
+    try:
+        obj = llm.json(
+            [
+                {"role": "system", "content": _REVIEW_SYSTEM},
+                {"role": "user", "content": f"Final clips:\n{listing}\n\nReturn the JSON."},
+            ],
+            validate=validate,
+            attempts=2,
+            task="review",
+            attempt_provider=secondary,
+        )
+    except Exception as exc:
+        if verbose:
+            print(f"  [review] skipped ({type(exc).__name__})")
+        return edl_obj
+
+    cut = set(obj.get("cut") or [])
+    if not cut:
+        return edl_obj
+    kept = [c for i, c in enumerate(clips) if i not in cut]
+    if not kept:
+        return edl_obj
+    total = sum(float(c["end"]) - float(c["start"]) for c in kept)
+    lo, hi = fmt.min_total * 0.8, fmt.max_total * 1.15
+    if not (lo <= total <= hi):
+        if verbose:
+            print(
+                f"  [review] {len(cut)} cut(s) rejected: total {total:.0f}s outside "
+                f"{lo:.0f}-{hi:.0f}s"
+            )
+        return edl_obj
+    edl_obj = dict(edl_obj)
+    edl_obj["clips"] = kept
+    if verbose:
+        print(f"  [review] secondary provider cut {len(cut)} clip(s); total {total:.0f}s")
+    return edl_obj
+
+
 def plan_short(
     *,
     media,
@@ -113,6 +235,8 @@ def plan_short(
     output: dict | None = None,
     extra_instructions: str = "",
     verbose: bool = True,
+    budget: ContextBudget | None = None,
+    cache=None,
 ) -> Edl:
     if not candidates:
         raise ValueError("no candidate windows to choose from")
@@ -124,15 +248,28 @@ def plan_short(
         max_total=f"{fmt.max_total:.0f}",
         target=f"{fmt.target:.0f}",
     )
-    user = (
+    head = (
         f"Source: {media.width}x{media.height}, {media.duration:.0f}s total, "
         f"{transcript.language}, {len(transcript.words)} words transcribed.\n\n"
         f"Candidate windows (ranked by signal; order here is not narrative order):\n\n"
-        f"{_candidate_lines(candidates)}\n"
     )
+    tail = "\n"
     if extra_instructions:
-        user += f"\nEditor's note: {extra_instructions}\n"
-    user += "\nReturn the JSON."
+        tail += f"\nEditor's note: {extra_instructions}\n"
+    tail += "\nReturn the JSON."
+
+    if budget is None:
+        # RF-13: never assume the configured context is available.
+        providers = getattr(llm, "providers", None) or []
+        budget = build_budget(llm, providers[0] if providers else None)
+    user, pool, dropped, quote_limit = _fit_prompt(
+        system, head, tail, candidates, budget.input_tokens
+    )
+    if verbose and dropped:
+        print(
+            f"  [plan] context budget ({budget.source}): dropped {dropped} "
+            f"lowest-scoring candidate(s), quotes cut to {quote_limit} chars"
+        )
 
     def validate(obj: dict) -> dict:
         if not isinstance(obj, dict):
@@ -154,7 +291,15 @@ def plan_short(
         [{"role": "system", "content": system}, {"role": "user", "content": user}],
         validate=validate,
         attempts=4,
+        # RF-13: the prompt fully determines the plan; a cache hit skips the
+        # LLM call on identical inputs. validate() re-injects source/mode/output
+        # on every hit, so a different output spec never reuses stale fields.
+        cache=cache,
+        cache_key=(
+            stage_identity("director.plan_short", system, user) if cache is not None else None
+        ),
     )
+    result = _editorial_review(llm, result, fmt, verbose=verbose)
     if verbose:
         print(f"  [llm] hook: {str(result.get('hook', ''))[:70]!r}")
     return from_obj(result)
@@ -176,6 +321,9 @@ def plan_longform(
     verbose: bool = True,
     signals=None,
     content_type: str = "general",
+    budget: ContextBudget | None = None,
+    turns: list[dict] | None = None,
+    cache=None,
 ) -> Edl:
     def progress(done: int, total: int, block, plan) -> None:
         if not verbose:
@@ -198,16 +346,19 @@ def plan_longform(
         retain=retain,
         signals=signals,
         content_type=content_type,
+        budget=budget,
+        turns=turns,
+        cache=cache,
     )
 
-    # Keep-spans in source order.
-    # Keep-spans in source order. Merge close spans first, then split so no
+    # Keep-spans in source order. Dedupe first (RF-13: overlapping chunks can
+    # propose the same span twice), then merge close spans, then split so no
     # clip exceeds the format's max_clip — merging after a bare split would
     # re-fuse the adjacent pieces into the original long span.
     segs: list[Span] = []
     for p in plans:
         segs.extend(p.segments)
-    segs = _merge_close(sorted(segs, key=lambda s: s.start), max_len=fmt.max_clip)
+    segs = _merge_close(dedupe_spans(segs), max_len=fmt.max_clip)
 
     # Remove dead air inside the retained spans (the cheapest quality win there is).
     if fmt.trim_silence and silence:

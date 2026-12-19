@@ -126,6 +126,10 @@ class Provider:
     #: RF-11 established feature flags (streaming/schema/context_budget).
     #: Empty = not established — "not established" is never "supported".
     capabilities: dict = field(default_factory=dict)
+    #: RF-13 owner-declared context capacity (tokens). An assumption, not a
+    #: probe: engine.context.resolve_context_capacity gives declared values a
+    #: larger safety margin than a live /models report. None = not declared.
+    context_tokens: int | None = None
 
     def url(self, path: str) -> str:
         return self.base_url.rstrip("/") + path
@@ -727,6 +731,8 @@ class LLM:
         cache=None,
         cache_key: str | None = None,
         cancel_event=None,
+        task: str = "generate",
+        attempt_provider: Provider | None = None,
     ):
         """Chat, then extract + validate JSON. On failure, tell the model why.
 
@@ -781,7 +787,8 @@ class LLM:
                 response_format = {"type": "json_schema", "json_schema": schema}
             try:
                 res = self.chat(convo, temperature=temperature, max_tokens=max_tokens,
-                                response_format=response_format, cancel_event=cancel_event)
+                                response_format=response_format, cancel_event=cancel_event,
+                                task=task, attempt_provider=attempt_provider)
             except LLMError as exc:
                 if "whole budget thinking" in str(exc) and max_tokens < _MAX_TOKEN_CEILING:
                     max_tokens = min(max_tokens * 2, _MAX_TOKEN_CEILING)
