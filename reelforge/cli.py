@@ -275,6 +275,19 @@ def build_parser() -> argparse.ArgumentParser:
                     help="write the QA report JSON here")
     sq.add_argument("--quiet", action="store_true", help="only the verdict line")
     sq.set_defaults(func="cmd_qa")
+
+    srev = sub.add_parser("review", help="editorial review of a rendered video (advisory; RF-15)")
+    srev.add_argument("file", help="rendered video (must exist when QA mirror is on)")
+    srev.add_argument("--edl", default=None, metavar="PATH",
+                      help="EDL JSON (default: <video-stem>.edl.json beside the video)")
+    srev.add_argument("--report", default=None, metavar="PATH",
+                      help="write the editorial report JSON here (default: <edl-stem>.editorial.json)")
+    srev.add_argument("--llm-url", default=None,
+                      help="OpenAI-compatible endpoint for the model rubric (advisory only)")
+    srev.add_argument("--no-qa", action="store_true",
+                      help="skip the technical QA mirror (runtime dimension = missing evidence)")
+    srev.set_defaults(func="cmd_review")
+
     sd = sub.add_parser("doctor", help="what this install can do, and how to fix gaps")
     sd.add_argument("--json", action="store_true")
     sd.set_defaults(func="cmd_doctor")

@@ -925,6 +925,57 @@ def cmd_qa(args) -> int:
     return 0 if result.ok else 1
 
 
+def cmd_review(args) -> int:
+    """Advisory editorial review of a rendered video (engine.editorial, RF-15).
+
+    Never fails a shipped job: technical QA stays the only hard gate. The
+    runtime dimension is mirrored from the rendered file's actual QA when an
+    EDL is available (or by re-running QA), and the model rubric is advisory.
+    Exit 0 = review completed (verdict printed); 1 = input problem.
+    """
+    from .edl import Edl
+    from .engine import editorial as ed_mod
+    from .engine import qa as qa_mod
+
+    video = Path(args.file).expanduser().resolve()
+    if not video.is_file():
+        print(f"error: no such file: {video}", file=sys.stderr)
+        return 1
+    edl_path = Path(args.edl).expanduser() if args.edl else None
+    if edl_path is None:
+        guess = video.with_name(f"{video.stem}.edl.json")
+        edl_path = guess if guess.is_file() else None
+    if edl_path is None:
+        print("error: no EDL found — pass --edl PATH (or place <video-stem>.edl.json next to the video)",
+              file=sys.stderr)
+        return 1
+    edl = Edl.load(str(edl_path))
+
+    qa_result = None
+    if args.no_qa:
+        print("note: --no-qa — the runtime dimension is reported as missing evidence")
+    else:
+        qa_result = qa_mod.run_qa(video, edl=edl)
+
+    llm = None
+    try:
+        from .engine.llm import LLM
+        llm = LLM(llm_url=args.llm_url, discover=False)
+    except Exception as exc:  # advisory layer must not fail the review
+        print(f"note: model rubric unavailable: {exc}", file=sys.stderr)
+
+    report = ed_mod.run_editorial_review(edl, qa_result=qa_result, llm=llm)
+    out_path = Path(args.report).expanduser() if args.report else None
+    if out_path is None:
+        out_path = edl_path.with_name(edl_path.stem + ".editorial.json")
+    report.save(out_path)
+    for line in report.lines():
+        print(line)
+    print(report.summary())
+    print(f"report: {_rel(out_path)}")
+    return 0
+
+
 # --------------------------------------------------------------------------
 # serve (Phase D) — loopback-only job API
 # --------------------------------------------------------------------------

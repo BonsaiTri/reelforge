@@ -348,6 +348,12 @@ class FeatureSettings:
     cache_max_bytes: int | None = 8 * (1 << 30)
     cache_free_floor_bytes: int | None = 2 * (1 << 30)
     cache_retention_days: int | None = 30
+    # RF-15 editorial QA: advisory review after the technical QA gate. The
+    # review never flips ship/no-ship; repair is opt-in and bounded.
+    editorial_review: bool = True
+    repair_enabled: bool = False
+    repair_attempts: int = 1
+    repair_budget_s: float = 300.0
 
     def scheduler_limits(self) -> dict[str, int]:
         """Non-None per-class scheduler limits (engine defaults fill gaps)."""
@@ -390,6 +396,14 @@ class FeatureSettings:
             value = raw(field, env)
             if value is None:
                 return False
+            if isinstance(value, bool):
+                return value
+            return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+        def bool_default(field: str, env: str | None, default: bool) -> bool:
+            value = raw(field, env)
+            if value is None:
+                return default
             if isinstance(value, bool):
                 return value
             return str(value).strip().lower() in {"1", "true", "yes", "on"}
@@ -450,6 +464,10 @@ class FeatureSettings:
             cache_max_bytes=optional_int("cache_max_bytes", "REELFORGE_CACHE_MAX_BYTES", 8 * (1 << 30)),
             cache_free_floor_bytes=optional_int("cache_free_floor_bytes", "REELFORGE_CACHE_FREE_FLOOR_BYTES", 2 * (1 << 30)),
             cache_retention_days=optional_int("cache_retention_days", "REELFORGE_CACHE_RETENTION_DAYS", 30),
+            editorial_review=bool_default("editorial_review", "REELFORGE_EDITORIAL_REVIEW", True),
+            repair_enabled=boolean("repair_enabled", "REELFORGE_REPAIR"),
+            repair_attempts=number("repair_attempts", 1, int, "REELFORGE_REPAIR_ATTEMPTS"),
+            repair_budget_s=number("repair_budget_s", 300.0, float, "REELFORGE_REPAIR_BUDGET_S"),
         )
 
     def needs_fine_alignment(self) -> bool:

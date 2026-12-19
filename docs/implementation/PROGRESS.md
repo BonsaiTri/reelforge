@@ -38,7 +38,7 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 | RF-12 Structured responses + recovery | P1 | DONE | `LLMRecoveryError` typed reasons (attempts/wall-time/budget/cancelled); HTTPError caught BEFORE URLError — 4xx/5xx now definitive (bounded same-provider retry w/ backoff+jitter for 408/425/429/5xx only), never a failover candidate; ambiguous mid-body failures never replayed; structured `response_format` only when provider declares `capabilities.structured_output`; wall-time deadline + cancel_event between attempts; token-budget ceiling typed; `stage_identity()` cache digests (private, validated-complete-only, corrupt→regenerate); 20 recovery tests; suite 805 passed. See rf12-design.md §4 for deferred items (mid-stream cancel, director cache adoption) |
 | RF-13 Context-aware transcript planning | P1 | DONE | new `engine/context.py`: conservative token estimation (CJK-aware), capacity resolution (probe `/models` → provider `context_tokens` → env `REELFORGE_MODEL_CONTEXT` → 8192 default; 10% margin probed / 25% configured), budget-sized chunking with speaker-turn boundary preference + overlap context (never selectable), deterministic span dedupe; budget-aware `make_blocks` (legacy path preserved), `Block.context`, post-clamp sort+dedupe in `plan_block`, `_fit_prompt` (quote shortening then lowest-score drops, floor 5), `_editorial_review` (secondary provider, `task="review"`, deterministic window [min_total×0.8, max_total×1.15] + ≤half-clips cut authority — single provider = unchanged behavior), RF-12 `stage_identity` cache adoption for plan_short/plan_block (validated-hit skips provider call; pipeline passes cache); 25 tests incl. end-to-end cache-hit; suite 830 passed. Diarization turns not yet wired into pipeline plan calls (recorded); selection-quality benchmark comparison UNMEASURED — no authorized long-form benchmark source on this machine |
 | RF-14 Ming audio-return + voice fidelity | P1 | DONE | new `engine/tts_transport.py`: sanitized endpoint probing (/health,/voices,/v1/models + bounded POST /tts) with provider classification (AUDIO_BYTES_VERIFIED / NATIVE_PATH_ONLY / CATALOG_ONLY / OPENAI_UNVERIFIED / UNREACHABLE / NOT_CONFIGURED), WAV container parse + AudioReceipt validation (content-type, 64 MiB byte ceiling, truncated/empty/implausible rates), JSON body classification (error vs server-local path-only → typed "unsupported TTS transport", never a file read); `tts.py`: per-chunk stable clip_index + MEASURED duration on VoiceTrack, NORM_VERSION in cache identity, ref-content fingerprint (raw path never stored), `allow_remote_ref` consent policy (remote cloning references withheld unless loopback or owner-flagged; nothing sent when withheld), bounded cancelable transport with typed 404/401/429/5xx handling (retry only 429/503, definitive on 404), no-redirect opener (credentials never cross origins); pasted script never rewritten/truncated; empty/truncated chunks raise; doctor `check_tts` reports capability honestly (discovery ≠ capability) + cloning on/withheld; 37 new tests; suite 867 passed. Remote Ming end-to-end BLOCKED: http://192.168.68.102:8765 actively refused (WinError 10061) — recorded, not faked |
-| RF-15 Editorial QA + scene repair | P1 | PENDING | |
+| RF-15 Editorial QA + scene repair | P1 | DONE | new `engine/editorial.py`: 11-dimension advisory rubric (pacing/repetition/captions/speech/runtime mirror/framing/model context) with stable codes + scene IDs + bounded repair specs; classifications hard / suggestion / not_applicable / missing_evidence — never fabricated visuals, technical QA stays the only hard gate; `run_repairs` bounded loop (max attempts + wall budget, persisting-code stop, validate-then-replace); config `editorial_review` (default on) / `repair_enabled` (opt-in, REELFORGE_REPAIR) / attempts / budget; pipeline records `editorial` + `editorial_repair` in the manifest and replaces the approved output only after candidate QA passes (`.prev` retained); `reelforge review` CLI (edl discovery, --no-qa, --llm-url, --report); 38 unit + 7 wiring tests + CLI smoke; suite 912 passed. Model-rubric scores are advisory only and never flip ship/no-ship |
 | RF-16 Technical QA + artifact gate | P1 | PENDING | |
 | RF-17 Maintainability + contracts + static tooling | P1 | PENDING | |
 | RF-18 Security + privacy audit | P0 | PENDING | |
@@ -711,3 +711,75 @@ Design: this section (no separate rf13-design.md; the ledger is the record).
   listening or an authorized benchmark; no such source on this machine.
 - `ref_text` pronunciation control is forwarded to the server but server-side
   effect cannot be verified without a live endpoint.
+
+## RF-15 — Editorial QA and bounded scene repair — DONE (2026-12-19)
+
+**Design**: `docs/implementation/rf15-design.md` (written with the task).
+
+**What changed**
+- NEW `reelforge/engine/editorial.py` — advisory editorial rubric, v1:
+  - 11 dimensions with stable codes: pacing (ED-PC-*), repetition
+    (ED-RP-*), captions (ED-CAP-001 out-of-bounds / ED-CAP-002 empty-or-
+    truncated), speech completeness (ED-VOX-*), runtime mirror (ED-QA-*),
+    framing (ED-FRM-*), model context (ED-MDL-HOOK/RELEVANCE/COHERENT_CONTEXT/
+    VISUAL_VARIETY).
+  - Classifications: `hard` (spec-level defects), `suggestion` (advisory),
+    `not_applicable`, `missing_evidence`. Nothing is fabricated: no visual
+    analysis exists in the pipeline, so framing is always missing-evidence
+    (owner viewing required); technical QA results are mirrored, never
+    re-judged. The technical QA gate stays the ONLY hard ship/no-ship gate —
+    editorial verdicts never flip it.
+  - `run_editorial_review(edl, *, cues, transcript, tracks, script_text,
+    signals, qa_result, llm, deadline_s=60.0)` — model rubric is advisory
+    (LLM failure → ED-MDL missing-evidence findings, never an exception);
+    bounded deadline; `EditorialReport.save/as_dict/lines/summary`.
+  - `repair_specs(findings)` → bounded `RepairSpec` list (stage/subtitles,
+    bounded suggestion text only); `run_repairs(findings, *, runner, validate,
+    max_attempts=1, budget_s=None, log=None)` → `RepairOutcome(attempts,
+    applied: list[str], stopped_reason, log)`. Rules enforced: attempt + wall
+    budget caps; a finding code persisting after an attempt stops the loop
+    (no recursive rerender); the approved output is NEVER overwritten until
+    `validate(candidate)` returns True — replacement is the caller's job and
+    the previous file must be retained by the caller.
+- `reelforge/config.py` — `editorial_review` (REELFORGE_EDITORIAL_REVIEW,
+  default ON), `repair_enabled` (REELFORGE_REPAIR, default OFF — opt-in),
+  `repair_attempts` (default 1), `repair_budget_s` (default 300.0).
+- `reelforge/pipeline.py` — `_qa_gate` now returns the `QaResult`; `_finish`
+  gains `llm`/`settings` (both call sites pass them). After QA: when
+  `editorial_review` is on, `_editorial_review` runs (never raises — a failed
+  layer records `details.editorial = {status: unavailable, reason}`), saves
+  `editorial_report.json` into the job dir and records `details.editorial`.
+  When `repair_enabled` is on, `_editorial_repair` runs: only deterministic
+  stages are auto-repaired (caption tracks rebuilt from EDL+transcript;
+  hyperframes-overlay jobs skip repair); every candidate is validated by a
+  full `run_qa` re-run; the approved output is replaced ONLY after validation
+  and the previous file is kept as `<stem>.prev.mp4`; attempt count/budget
+  bounded; outcome in `details.editorial_repair`.
+- `reelforge/cli.py` + `reelforge/commands.py` — `reelforge review FILE
+  [--edl PATH] [--report PATH] [--llm-url URL] [--no-qa]`: EDL auto-discovery
+  (`<video-stem>.edl.json` beside the video), optional QA mirror, advisory
+  model rubric, report written to `<edl-stem>.editorial.json` by default.
+  Exit 0 = review completed; 1 = input problem.
+
+**Evidence**
+- NEW `tests/unit/test_editorial_qa.py` (38 tests): per-dimension detectors,
+  missing-evidence honesty, report serialization, repair-spec bounds, loop
+  caps/persisting-code stop, validate-then-replace contract.
+- NEW `tests/unit/test_editorial_wiring.py` (7 tests): policy defaults + env
+  overrides, manifest recording, unavailable-layer never raises, validated
+  replacement with `.prev` retention, failed validation keeps original,
+  no-specs path.
+- Full suite: **912 passed, 3 skipped** (82.8 s).
+- CLI smoke (no network): synthetic 2 s clip + matching EDL →
+  `reelforge review --no-qa` exits 0 with honest findings
+  (ED-QA-000/ED-FRM-000/4×ED-MDL-* missing evidence; verdict
+  `partially_reviewed`).
+
+**Not covered (recorded, not silently dropped)**
+- Visual framing analysis: not implemented — the pipeline extracts no visual
+  features, so ED-FRM is always missing-evidence (owner viewing). Adding it
+  would require a new detection stage; withheld, not faked.
+- Live model rubric scoring against the real endpoint: not exercised in the
+  smoke (endpoint optional); covered by stub-LLM unit tests.
+- Repair of plan/TTS stages: recorded not-applicable by design (needs
+  re-planning/re-synthesis, which is a new job, not a bounded repair).

@@ -31,6 +31,7 @@ from .config import FeatureSettings, default_work_dir
 from .engine import captions as cap
 from .engine import candidates as cand_mod
 from .engine import director
+from .engine import editorial as ed_mod
 from .engine import encoders as enc_mod
 from .engine import ffmpeg as ff_mod
 from .engine import llm as llm_mod
@@ -559,7 +560,7 @@ def _default_edl_path(out: Path) -> Path:
 
 def _qa_gate(out: Path, edl, job: Job, log, *, loudness_required: bool = True,
              samples: int = 0, accent=None, policy=None,
-             narration_end: float | None = None) -> None:
+             narration_end: float | None = None) -> qa_mod.QaResult:
     """Run the automated QA gate (engine.qa); raise when the verdict is no-ship.
 
     Parity with hyper-video's stage-5 gate: the job is only marked complete
@@ -595,6 +596,97 @@ def _qa_gate(out: Path, edl, job: Job, log, *, loudness_required: bool = True,
     job.qa_disposition = jobs.QA_SHIP
     job.save()
     log(f"qa {result.verdict}")
+    return result
+
+
+def _editorial_review(edl, job, *, cues, script_text, speech, qa_result,
+                      transcript, llm, log):
+    """RF-15: advisory editorial review (engine.editorial).
+
+    Never raises into the job path: an unavailable review layer is recorded
+    as 'unavailable' in the manifest — never as a pass, never as a score.
+    """
+    try:
+        report = ed_mod.run_editorial_review(
+            edl, cues=cues, transcript=transcript, tracks=speech,
+            script_text=script_text, qa_result=qa_result, llm=llm,
+        )
+    except Exception as exc:  # advisory layer must not fail a shipped job
+        log(f"editorial review unavailable: {exc}")
+        job.detail("editorial", {"status": "unavailable", "reason": str(exc)})
+        return None
+    path = report.save(job.job_dir / "editorial_report.json")
+    job.detail("editorial", report.as_dict())
+    log(f"editorial {report.verdict}: {len(report.findings)} finding(s) — {path}")
+    return report
+
+
+def _editorial_repair(report, edl, job, *, out, source, transcript, cache, style,
+                       out_w, out_h, aspect, crf, tracks, overlay_graph,
+                       tts_tracks, vo_mode, encoder, vf_for_clip, cancel,
+                       narration_end, settings, log):
+    """RF-15: bounded focused repair (opt-in; REELFORGE_REPAIR=1).
+
+    Only stages the pipeline can redo deterministically are auto-repaired
+    (caption tracks rebuilt from the EDL/transcript). Plan/TTS repair needs
+    re-planning or re-synthesis and is recorded 'not applicable'. Every
+    candidate is validated by a full re-run of the technical QA; the approved
+    output is replaced only after validation and the previous file is kept
+    as ``*.prev``. Attempt count and wall budget are bounded, and a persisting
+    finding code stops the loop (no recursive rerender).
+    """
+    specs = ed_mod.repair_specs(report.findings)
+    if not specs:
+        job.detail("editorial_repair", {"status": "no_specs"})
+        return
+    validated: list[Path] = []
+
+    def runner(spec, attempt):
+        if spec.stage != "subtitles" or overlay_graph or transcript is None:
+            return None  # hyperframes overlays / plan / tts: not auto-repairable
+        cues = cap.build_cues(transcript.words, style, (out_w, out_h))
+        placed = cap.remap(cues, [(c.start, c.end) for c in edl.clips])
+        safe = [c for c in placed
+                if c.text.strip() and c.end <= edl.duration + 1e-6
+                and (c.end - c.start) >= 0.3]
+        wd = cache.dir_for("edl-editorial-repair", {
+            "edl": edl.to_json(), "style": style.__dict__,
+            "res": (out_w, out_h), "attempt": attempt,
+        })
+        ass = wd / "captions.ass"
+        ass.write_text(cap.to_ass(safe, style, play_res=(out_w, out_h), title=""),
+                       encoding="utf-8")
+        cand = job.job_dir / f"repair-candidate-{attempt}.mp4"
+        _render(source, edl, cand, cache, aspect=aspect, tracks=[ass] + tracks[1:],
+                crf=crf, preview=False, log=log, cancel=cancel,
+                vf_for_clip=vf_for_clip, tts_tracks=tts_tracks, vo_mode=vo_mode,
+                encoder=encoder)
+        return cand
+
+    def validate(candidate):
+        result = qa_mod.run_qa(candidate, edl=edl, narration_end=narration_end,
+                               report_path=job.job_dir / "qa_report_repair.json")
+        if result.ok:
+            validated.append(candidate)
+        return result.ok
+
+    outcome = ed_mod.run_repairs(
+        report.findings, runner=runner, validate=validate,
+        max_attempts=int(settings.repair_attempts),
+        budget_s=float(settings.repair_budget_s), log=log,
+    )
+    for line in outcome.log:
+        log(f"repair: {line}")
+    job.detail("editorial_repair", outcome.as_dict())
+    if outcome.applied and validated:
+        if out.exists():
+            prev = out.with_name(out.stem + ".prev" + out.suffix)
+            shutil.copy2(out, prev)
+            log(f"repair: previous approved output retained at {prev}")
+        shutil.move(str(validated[-1]), str(out))
+        job.artifacts["editorial_repair"] = str(out)
+        job.save()
+        log("repair: approved output replaced with validated candidate")
 
 
 def _finish(
@@ -628,6 +720,8 @@ def _finish(
     run_qa: bool = True,
     policy=None,
     encoder=None,
+    llm=None,
+    settings=None,
 ):
     """EDL save, dry-run stop, subtitles, voice-over, final render, job complete."""
     from .engine import hyperframes as hf
@@ -702,6 +796,7 @@ def _finish(
             log(f"reframe unavailable ({track.status}: {track.reason}) — static crop")
 
     tts_tracks = None
+    script_text = None
     if vo_script is not None:
         script_text = vo_script.read_text(encoding="utf-8").strip()
         if not script_text:
@@ -749,12 +844,34 @@ def _finish(
         # (spec RF-05): input loudness/true peak + precompression decision.
         job.detail("audio", stats["audio"])
     narration_end = None
+    speech = None
     if tts_tracks:
         narration_end = max(off + tts_mod.wav_duration(wav) for off, wav in tts_tracks)
+        speech = [(off, off + tts_mod.wav_duration(wav)) for off, wav in tts_tracks]
+    qa_result = None
     if run_qa:
-        _qa_gate(out, edl, job, log, policy=policy, narration_end=narration_end)
+        qa_result = _qa_gate(out, edl, job, log, policy=policy, narration_end=narration_end)
     else:
         job.qa_disposition = jobs.QA_SKIPPED
+    # RF-15: advisory editorial review — findings are traceable and never
+    # flip the ship/no-ship disposition (technical QA stays the only hard gate).
+    if settings is not None and settings.editorial_review:
+        cues = None
+        if transcript is not None and not no_captions:
+            cues = cap.remap(cap.build_cues(transcript.words, style, (out_w, out_h)),
+                             [(c.start, c.end) for c in edl.clips])
+        report = _editorial_review(edl, job, cues=cues, script_text=script_text,
+                                   speech=speech, qa_result=qa_result,
+                                   transcript=transcript, llm=llm, log=log)
+        if report is not None and settings.repair_enabled:
+            _editorial_repair(report, edl, job, out=out, source=source,
+                              transcript=transcript, cache=cache, style=style,
+                              out_w=out_w, out_h=out_h, aspect=aspect, crf=crf,
+                              tracks=tracks, overlay_graph=overlay_graph,
+                              tts_tracks=tts_tracks, vo_mode=vo_mode,
+                              encoder=encoder, vf_for_clip=vf_for_clip,
+                              cancel=cancel, narration_end=narration_end,
+                              settings=settings, log=log)
     # RF-09: record observed resource usage in the job manifest — lane
     # activity/queue waits, process-only memory, system-wide GPU when a probe
     # is available, and cache accounting (size/hit/miss/evictions).
@@ -991,6 +1108,8 @@ def run_short(
                 run_qa=run_qa,
                 policy=policy,
                 encoder=encoder,
+                llm=llm,
+                settings=_settings,
             )
             return edl, job
         except Cancelled:
@@ -1209,6 +1328,8 @@ def run_longform(
                 run_qa=run_qa,
                 policy=policy,
                 encoder=encoder,
+                llm=llm,
+                settings=_settings,
             )
             return edl, job
         except Cancelled:
