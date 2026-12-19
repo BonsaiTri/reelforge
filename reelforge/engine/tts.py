@@ -189,9 +189,10 @@ def encode_ref_audio(ref: str | Path) -> str:
 class TTS:
     """One connection to a TTS endpoint. Cheap to build; probes lazily."""
 
-    def __init__(self, settings: TtsSettings, *, log=None) -> None:
+    def __init__(self, settings: TtsSettings, *, log=None, opener=None) -> None:
         self.settings = settings
         self.log = log or _log
+        self._open = opener or urllib.request.urlopen
 
     # -- liveness ---------------------------------------------------------
     def available(self) -> bool:
@@ -201,7 +202,7 @@ class TTS:
         for path in ("/v1/models", "/health"):
             try:
                 req = urllib.request.Request(self.settings.base_url + path, headers=self._headers())
-                with urllib.request.urlopen(req, timeout=4.0) as resp:
+                with self._open(req, timeout=4.0) as resp:
                     if 200 <= int(getattr(resp, "status", 200)) < 300:
                         return True
             except (urllib.error.URLError, OSError, ValueError):
@@ -251,7 +252,7 @@ class TTS:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.settings.timeout) as resp:
+            with self._open(req, timeout=self.settings.timeout) as resp:
                 data = resp.read()
         except urllib.error.HTTPError as exc:
             try:
@@ -427,5 +428,58 @@ def plan(
     return plan_
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class LocalMingTTS(TTS):
+    """Connect to a local Ming TTS on 127.0.0.1 only."""
+
+    _EXPECTED_MODEL = "inclusionAI/Ming-3.0-tts-0.5B"
+
+    def __init__(self, *, log=None) -> None:
+        port_str = os.environ.get("REELFORGE_LOCAL_MING_PORT", "18765")
+        if not port_str.isascii() or not port_str.isdigit() or len(port_str) > 5:
+            raise TtsError(
+                "REELFORGE_LOCAL_MING_PORT must be 1-5 ASCII digits"
+            )
+        port = int(port_str)
+        if not (1 <= port <= 65535):
+            raise TtsError(
+                "REELFORGE_LOCAL_MING_PORT must be between 1 and 65535"
+            )
+        base_url = f"http://127.0.0.1:{port}"
+        settings = TtsSettings(
+            model=self._EXPECTED_MODEL,
+            base_url=base_url,
+        )
+        cj = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            _NoRedirect(),
+        )
+        super().__init__(settings, log=log, opener=cj.open)
+
+    def available(self) -> bool:
+        """GET /health; expect JSON with status ok and matching model."""
+        if not self.settings.base_url:
+            return False
+        try:
+            req = urllib.request.Request(
+                self.settings.base_url + "/health",
+                headers=self._headers(),
+            )
+            with self._open(req, timeout=4.0) as resp:
+                raw = resp.read(4096)
+            data = json.loads(raw.decode("utf-8"))
+            if not isinstance(data, dict):
+                return False
+            return (
+                data.get("status") == "ok"
+                and data.get("model") == self._EXPECTED_MODEL
+            )
+        except (urllib.error.URLError, OSError, json.JSONDecodeError,
+                UnicodeDecodeError, RecursionError, ValueError):
+            return False
 def _log(msg: str) -> None:
     _get_logger("tts")(msg)

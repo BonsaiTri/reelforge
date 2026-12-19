@@ -28,11 +28,11 @@ try {
     $logErr = Join-Path $rt "ming-server-$guid.err"
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
     try { $listener.Start() } catch { throw "Port $Port is unavailable" } finally { $listener.Stop() }
-    Write-Host "Tip: Motion > Script to video > Narration voice > Ming TTS"
+    Write-Host "Tip: Motion > Script to video > Narration voice > Local Ming TTS or Auto"
     $saved = @{}
     foreach ($key in @(
         'HYPERFRAMES_FFMPEG_PATH', 'HYPERFRAMES_FFPROBE_PATH',
-        'REELFORGE_TTS_URL', 'REELFORGE_TTS_MODEL', 'REELFORGE_MOTION_VOICE',
+        'REELFORGE_TTS_URL', 'REELFORGE_TTS_MODEL', 'REELFORGE_MOTION_VOICE', 'REELFORGE_LOCAL_MING_PORT',
         'REELFORGE_TTS_KEY', 'REELFORGE_TTS_VOICE', 'REELFORGE_TTS_REF', 'REELFORGE_TTS_REF_TEXT',
         'LOCALAPPDATA', 'npm_config_cache'
     )) { $saved[$key] = [System.Environment]::GetEnvironmentVariable($key) }
@@ -71,6 +71,7 @@ try {
         }
         if (-not $ready) { throw "Ming server not ready after 120s. See $logErr" }
         Write-Host "Ming TTS healthy on port $Port"
+        $env:REELFORGE_LOCAL_MING_PORT = [string]$Port
         if ($ProfileRoot) {
             if (-not (Test-Path -LiteralPath $ProfileRoot)) { New-Item -ItemType Directory -Path $ProfileRoot -Force | Out-Null }
             $ProfileRoot = (Resolve-Path -LiteralPath $ProfileRoot).Path
@@ -95,7 +96,7 @@ try {
     } finally {
         foreach ($key in @(
             'HYPERFRAMES_FFMPEG_PATH', 'HYPERFRAMES_FFPROBE_PATH',
-            'REELFORGE_TTS_URL', 'REELFORGE_TTS_MODEL', 'REELFORGE_MOTION_VOICE',
+            'REELFORGE_TTS_URL', 'REELFORGE_TTS_MODEL', 'REELFORGE_MOTION_VOICE', 'REELFORGE_LOCAL_MING_PORT',
             'REELFORGE_TTS_KEY', 'REELFORGE_TTS_VOICE', 'REELFORGE_TTS_REF', 'REELFORGE_TTS_REF_TEXT',
             'LOCALAPPDATA', 'npm_config_cache'
         )) {

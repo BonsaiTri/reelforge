@@ -58,6 +58,7 @@ class WebJob:
     error: str | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
     args: dict = field(default_factory=dict)
+    llm_endpoint: str | None = None
     progress: float = 0.0
     started: float = field(default_factory=time.monotonic)
     #: monotonic stamp when the job reached a terminal state. Without it,
@@ -93,7 +94,11 @@ class WebJob:
                 # The UI shows these instead of guessing from log text.
                 "progress": self.progress,
                 "elapsed": round(self.elapsed, 1),
-                "args": {k: v for k, v in self.args.items() if k not in ("work_dir", "llm_url", "tts_url", "script_text")},
+                "llm_endpoint": self.llm_endpoint,
+                "args": {
+                    **{k: v for k, v in self.args.items() if k not in ("work_dir", "llm_url", "tts_url", "script_text")},
+                    **({"script_input": bool(self.args.get("script_text"))} if self.args.get("kind") == "motion" else {}),
+                },
                 # A dry run completes with an EDL and no media; the UI must not
                 # offer a video that will 404.
                 "has_video": self.has_video,
@@ -257,6 +262,8 @@ def _route_progress(stage: str, msg: str) -> None:
         # Deliberately NOT `job.stage = stage`: pipeline log lines are all
         # tagged "run", and that overwrote the real stage label ("transcribe",
         # "render") that _route_stage derives from Job.stage_done().
+        if stage == "llm-endpoint":
+            job.llm_endpoint = msg
         job.log.append(f"[{stage}] {msg}")
         if len(job.log) > 500:
             del job.log[: len(job.log) - 500]
@@ -776,7 +783,7 @@ def create_app(
         """Render a prompt or pasted narration as a narrated motion-graphics MP4."""
         if voice_backend is not None:
             voice_backend = voice_backend.strip().lower() or None
-        _VOICE_BACKENDS = ("auto", "windows", "ming")
+        _VOICE_BACKENDS = ("auto", "windows", "ming", "ming-local")
         if voice_backend and voice_backend not in _VOICE_BACKENDS:
             raise HTTPException(400, f"invalid voice_backend: {voice_backend!r} (expected one of {', '.join(_VOICE_BACKENDS)})")
         if script_text is not None:
@@ -798,6 +805,11 @@ def create_app(
                 raise HTTPException(400, "voice_backend 'windows' cannot be combined with tts_url")
             if vo_ref is not None:
                 raise HTTPException(400, "voice_backend 'windows' cannot be combined with vo_ref")
+        if voice_backend == "ming-local":
+            if tts_url:
+                raise HTTPException(400, "voice_backend 'ming-local' cannot be combined with tts_url")
+            if vo_ref is not None:
+                raise HTTPException(400, "voice_backend 'ming-local' cannot be combined with vo_ref")
         aspect = aspect or "9:16"
         if aspect not in _MOTION_ASPECTS:
             raise HTTPException(

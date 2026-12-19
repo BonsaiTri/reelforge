@@ -958,10 +958,10 @@ def run_motion(
     narration instead of a fixed timeline.
 
     *script_text* bypasses LLM generation — pass a pre-written script directly.
-    *voice_backend* selects "auto", "windows" (SAPI), or "ming" (TTS endpoint).
+    *voice_backend* selects "auto", "windows", "ming" (remote TTS endpoint), or "ming-local" (local Ming TTS).
     """
     # ---- Validate voice_backend --------------------------------------------------
-    _valid_backends = ("auto", "windows", "ming")
+    _valid_backends = ("auto", "windows", "ming", "ming-local")
     if voice_backend is not None and voice_backend not in _valid_backends:
         raise PipelineError(
             f"invalid voice_backend: {voice_backend!r} "
@@ -978,6 +978,23 @@ def run_motion(
     if not _has_prompt and not _has_script:
         raise PipelineError("prompt or script_text is required")
 
+    # ---- ming-local backend constraints (before dirs) ----------------------------
+    _use_ming_local = voice_backend == "ming-local" or (
+        voice_backend in (None, "auto")
+        and not tts_url
+        and not vo_ref
+        and os.environ.get("REELFORGE_MOTION_VOICE") == "ming"
+    )
+    if voice_backend == "ming-local":
+        if tts_url:
+            raise PipelineError(
+                "ming-local backend does not support a custom TTS endpoint (tts_url)"
+            )
+        if vo_ref:
+            raise PipelineError(
+                "ming-local backend does not support voice cloning (vo_ref)"
+            )
+
     # ---- Windows backend constraints (including dry-run) -------------------------
     _use_windows = voice_backend == "windows" or (
         voice_backend in (None, "auto")
@@ -985,7 +1002,7 @@ def run_motion(
         and _has_script
         and not tts_url
         and not vo_ref
-        and os.environ.get("REELFORGE_MOTION_VOICE") != "ming"
+        and not _use_ming_local
     )
     if _use_windows:
         if tts_url:
@@ -1073,7 +1090,15 @@ def run_motion(
                     )
                 log(f"dry run: estimating durations from {len(script.scenes)} scenes")
             else:
-                if _use_windows:
+                if _use_ming_local:
+                    log("voice: local Ming TTS selected")
+                    tts = tts_mod.LocalMingTTS(log=log)
+                    if not tts.available():
+                        raise PipelineError(
+                            "Local Ming TTS is not ready. "
+                            "Open ReelForge with Ming TTS (Local) and try again."
+                        )
+                elif _use_windows:
                     from .engine.windows_voice import WindowsVoiceSynthesizer
                     tts = WindowsVoiceSynthesizer()
                 else:
@@ -1102,7 +1127,7 @@ def run_motion(
             _write_json_atomic(script_path, script.to_dict())
             job.detail(
                 "voice",
-                {"backend": "windows-sapi" if _use_windows else "ming-tts",
+                {"backend": ("ming-local" if _use_ming_local else "windows-sapi" if _use_windows else "ming-tts"),
                  "seconds": round(script.total_seconds, 1),
                  "cloned": bool(vo_ref),
                  "estimated": dry_run},
