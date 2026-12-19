@@ -703,6 +703,29 @@ def cmd_candidates(args) -> int:
     return 0
 
 
+def cmd_cache(args) -> int:
+    """RF-09: cache accounting + retention sweep.
+
+    Prints the cache stats, then runs the owner's retention policy. Only
+    unpinned, recreatable derived entries are eligible; source media, user
+    scripts, voice references and approved finals live outside the cache
+    root and are never touched. ``--dry-run`` previews reclaimable bytes
+    without deleting anything.
+    """
+    import json as _json
+
+    cache = Cache.default()
+    print(_json.dumps(cache.stats(), indent=1))
+    result = cache.cleanup(dry_run=bool(getattr(args, "dry_run", False)))
+    if result.get("reason"):
+        print(result["reason"])
+        return 0
+    label = "reclaimable (dry-run, nothing deleted)" if result.get("dry_run") else "reclaimed"
+    print(f"{label}: {result['reclaimable_bytes'] / (1 << 20):.1f} MiB across "
+          f"{len(result['reclaimable_entries'])} entr(ies)")
+    return 0
+
+
 # --------------------------------------------------------------------------
 # run (one-command pipeline: plan + render, PLAN §4/§8)
 # --------------------------------------------------------------------------

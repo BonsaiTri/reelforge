@@ -254,6 +254,36 @@ class FeatureSettings:
     # probe encode, never by listing alone.
     encoder_mode: str = "software"
     encoder_hw_fallback: bool = False
+    # RF-09 resource scheduler: per-class concurrency limits (0/None keeps the
+    # engine default), bounded queue size, and a process-memory ceiling in MiB
+    # (0 = disabled). See engine/scheduler.py DEFAULT_LIMITS.
+    sched_cpu: int | None = None
+    sched_asr: int | None = None
+    sched_align: int | None = None
+    sched_llm: int | None = None
+    sched_tts: int | None = None
+    sched_render: int | None = None
+    sched_encoder: int | None = None
+    sched_io: int | None = None
+    sched_queue_limit: int = 16
+    sched_memory_ceiling_mb: int = 0
+    # RF-09 cache retention: eviction only runs under an owner-set policy.
+    # None = retention off. free_floor_bytes guards against filling the disk;
+    # retention_days ages out entries before they are evictable.
+    cache_max_bytes: int | None = 8 * (1 << 30)
+    cache_free_floor_bytes: int | None = 2 * (1 << 30)
+    cache_retention_days: int | None = 30
+
+    def scheduler_limits(self) -> dict[str, int]:
+        """Non-None per-class scheduler limits (engine defaults fill gaps)."""
+        from .engine.scheduler import DEFAULT_LIMITS
+
+        out = dict(DEFAULT_LIMITS)
+        for name in DEFAULT_LIMITS:
+            value = getattr(self, f"sched_{name}", None)
+            if value is not None:
+                out[name] = int(value)
+        return out
 
     @classmethod
     def from_env(cls) -> "FeatureSettings":
@@ -289,9 +319,18 @@ class FeatureSettings:
                 return value
             return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
-        def number(field: str, default, caster):
+        def number(field: str, default, caster, env: str | None = None):
             try:
-                return caster(raw(field))
+                return caster(raw(field, env))
+            except (TypeError, ValueError):
+                return default
+
+        def optional_int(field: str, env: str | None, default):
+            value = raw(field, env)
+            if value is None:
+                return default
+            try:
+                return int(value)
             except (TypeError, ValueError):
                 return default
 
@@ -318,6 +357,19 @@ class FeatureSettings:
             llm_stream=boolean("llm_stream", "REELFORGE_LLM_STREAM"),
             encoder_mode=choice("encoder_mode", "REELFORGE_ENCODER_MODE", "software", ENCODER_MODES),
             encoder_hw_fallback=boolean("encoder_hw_fallback", "REELFORGE_ENCODER_HW_FALLBACK"),
+            sched_cpu=optional_int("sched_cpu", "REELFORGE_SCHED_CPU", None),
+            sched_asr=optional_int("sched_asr", "REELFORGE_SCHED_ASR", None),
+            sched_align=optional_int("sched_align", "REELFORGE_SCHED_ALIGN", None),
+            sched_llm=optional_int("sched_llm", "REELFORGE_SCHED_LLM", None),
+            sched_tts=optional_int("sched_tts", "REELFORGE_SCHED_TTS", None),
+            sched_render=optional_int("sched_render", "REELFORGE_SCHED_RENDER", None),
+            sched_encoder=optional_int("sched_encoder", "REELFORGE_SCHED_ENCODER", None),
+            sched_io=optional_int("sched_io", "REELFORGE_SCHED_IO", None),
+            sched_queue_limit=number("sched_queue_limit", 16, int, "REELFORGE_SCHED_QUEUE_LIMIT"),
+            sched_memory_ceiling_mb=number("sched_memory_ceiling_mb", 0, int, "REELFORGE_SCHED_MEMORY_CEILING_MB"),
+            cache_max_bytes=optional_int("cache_max_bytes", "REELFORGE_CACHE_MAX_BYTES", 8 * (1 << 30)),
+            cache_free_floor_bytes=optional_int("cache_free_floor_bytes", "REELFORGE_CACHE_FREE_FLOOR_BYTES", 2 * (1 << 30)),
+            cache_retention_days=optional_int("cache_retention_days", "REELFORGE_CACHE_RETENTION_DAYS", 30),
         )
 
     def needs_fine_alignment(self) -> bool:

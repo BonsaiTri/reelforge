@@ -241,6 +241,11 @@ def build_parser() -> argparse.ArgumentParser:
                          parents=[analysis])
     sca.set_defaults(func="cmd_candidates")
 
+    scache = sub.add_parser("cache", help="cache accounting + retention sweep (evicts only recreatable entries)")
+    scache.add_argument("--dry-run", action="store_true",
+                        help="preview reclaimable bytes without deleting")
+    scache.set_defaults(func="cmd_cache")
+
     sq = sub.add_parser("qa", help="automated QA gate on a rendered MP4 (ship/no-ship verdict)")
     sq.add_argument("file", help="rendered MP4 to gate")
     sq.add_argument("--edl", default=None, metavar="PATH",

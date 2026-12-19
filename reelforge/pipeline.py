@@ -39,6 +39,7 @@ from .engine import motion
 from .engine import proxy as proxy_mod
 from .engine import qa as qa_mod
 from .engine import render as render_mod
+from .engine import scheduler as sched_mod
 from .engine import scenes as scenes_mod
 from .engine import signals as sig_mod
 from .engine import stages as stages_mod
@@ -62,6 +63,58 @@ class PipelineError(Exception):
 
 class Cancelled(PipelineError):
     """User cancelled (Ctrl+C / SIGTERM). Job is marked interrupted."""
+
+
+def _permit(name: str, cancel: "CancelController | None" = None):
+    """RF-09: acquire one resource-lane permit, mapping scheduler outcomes
+    onto the pipeline's exception vocabulary: cancellation while queued stays
+    a :class:`Cancelled`, and exhaustion/deferral (queue full, memory
+    ceiling) becomes a :class:`PipelineError` carrying the scheduler's reason.
+    The permit releases on every terminal path via the context manager.
+    """
+    try:
+        return sched_mod.get_scheduler().acquire(
+            name, cancel=cancel.event if cancel is not None else None
+        )
+    except sched_mod.SchedulerCancelled as exc:
+        raise Cancelled() from exc
+    except sched_mod.SchedulerError as exc:
+        raise PipelineError(f"resource deferred ({name}): {exc}") from exc
+
+
+def _retention_sweep(cache: Cache, log) -> None:
+    """RF-09: enforce the owner's cache retention policy, best-effort.
+
+    Eviction only removes unpinned, recreatable derived artifacts; source
+    media, user scripts, voice references and approved finals live outside
+    the cache root and are never touched. A failing sweep never stops a job.
+    """
+    try:
+        result = cache.cleanup()
+    except Exception as exc:  # noqa: BLE001 - retention must never break a run
+        log(f"cache retention sweep skipped ({exc})")
+        return
+    entries = result.get("reclaimable_entries") or []
+    if entries:
+        log(
+            f"cache retention: evicted {len(entries)} stale entry(ies), "
+            f"reclaimed {result.get('reclaimable_bytes', 0) / (1 << 20):.0f} MiB"
+        )
+
+
+def _apply_scheduler_policy(settings: FeatureSettings) -> None:
+    """RF-09: apply owner-configured lane limits to the process-wide scheduler.
+
+    Called once per pipeline entry point. Owner overrides come from the
+    settings file / env (``REELFORGE_SCHED_*``); classes left unset keep the
+    engine defaults in ``scheduler.DEFAULT_LIMITS``.
+    """
+    ceiling_mb = int(settings.sched_memory_ceiling_mb or 0)
+    sched_mod.configure_scheduler(
+        limits=settings.scheduler_limits(),
+        queue_limit=int(settings.sched_queue_limit),
+        memory_ceiling_bytes=ceiling_mb * (1 << 20) if ceiling_mb else 0,
+    )
 
 
 class _BridgedEvent(threading.Event):
@@ -358,19 +411,22 @@ def _transcribe(
     ASR model and a local 8B planner never compete for the same 8-12 GB.
     """
     t0 = time.monotonic()
-    prepared = stages_mod.prepare(
-        media,
-        cache,
-        settings=settings,
-        transcriber=backend,
-        model=model,
-        language=language,
-        backend_name=backend_name,
-        quality=quality,
-        clean_audio=clean_audio,
-        diarize=diarize,
-        log=log,
-    )
+    # RF-09: the ASR lane is the model-heavy critical section — bounded to one
+    # concurrent transcribe so two jobs never over-commit VRAM/RAM together.
+    with _permit("asr"):
+        prepared = stages_mod.prepare(
+            media,
+            cache,
+            settings=settings,
+            transcriber=backend,
+            model=model,
+            language=language,
+            backend_name=backend_name,
+            quality=quality,
+            clean_audio=clean_audio,
+            diarize=diarize,
+            log=log,
+        )
     tr = prepared.transcript
     stt.purge_vram(log=log)
     log(
@@ -447,28 +503,31 @@ def _render(
         cancel.check()
 
     try:
-        stats = render_mod.render_edl(
-            source=source,
-            edl=edl,
-            out=out,
-            cache=cache,
-            aspect=aspect,
-            crf=crf,
-            ass=tracks or None,
-            preview=preview,
-            progress=progress,
-            vf_for_clip=vf_for_clip,
-            overlay_graph=overlay_graph,
-            overlay_inputs=overlay_inputs,
-            overlay_key=overlay_key,
-            tts_tracks=tts_tracks,
-            vo_mode=vo_mode,
-            encoder=encoder,
-            cancel_event=cancel.event,
-        )
+        # RF-09: encode-bound critical section; cooperative cancel while queued.
+        with _permit("encoder", cancel):
+            stats = render_mod.render_edl(
+                source=source,
+                edl=edl,
+                out=out,
+                cache=cache,
+                aspect=aspect,
+                crf=crf,
+                ass=tracks or None,
+                preview=preview,
+                progress=progress,
+                vf_for_clip=vf_for_clip,
+                overlay_graph=overlay_graph,
+                overlay_inputs=overlay_inputs,
+                overlay_key=overlay_key,
+                tts_tracks=tts_tracks,
+                vo_mode=vo_mode,
+                encoder=encoder,
+                cancel_event=cancel.event,
+            )
     except ff_mod.FFCancelled as exc:
         # A mid-render stop is a cancellation, not a render failure (RF-06).
         raise Cancelled() from exc
+    sched_mod.get_scheduler().record_stage("render", time.monotonic() - t0)
     log(f"render {time.monotonic() - t0:.1f}s -> {out.name} {stats.get('size', [])}")
     return stats
 
@@ -581,8 +640,10 @@ def _finish(
         if subtitle_engine == "hyperframes":
             cues = cap.build_cues(transcript.words, style, (out_w, out_h))
             placed = cap.remap(cues, [(c.start, c.end) for c in edl.clips])
-            hf_plan = hf.plan(placed, cache=cache, style=style.name,
-                              width=out_w, height=out_h, log=log)
+            # RF-09: overlay planning is CPU-bound (layout + CLI probe).
+            with _permit("cpu", cancel):
+                hf_plan = hf.plan(placed, cache=cache, style=style.name,
+                                  width=out_w, height=out_h, log=log)
             if hf_plan.ok:
                 overlay_graph = hf.compose_filter(hf_plan, first_input=1)
                 overlay_inputs = hf.overlay_inputs(hf_plan)
@@ -598,17 +659,19 @@ def _finish(
 
     vf_for_clip = None
     if auto_reframe and media is not None:
-        track = rf.plan(
-            source,
-            src_w=media.width,
-            src_h=media.height,
-            out_w=out_w,
-            out_h=out_h,
-            cache=cache,
-            stride=reframe_stride,
-            detector=rf._YoloDetector(model_path=reframe_model,
-                                      conf=reframe_confidence),
-        )
+        # RF-09: reframe detection runs a YOLO model — CPU/model-bound.
+        with _permit("cpu", cancel):
+            track = rf.plan(
+                source,
+                src_w=media.width,
+                src_h=media.height,
+                out_w=out_w,
+                out_h=out_h,
+                cache=cache,
+                stride=reframe_stride,
+                detector=rf._YoloDetector(model_path=reframe_model,
+                                          conf=reframe_confidence),
+            )
         job.detail("reframe", track.as_dict())
         if track.ok:
             log(f"reframe {len(track.samples)} keyframes, {track.status}")
@@ -625,7 +688,9 @@ def _finish(
             raise tts_mod.TtsError("voice-over script is empty")
         cancel.check()
         vo_settings = tts_mod.tts_settings(base_url=tts_url, ref_audio=vo_ref)
-        vo_plan = tts_mod.plan(edl, script_text, cache=cache, settings=vo_settings, log=log)
+        # RF-09: TTS sidecar is a single bounded lane (external service).
+        with _permit("tts", cancel):
+            vo_plan = tts_mod.plan(edl, script_text, cache=cache, settings=vo_settings, log=log)
         cancel.check()
         tts_tracks = [(t.offset, t.wav) for t in vo_plan.tracks]
         job.stage_done("tts")
@@ -669,6 +734,13 @@ def _finish(
         _qa_gate(out, edl, job, log, policy=policy, narration_end=narration_end)
     else:
         job.qa_disposition = jobs.QA_SKIPPED
+    # RF-09: record observed resource usage in the job manifest — lane
+    # activity/queue waits, process-only memory, system-wide GPU when a probe
+    # is available, and cache accounting (size/hit/miss/evictions).
+    job.detail("resources", {
+        "scheduler": sched_mod.get_scheduler().snapshot(),
+        "cache": cache.stats(),
+    })
     job.complete()
 
 
@@ -718,11 +790,14 @@ def run_short(
     work = Path(work_dir).expanduser() if work_dir else default_work_dir()
     cache = Cache.default()
     log = get_logger("run")
+    _retention_sweep(cache, log)
 
     # RF-08: resolve the render encoder once per run (probe-cached; the
     # choice is recorded in the job by _finish).
-    encoder = enc_mod.resolve_for_settings(
-        settings if settings is not None else FeatureSettings.from_env(), cache)
+    _settings = settings if settings is not None else FeatureSettings.from_env()
+    # RF-09: owner-configured lane limits apply process-wide from here.
+    _apply_scheduler_policy(_settings)
+    encoder = enc_mod.resolve_for_settings(_settings, cache)
 
     fmt = fmt_mod.get(fmt_name, target=target)
     fmt = fmt_mod.resolve_target(fmt, m.duration)
@@ -788,27 +863,30 @@ def run_short(
             job.detail("asr", prepared.info)
             job.stage_done("transcribe")
             cancel.check()
-            proxy = proxy_mod.analysis_proxy(m, cache)
-            job.stage_done("proxy")
-            cancel.check()
-            log(f"proxy {proxy.name}")
-            signals = sig_mod.build(m, stt.extract_audio(m, cache), proxy, cache)
-            job.stage_done("signals")
-            cancel.check()
-            scenes = scenes_mod.detect(proxy, cache=cache)
-            job.stage_done("scenes")
-            cancel.check()
-            cands = cand_mod.build(
-                signals=signals,
-                transcript=tr,
-                scenes=scenes,
-                duration=m.duration,
-                cache=cache,
-                profile=profile,
-                top=24,
-                source_digest=m.digest,
-            )
-            job.stage_done("candidates")
+            # RF-09: the analysis phase (proxy/signals/scenes/candidates) is
+            # CPU-bound; one lane permit bounds concurrent analysis across jobs.
+            with _permit("cpu", cancel):
+                proxy = proxy_mod.analysis_proxy(m, cache)
+                job.stage_done("proxy")
+                cancel.check()
+                log(f"proxy {proxy.name}")
+                signals = sig_mod.build(m, stt.extract_audio(m, cache), proxy, cache)
+                job.stage_done("signals")
+                cancel.check()
+                scenes = scenes_mod.detect(proxy, cache=cache)
+                job.stage_done("scenes")
+                cancel.check()
+                cands = cand_mod.build(
+                    signals=signals,
+                    transcript=tr,
+                    scenes=scenes,
+                    duration=m.duration,
+                    cache=cache,
+                    profile=profile,
+                    top=24,
+                    source_digest=m.digest,
+                )
+                job.stage_done("candidates")
             cancel.check()
             log(f"candidates {len(cands)} windows")
             if not cands:
@@ -940,10 +1018,12 @@ def run_longform(
     work = Path(work_dir).expanduser() if work_dir else default_work_dir()
     cache = Cache.default()
     log = get_logger("run")
+    _retention_sweep(cache, log)
 
     # RF-08: resolve the render encoder once per run (see run_short).
-    encoder = enc_mod.resolve_for_settings(
-        settings if settings is not None else FeatureSettings.from_env(), cache)
+    _settings = settings if settings is not None else FeatureSettings.from_env()
+    _apply_scheduler_policy(_settings)
+    encoder = enc_mod.resolve_for_settings(_settings, cache)
 
     fmt = fmt_mod.get(fmt_name)
     if retain is not None and 0 < retain < 1.0:
@@ -1011,24 +1091,26 @@ def run_longform(
             job.detail("asr", prepared.info)
             job.stage_done("transcribe")
             cancel.check()
-            proxy = proxy_mod.analysis_proxy(m, cache)
-            job.stage_done("proxy")
-            cancel.check()
-            log(f"proxy {proxy.name}")
-            audio = stt.extract_audio(m, cache)
-            signals = sig_mod.build(m, audio, proxy, cache)
-            job.stage_done("signals")
-            cancel.check()
-            silence: list = []
-            if fmt.trim_silence:
-                overall = trim_mod.speech_ratio(tr.words, 0.0, m.duration)
-                if overall >= 0.55:
-                    silence = trim_mod.silence_spans(audio, cache=cache)
-                    job.stage_done("silence")
-                    cancel.check()
-                    log(f"silence {len(silence)} dead-air span(s) ({overall:.0%} speech)")
-                else:
-                    log(f"silence skipped (only {overall:.0%} speech)")
+            # RF-09: analysis phase under the CPU lane (see run_short).
+            with _permit("cpu", cancel):
+                proxy = proxy_mod.analysis_proxy(m, cache)
+                job.stage_done("proxy")
+                cancel.check()
+                log(f"proxy {proxy.name}")
+                audio = stt.extract_audio(m, cache)
+                signals = sig_mod.build(m, audio, proxy, cache)
+                job.stage_done("signals")
+                cancel.check()
+                silence: list = []
+                if fmt.trim_silence:
+                    overall = trim_mod.speech_ratio(tr.words, 0.0, m.duration)
+                    if overall >= 0.55:
+                        silence = trim_mod.silence_spans(audio, cache=cache)
+                        job.stage_done("silence")
+                        cancel.check()
+                        log(f"silence {len(silence)} dead-air span(s) ({overall:.0%} speech)")
+                    else:
+                        log(f"silence skipped (only {overall:.0%} speech)")
             llm = llm or LLM(llm_url=llm_url or getattr(settings, "llm_url", None), stream=getattr(settings, "llm_stream", False), llm_secondary_url=getattr(settings, 'llm_secondary_url', None) if not llm_url else None)
             edl = director.plan_longform(
                 media=m,
@@ -1140,8 +1222,11 @@ def render_from_edl(
     work = Path(work_dir).expanduser() if work_dir else default_work_dir()
     cache = Cache.default()
     # RF-08: same encoder resolver as the run entry points.
-    encoder = enc_mod.resolve_for_settings(FeatureSettings.from_env(), cache)
+    _fs = FeatureSettings.from_env()
+    _apply_scheduler_policy(_fs)
+    encoder = enc_mod.resolve_for_settings(_fs, cache)
     log = get_logger("render")
+    _retention_sweep(cache, log)
 
     aspect = aspect or edl.output.get("aspect") or "source"
     out_w, out_h = render_mod.output_size(
@@ -1383,7 +1468,9 @@ def run_motion(
                 if llm is None:
                     _fs = FeatureSettings.from_env()
                     llm = LLM(llm_url=llm_url or _fs.llm_url, stream=_fs.llm_stream, llm_secondary_url=_fs.llm_secondary_url if not llm_url else None)
-                script = motion.generate_script(prompt, llm, target_seconds)
+                # RF-09: script generation is a provider request — llm lane.
+                with _permit("llm"):
+                    script = motion.generate_script(prompt, llm, target_seconds)
             script_path = job_dir / "script.json"
             _write_json_atomic(script_path, script.to_dict())
             if _has_script:
@@ -1453,12 +1540,15 @@ def run_motion(
                         shutil.copyfile(_entry, wav)
                         log(f"voice scene {i + 1}: cache hit")
                     else:
-                        if _use_ming_local:
-                            tts.synthesize(s.text, wav, reference=_ref_bytes, ref_text=ref_text)
-                        else:
-                            tts.synthesize(s.text, wav)
+                        # RF-09: TTS sidecar lane — one synthesis at a time.
+                        with _permit("tts"):
+                            if _use_ming_local:
+                                tts.synthesize(s.text, wav, reference=_ref_bytes, ref_text=ref_text)
+                            else:
+                                tts.synthesize(s.text, wav)
                         try:
-                            tts_cache.write_file(_entry, wav)
+                            with _permit("io"):
+                                tts_cache.write_file(_entry, wav)
                         except OSError as exc:
                             log(f"voice scene {i + 1}: cache store failed ({exc})")
                     dur = tts_mod.wav_duration(wav)
@@ -1541,9 +1631,12 @@ def run_motion(
                     shutil.copyfile(_render_entry, video)
                     log("hyperframes render: cache hit")
                 else:
-                    motion.render_video(project, video, log=log)
+                    # RF-09: Node/Chromium composition render — render lane.
+                    with _permit("render"):
+                        motion.render_video(project, video, log=log)
                     try:
-                        Cache(work).write_file(_render_entry, video)
+                        with _permit("io"):
+                            Cache(work).write_file(_render_entry, video)
                     except OSError as exc:
                         log(f"hyperframes render: cache store failed ({exc})")
                 job.detail(
@@ -1565,13 +1658,15 @@ def run_motion(
                 job.detail("render", {"status": "skipped (dry run)"})
             else:
                 narration = job_dir / "narration.wav"
-                motion.assemble_narration(
-                    list(zip(wavs, script.offsets())),
-                    script.total_seconds,
-                    narration,
-                    log=log,
-                )
-                motion.mux(video, narration, out, log=log, lufs=qa_mod.TARGET_LUFS)
+                # RF-09: narration mix + mux are bulk I/O over the final media.
+                with _permit("io"):
+                    motion.assemble_narration(
+                        list(zip(wavs, script.offsets())),
+                        script.total_seconds,
+                        narration,
+                        log=log,
+                    )
+                    motion.mux(video, narration, out, log=log, lufs=qa_mod.TARGET_LUFS)
                 job.detail(
                     "render",
                     {"output": str(out), "audio_codec": "aac"},
@@ -1581,6 +1676,11 @@ def run_motion(
                 _qa_gate(out, None, job, log)
             else:
                 job.qa_disposition = jobs.QA_SKIPPED
+            # RF-09: resource metrics for the motion path (same recording as _finish).
+            job.detail("resources", {
+                "scheduler": sched_mod.get_scheduler().snapshot(),
+                "cache": Cache(work).stats(),
+            })
             job.complete()
             return None, job
         except Cancelled:

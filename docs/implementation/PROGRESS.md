@@ -32,7 +32,7 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 | RF-06 Resilient jobs + checkpoint recovery | P0 | DONE | jobs.py lifecycle contract + manifest v2 + bounded startup recovery + explicit CLI/web resume + draft preview gating; cancel-aware FFmpeg with bounded child cleanup; 27 new tests; suite 675 passed |
 | RF-07 Incremental scene render | P1 | DONE | per-clip part identity (position-independent) + probe-gated stream-copy concat with re-encode fallback + staged corruption repair at all three stages; motion path records full-composition fallback; 13 new tests; suite 688 passed |
 | RF-08 Hardware encoders + proxies | P1 | DONE | capability-probed encoder selection (NVENC/AMF/QSV candidates, CRF→cq/qp mapping, honest software fallback); wired config/pipeline/render/CLI/incremental; 22 unit + 3 real-FFmpeg integration tests; NVENC render passes output checks on this machine; suite 713 passed |
-| RF-09 Scheduler + retention | P1 | PENDING | |
+| RF-09 Scheduler + retention | P1 | DONE | bounded per-class FIFO lanes (cpu/asr/align/llm/tts/render/encoder/io) with queue limits, cancel-aware waits, memory ceiling, labelled metrics; cache retention (size cap + free floor + age window, LRU eviction, pins, quarantine/bookkeeping never evicted) ON by default via owner env; wired config/pipeline/CLI (`rf cache [--dry-run]`); 26 unit + 2 integration tests; full suite 742 passed |
 | RF-10 Benchmarks | P1 | PENDING | |
 | RF-11 Multi-provider config/routing | P1 | PENDING | endpoint probe 2026-12-19: primary `192.168.68.100:8080/v1` reachable (HTTP 200, model `qwen4-35b-a3b-gsq-rco-iq3_xxs`, 131072 ctx); secondary `100.91.60.109:8080` UNREACHABLE (connect failed); Ming `192.168.68.102:8765` UNREACHABLE (connect failed) from this machine |
 | RF-12 Structured responses + recovery | P1 | PENDING | |
@@ -327,3 +327,62 @@ Design spike (verified experiment + architecture audit) is on disk in
 
 - QSV GPU availability unverified on this machine (probe decides at runtime).
 - Real-content speedup benchmark vs software: RF-10 territory (owner-gated real media workload).
+
+## RF-09 — Scheduler + cache retention — DONE (2026-12-19)
+
+Design spike: `docs/implementation/rf09-design.md` (verified experiments, lane design,
+lock ordering, exhaustion behaviour, retention, metrics, config, wiring map, test plan).
+
+### Changes made this task
+
+- NEW `reelforge/engine/scheduler.py`: 8 resource classes (`cpu, asr, align, llm, tts,
+  render, encoder, io`), each a bounded FIFO admission lane (defaults cpu=2, asr=1,
+  align=1, llm=2, tts=1, render=1, encoder=2, io=4; queue limit 16). Strict FIFO head
+  admission, cancel/timeout aware waits (0.25s slices), `SchedulerFull`/`SchedulerTimeout`/
+  `SchedulerCancelled`/`SchedulerMemoryError` with reasons, optional process-memory
+  ceiling, per-lane metrics snapshot (`snapshot()`), `record_stage`, process-wide
+  singleton (`get_scheduler`/`configure_scheduler`/`reset_scheduler`).
+  - **Idempotent configuration**: `configure_scheduler` returns the live scheduler
+    unchanged when the effective config matches, replacing only on a genuine change —
+    concurrent jobs in one process must SHARE lanes (the integration test caught the
+    recreate-mid-run race that oversubscribed the ASR lane).
+  - Lock ordering rule (design §3): scheduler permit BEFORE cache lock; cache locks are
+    bounded so permit-held-waits are always finite.
+- `reelforge/engine/cache.py`: retention machinery — `usage()`/`stats()` (hit/miss
+  counters, policy), per-entry `bytes`+`sha256` records on `complete_stage` (digest
+  verified ≤64 MiB, size-only above), `pin`/`unpin`/`pinned` (`.pins.json`), `cleanup()`
+  = retention-only sweep: age window (`retention_days`), size cap (LRU by mtime) and
+  free-floor eviction; quarantine + bookkeeping files never evicted; `Cache.default()`
+  applies owner env policy. `_remove_entry` fixed to `shutil.rmtree` with retry (was
+  `Path.unlink` on a directory → PermissionError retry storm on Windows, eviction
+  silently no-op'd).
+- `reelforge/config.py` `FeatureSettings`: `sched_{cpu,asr,align,llm,tts,render,encoder,io,
+  queue_limit,memory_ceiling_mb}` (env `REELFORGE_SCHED_*`) + `scheduler_limits()`;
+  `cache_max_bytes`/`cache_free_floor_bytes`/`cache_retention_days` (env
+  `REELFORGE_CACHE_*`, defaults 8 GiB / 2 GiB / 30 days — retention ON by default).
+- `reelforge/pipeline.py`: `_permit(name, cancel)` chokepoint (asr/encoder/cpu/tts/llm/
+  render/io call sites), `_apply_scheduler_policy` at job start (run_short/run_longform/
+  render_from_edl), `_retention_sweep` before jobs, resource stats recorded in job
+  detail at completion (`_finish` + run_motion).
+- CLI: `rf cache [--dry-run]` prints `cache.stats()` then the sweep preview/result.
+- Tests: `tests/unit/test_scheduler.py` (14: lane serialization, FIFO order, cancel,
+  timeout, queue-full, release-on-exception, independent lanes, memory ceiling,
+  metrics, singleton + idempotency), `tests/unit/test_cache_retention.py` (12: usage,
+  stats, pins survive across instances, dry-run, age window, size-cap LRU, free floor,
+  bookkeeping protected, default policy from env), `tests/integration/test_concurrent_jobs.py`
+  (2: two `run_short` threads share one cache with ASR max_active==1; lock-order test).
+
+### Evidence (this machine)
+
+- Full suite: **742 passed, 3 skipped** (two consecutive runs, ~76s each — flakiness
+  resolved by idempotent scheduler configuration).
+- Concurrency integration: both jobs complete, shared cache, ASR lane max_active==1.
+- Retention: LRU/floor/age sweeps verified in unit tests; dry-run previews without
+  deleting; pinned and quarantine entries never evicted.
+
+### Not covered (documented)
+
+- GPU system-wide memory admission (probe exists, labelled system-wide; not used for
+  admission — process-only ceiling only, per design §4).
+- Cross-process scheduler sharing (single-process lanes; multi-process contention is
+  OS-level, out of scope).

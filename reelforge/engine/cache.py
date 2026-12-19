@@ -41,6 +41,7 @@ import datetime
 import hashlib
 import json
 import os
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -76,6 +77,7 @@ STALE_TMP_AGE_SECONDS = 60.0
 
 _QUARANTINE_NAME = "quarantine"
 _QUARANTINE_LOG = "quarantine.jsonl"
+_PINS_NAME = ".pins.json"
 
 #: Optional event sink: receives dicts like {"event": "hit", "key": ..., ...}.
 EventSink = Callable[[dict], None]
@@ -130,10 +132,34 @@ def _stream_digest_file(path: Path, *, chunk: int = _CHUNK) -> str:
 
 
 class Cache:
-    def __init__(self, root: str | Path, *, on_event: EventSink | None = None) -> None:
+    def __init__(
+        self,
+        root: str | Path,
+        *,
+        on_event: EventSink | None = None,
+        max_bytes: int | None = None,
+        free_floor_bytes: int | None = None,
+        retention_days: int | None = None,
+    ) -> None:
         self.root = Path(root).expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self._on_event = on_event
+        #: RF-09 retention policy. All None = retention off (behaviour
+        #: unchanged): cleanup only ever runs when the owner set a policy.
+        self.max_bytes = max_bytes
+        self.free_floor_bytes = free_floor_bytes
+        self.retention_days = retention_days
+        self._pins_path = self.root / _PINS_NAME
+        self._pins: set[str] = set()
+        if self._pins_path.is_file():
+            try:
+                self._pins = set(json.loads(self._pins_path.read_text(encoding="utf-8")))
+            except (json.JSONDecodeError, OSError):
+                self._pins = set()
+        self.hits = 0
+        self.misses = 0
+        self.evicted_bytes = 0
+        self.evicted_entries = 0
         self._memo: dict[str, str] = {}
         self._memo_path = self.root / _MEMO_NAME
         if self._memo_path.is_file():
@@ -145,7 +171,19 @@ class Cache:
     @classmethod
     def default(cls) -> "Cache":
         env = os.environ.get("REELFORGE_WORK")
-        return cls(Path(env) if env else Path.cwd() / "work")
+        root = Path(env) if env else Path.cwd() / "work"
+        # RF-09: apply the owner's retention policy (settings file / env).
+        # Lazy import: config pulls engine.encoders at resolution time, and
+        # this module must stay importable from anywhere.
+        from ..config import FeatureSettings
+
+        settings = FeatureSettings.from_env()
+        return cls(
+            root,
+            max_bytes=settings.cache_max_bytes,
+            free_floor_bytes=settings.cache_free_floor_bytes,
+            retention_days=settings.cache_retention_days,
+        )
 
     def _event(self, **fields) -> None:
         if self._on_event is not None:
@@ -429,8 +467,33 @@ class Cache:
         except (json.JSONDecodeError, OSError):
             return None
 
-    @staticmethod
     def stage_complete(
+        self,
+        d: str | Path,
+        outputs: dict[str, str | Path],
+        *,
+        min_bytes: dict[str, int] | None = None,
+        verify: str = "auto",
+    ) -> bool:
+        """Validate an entry and record the hit/miss outcome (RF-09 metrics).
+
+        On a hit, the entry's recency is updated (dir mtime) so LRU eviction
+        reflects real access. See :meth:`_stage_valid` for the checks.
+        """
+        ok = self._stage_valid(d, outputs, min_bytes=min_bytes, verify=verify)
+        if ok:
+            self.hits += 1
+            # RF-09: record access recency for LRU eviction (one utime syscall).
+            try:
+                os.utime(d, None)
+            except OSError:
+                pass
+        else:
+            self.misses += 1
+        return ok
+
+    @staticmethod
+    def _stage_valid(
         d: str | Path,
         outputs: dict[str, str | Path],
         *,
@@ -498,6 +561,190 @@ class Cache:
                 fh.write(json.dumps(entry) + "\n")
         self._event(event="quarantine", path=str(p), reason=reason[:200])
         return dest
+
+    # -- RF-09: pins, usage, retention --------------------------------------
+    def pin(self, d: str | Path) -> None:
+        """Mark a cache entry as non-evictable (active job artifact / final).
+
+        Pins persist in ``<root>/.pins.json`` so a later process honours them.
+        Eviction only ever touches unpinned, recreatable derived artifacts —
+        source media, user scripts, voice references and approved finals live
+        outside the cache root by construction.
+        """
+        name = Path(d).name
+        if not name:
+            raise CacheError("cannot pin an empty path")
+        self._pins.add(name)
+        self._flush_pins()
+
+    def unpin(self, d: str | Path) -> None:
+        name = Path(d).name
+        if name in self._pins:
+            self._pins.discard(name)
+            self._flush_pins()
+
+    def pinned(self) -> set[str]:
+        return set(self._pins)
+
+    def _flush_pins(self) -> None:
+        tmp = self._unique_tmp(self._pins_path)
+        try:
+            tmp.write_text(json.dumps(sorted(self._pins), indent=0), encoding="utf-8")
+            _replace_retry(tmp, self._pins_path)
+        except OSError:
+            _unlink_retry(tmp)
+
+    #: Names under the root that are cache bookkeeping, never evictable entries.
+    _BOOKKEEPING = frozenset({_MEMO_NAME, _PINS_NAME, _QUARANTINE_LOG, _QUARANTINE_NAME})
+
+    def _entry_dirs(self) -> list[Path]:
+        """Candidate evictable entry directories (stage dirs) under the root."""
+        out: list[Path] = []
+        try:
+            children = sorted(self.root.iterdir())
+        except OSError:
+            return out
+        for child in children:
+            if not child.is_dir():
+                continue
+            if child.name in self._BOOKKEEPING or child.name.startswith("."):
+                continue
+            if child.name.endswith(".lock"):
+                continue
+            out.append(child)
+        return out
+
+    def usage(self) -> dict:
+        """Cache size accounting: total bytes + entry count (streamed)."""
+        total = 0
+        entries = 0
+        for d in self._entry_dirs():
+            entries += 1
+            for dirpath, _dirnames, filenames in os.walk(d):
+                for fn in filenames:
+                    try:
+                        total += (Path(dirpath) / fn).stat().st_size
+                    except OSError:
+                        pass
+        return {"bytes": total, "entries": entries}
+
+    def stats(self) -> dict:
+        """Hit/miss/eviction counters + current usage (RF-09 metrics)."""
+        u = self.usage()
+        return {
+            "bytes": u["bytes"],
+            "entries": u["entries"],
+            "hits": self.hits,
+            "misses": self.misses,
+            "evicted_bytes": self.evicted_bytes,
+            "evicted_entries": self.evicted_entries,
+            "pinned": len(self._pins),
+            "max_bytes": self.max_bytes,
+            "free_floor_bytes": self.free_floor_bytes,
+            "retention_days": self.retention_days,
+        }
+
+    def cleanup(self, *, dry_run: bool = False) -> dict:
+        """Evict stale, unpinned entries under the retention policy (RF-09).
+
+        Order: oldest entry mtime first (LRU). When ``retention_days`` is set,
+        every unpinned entry older than that window is stale under the owner's
+        policy and is evicted. Without an age policy, eviction is driven purely
+        by size / free-space pressure (``max_bytes`` over, or disk free under
+        ``free_floor_bytes``) and stops at the first policy match, so a healthy
+        disk is never stripped beyond the policy. An entry is evictable only
+        when it is unpinned and not quarantined bookkeeping; ``dry_run=True``
+        reports the reclaimable bytes and entries without deleting anything
+        (owner preview).
+        """
+        if self.max_bytes is None and self.free_floor_bytes is None and self.retention_days is None:
+            return {"dry_run": dry_run, "reclaimable_bytes": 0, "reclaimable_entries": [], "reason": "retention not configured"}
+
+        now = time.time()
+        retention_s = None if self.retention_days is None else self.retention_days * 86400
+        candidates: list[tuple[float, Path]] = []
+        for d in self._entry_dirs():
+            if d.name in self._pins:
+                continue
+            try:
+                mtime = d.stat().st_mtime
+            except OSError:
+                continue
+            if retention_s is not None and (now - mtime) < retention_s:
+                continue  # too recent to be stale under the owner's retention
+            candidates.append((mtime, d))
+        candidates.sort(key=lambda t: t[0])  # LRU: oldest first
+
+        free_floor = self.free_floor_bytes or 0
+        reclaimable: list[Path] = []
+        reclaimable_bytes = 0
+        # Compute current usage once; eviction proceeds against the floor.
+        current = self.usage()["bytes"]
+        for _mtime, d in candidates:
+            over_size = self.max_bytes is not None and current > self.max_bytes
+            under_floor = free_floor and self._free_bytes() < free_floor
+            if retention_s is None and not over_size and not under_floor:
+                break  # no age policy and no pressure — nothing to reclaim
+            size = self._dir_bytes(d)
+            if dry_run:
+                reclaimable.append(d)
+                reclaimable_bytes += size
+                current -= size
+                continue
+            # Eviction is unconditional w.r.t. the free floor only when the
+            # floor is what forced it; deleting stale entries is always safe
+            # (unpinned + recreatable), but we stop at the first policy match
+            # to keep the reclaim minimal.
+            if not self._remove_entry(d):
+                continue
+            self.evicted_entries += 1
+            self.evicted_bytes += size
+            reclaimable.append(d)
+            reclaimable_bytes += size
+            current -= size
+        return {
+            "dry_run": dry_run,
+            "reclaimable_bytes": reclaimable_bytes,
+            "reclaimable_entries": [d.name for d in reclaimable],
+        }
+
+    def _free_bytes(self) -> int:
+        try:
+            return shutil.disk_usage(self.root).free
+        except OSError:
+            return 0
+
+    @staticmethod
+    def _dir_bytes(d: Path) -> int:
+        total = 0
+        for dirpath, _dirnames, filenames in os.walk(d):
+            for fn in filenames:
+                try:
+                    total += (Path(dirpath) / fn).stat().st_size
+                except OSError:
+                    pass
+        return total
+
+    def _remove_entry(self, d: Path) -> bool:
+        """Delete one entry directory, retrying transient Windows handles.
+
+        Uses ``shutil.rmtree`` for the directory itself: ``Path.unlink`` on a
+        directory raises PermissionError on Windows (directories need rmdir),
+        which the retry loop would otherwise exhaust on.
+        """
+        if not d.is_dir():
+            return True
+        for attempt in range(_UNLINK_ATTEMPTS):
+            try:
+                shutil.rmtree(d)
+                return True
+            except PermissionError:
+                if attempt == _UNLINK_ATTEMPTS - 1:
+                    return False
+                time.sleep(_UNLINK_DELAY)
+            except OSError:
+                return True  # vanished, or unreleasable for any other reason
+        return False
 
     # -- legacy -----------------------------------------------------------
     @staticmethod

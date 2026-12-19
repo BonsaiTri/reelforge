@@ -158,6 +158,15 @@ class LLM:
             clear_discovery_cache(self.work_dir)
 
     def _post(self, provider: Provider, path: str, payload: dict, timeout: float) -> dict:
+        """RF-09: every provider completion request passes the bounded llm
+        lane, so per-provider concurrency is enforced wherever requests fan
+        out (outline blocks, chapters, motion scripts)."""
+        from . import scheduler as sched_mod
+
+        with sched_mod.get_scheduler().acquire("llm"):
+            return self._post_request(provider, path, payload, timeout)
+
+    def _post_request(self, provider: Provider, path: str, payload: dict, timeout: float) -> dict:
         body = json.dumps(payload).encode()
         headers = {"Content-Type": "application/json"}
         if self.stream:
