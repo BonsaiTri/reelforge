@@ -202,7 +202,12 @@ def test_provider_name_override_selects_a_known_endpoint(tmp_path, monkeypatch):
 
 
 def test_cloud_fallback_used_when_nothing_local_answers(tmp_path, monkeypatch):
+    # RF-11: cloud fallback is explicit-only — it must be authorized first.
+    monkeypatch.delenv("REELFORGE_ALLOW_CLOUD_FALLBACK", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-cloud")
+    with pytest.raises(L.LLMError):
+        L.discover_providers(tmp_path, endpoints=[], ttl=0.0)
+    monkeypatch.setenv("REELFORGE_ALLOW_CLOUD_FALLBACK", "1")
     providers = L.discover_providers(tmp_path, endpoints=[], ttl=0.0)
     assert [p.name for p in providers] == ["openai"]
     assert providers[0].api_key == "sk-cloud"

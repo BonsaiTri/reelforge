@@ -31,18 +31,6 @@ from .openai_stream import parse_sse_stream
 
 
 @dataclass
-class Provider:
-    name: str
-    base_url: str
-    api_key: str | None = None
-    model: str | None = None
-    timeout: float | None = None
-
-    def url(self, path: str) -> str:
-        return self.base_url.rstrip("/") + path
-
-
-@dataclass
 class Result:
     text: str
     provider: str
@@ -59,6 +47,39 @@ class Result:
 
 class LLMError(RuntimeError):
     pass
+
+
+#: Task roles a provider may serve (RF-11). An empty `Provider.roles` means
+#: "every role" — the backward-compatible default for legacy configs.
+ALL_ROLES = ("plan", "generate", "review", "repair", "overflow")
+
+#: Circuit-breaker defaults (RF-11): open after this many consecutive
+#: connection-level failures, half-open probe after the cooldown.
+BREAKER_FAILURE_THRESHOLD = 3
+BREAKER_COOLDOWN_S = 60.0
+
+
+@dataclass
+class Provider:
+    name: str
+    base_url: str
+    api_key: str | None = None
+    model: str | None = None
+    timeout: float | None = None
+    #: RF-11 role eligibility; empty tuple = all roles (legacy behaviour).
+    roles: tuple[str, ...] = ()
+    #: RF-11 per-provider concurrency permit; None = bounded only by the
+    #: global llm scheduler lane.
+    max_concurrency: int | None = None
+    #: RF-11 established feature flags (streaming/schema/context_budget).
+    #: Empty = not established — "not established" is never "supported".
+    capabilities: dict = field(default_factory=dict)
+
+    def url(self, path: str) -> str:
+        return self.base_url.rstrip("/") + path
+
+    def serves(self, task: str) -> bool:
+        return not self.roles or task in self.roles
 
 
 def _endpoint_origin(url: str) -> str:
@@ -85,6 +106,121 @@ def _endpoint_origin(url: str) -> str:
         return "[unavailable]"
 
 
+@dataclass
+class ProviderHealth:
+    """Per-provider health state (RF-11). Reachability, discovery and model
+    availability are recorded separately; a capability is only marked
+    established from a real observed call, never from a probe."""
+
+    state: str = "closed"          # closed | open | half_open
+    failures: int = 0
+    opened_at: float | None = None
+    last_latency_s: float | None = None
+    last_error: str = ""           # sanitized exception type name only
+    last_success: float | None = None
+    reachable: bool | None = None
+    discovery_ok: bool | None = None
+    model_ok: bool | None = None
+    last_probe: float | None = None
+
+    def snapshot(self) -> dict:
+        return {
+            "state": self.state,
+            "failures": self.failures,
+            "last_error": self.last_error,
+            "reachable": self.reachable,
+            "discovery_ok": self.discovery_ok,
+            "model_ok": self.model_ok,
+            "last_latency_s": self.last_latency_s,
+        }
+
+
+class HealthTracker:
+    """Circuit breaker + bounded health memory for provider endpoints (RF-11).
+
+    closed -> open after `threshold` consecutive connection-level failures;
+    open -> half_open after `cooldown_s`, admitting ONE probe (single-flight,
+    no thundering herd); a success closes, a failure re-opens. `on_half_open`
+    lets the owner (LLM) drop a liveness entry so the provider can be re-probed.
+    """
+
+    def __init__(self, threshold: int = BREAKER_FAILURE_THRESHOLD,
+                 cooldown_s: float = BREAKER_COOLDOWN_S,
+                 now=None, on_half_open=None) -> None:
+        self.threshold = max(1, int(threshold))
+        self.cooldown_s = max(0.0, float(cooldown_s))
+        self._now = now or time.monotonic
+        self._on_half_open = on_half_open
+        self._states: dict[str, ProviderHealth] = {}
+        self._half_open_inflight: set[str] = set()
+        self._lock = threading.Lock()
+
+    def _health(self, name: str) -> ProviderHealth:
+        h = self._states.get(name)
+        if h is None:
+            h = ProviderHealth()
+            self._states[name] = h
+        return h
+
+    def record_success(self, name: str, latency_s: float | None = None,
+                       *, reachable: bool = True, discovery_ok: bool | None = None,
+                       model_ok: bool | None = None) -> None:
+        with self._lock:
+            h = self._health(name)
+            h.state = "closed"
+            h.failures = 0
+            h.opened_at = None
+            h.last_success = self._now()
+            h.reachable = reachable
+            if discovery_ok is not None:
+                h.discovery_ok = discovery_ok
+            if model_ok is not None:
+                h.model_ok = model_ok
+            if latency_s is not None:
+                h.last_latency_s = latency_s
+            self._half_open_inflight.discard(name)
+
+    def record_failure(self, name: str, error_type: str = "") -> None:
+        with self._lock:
+            h = self._health(name)
+            h.failures += 1
+            h.reachable = False
+            h.last_error = str(error_type)[:64]
+            if h.state == "half_open":
+                h.state = "open"
+                h.opened_at = self._now()
+                self._half_open_inflight.discard(name)
+            elif h.failures >= self.threshold and h.state == "closed":
+                h.state = "open"
+                h.opened_at = self._now()
+
+    def allow(self, name: str) -> bool:
+        """May this provider be used for a fresh attempt right now?"""
+        with self._lock:
+            h = self._health(name)
+            if h.state == "closed":
+                return True
+            if h.state == "half_open":
+                return False  # the single in-flight probe owns the slot
+            # open: cooldown elapsed? become half-open and admit one probe.
+            if h.opened_at is not None and self._now() - h.opened_at >= self.cooldown_s:
+                h.state = "half_open"
+                if name in self._half_open_inflight:
+                    return False
+                self._half_open_inflight.add(name)
+                if self._on_half_open is not None:
+                    try:
+                        self._on_half_open(name)
+                    except Exception:  # noqa: BLE001 — callback must not break routing
+                        pass
+                return True
+            return False
+
+    def snapshot(self) -> dict[str, dict]:
+        with self._lock:
+            return {name: h.snapshot() for name, h in self._states.items()}
+
+
 class LLM:
     def __init__(
         self,
@@ -96,6 +232,8 @@ class LLM:
         llm_url: str | None = None,
         stream: bool = False,
         llm_secondary_url: str | None = None,
+        allow_cloud_fallback: bool | None = None,
+        on_attempt=None,
     ) -> None:
         # Explicit providers win and disable discovery entirely (tests,
         # hermetic callers). Otherwise discovery runs on the first call.
@@ -106,6 +244,11 @@ class LLM:
         self.llm_url = llm_url
         self.llm_secondary_url = llm_secondary_url
         self.stream = stream
+        if allow_cloud_fallback is None:
+            allow_cloud_fallback = _config.FeatureSettings.from_env().llm_allow_cloud_fallback
+        self.allow_cloud_fallback = bool(allow_cloud_fallback)
+        # RF-11: optional sink for sanitized attempt records (manifest hook).
+        self.on_attempt = on_attempt
         # `discover=None` -> discover unless providers were injected;
         # `discover=True` -> always discover (used when a caller wants the
         # local endpoints even though it also passed a provider list);
@@ -119,6 +262,74 @@ class LLM:
         self._model_cache: dict[str, str] = {}
         self._dead: set[str] = set()
         self._lock = threading.Lock()
+        # RF-11: circuit breaker + attempt log. The half-open callback drops a
+        # provider from the liveness cache so `available()` re-probes it.
+        self.health = HealthTracker(on_half_open=self._revive)
+        self._permits: dict[str, threading.Semaphore] = {}
+        self._permit_lock = threading.Lock()
+        from collections import deque
+
+        self._attempts: deque = deque(maxlen=20)
+
+    def _revive(self, name: str) -> None:
+        """Circuit half-open: forget the dead mark so the provider is re-probed."""
+        with self._lock:
+            self._dead.discard(name)
+            self._alive = None
+
+    def _permit(self, provider: Provider):
+        """Per-provider capacity permit (RF-11). None when the provider has no
+        per-provider limit (the global llm scheduler lane still applies)."""
+        limit = provider.max_concurrency
+        if not limit or limit <= 0:
+            return None
+        with self._permit_lock:
+            sem = self._permits.get(provider.name)
+            if sem is None:
+                sem = threading.Semaphore(int(limit))
+                self._permits[provider.name] = sem
+        return sem
+
+    def route(self, task: str = "generate") -> list[Provider]:
+        """Deterministic candidate order (RF-11): configured precedence, then
+        role eligibility, circuit state and liveness. Capacity is NOT checked
+        here — `chat()` acquires permits in candidate order so a full provider
+        simply falls through to the next eligible one."""
+        self._ensure_providers()
+        return [p for p in self.providers
+                if p.serves(task) and p.name not in self._dead
+                and self.health.allow(p.name)]
+
+    def attempt_log(self) -> list[dict]:
+        """Sanitized recent attempt records (provider id, origin, outcome,
+        timing). Never contains prompts, paths, queries or credentials."""
+        with self._lock:
+            return [dict(a) for a in self._attempts]
+
+    def _record_attempt(self, provider: Provider, task: str, outcome: str,
+                        elapsed_s: float | None = None, error_type: str = "",
+                        model: str = "") -> None:
+        record = {
+            "provider": provider.name,
+            "origin": _endpoint_origin(provider.base_url),
+            "task": task,
+            "outcome": outcome,
+            "elapsed_s": round(elapsed_s, 3) if elapsed_s is not None else None,
+        }
+        if error_type:
+            record["error_type"] = str(error_type)[:64]
+        if model:
+            record["model"] = str(model)[:128]
+        with self._lock:
+            self._attempts.append(record)
+        if self.on_attempt is not None:
+            try:
+                self.on_attempt(dict(record))
+            except Exception:  # never let manifest bookkeeping break a job
+                pass
+
+    def health_snapshot(self) -> dict[str, dict]:
+        return self.health.snapshot()
 
     # -- discovery -------------------------------------------------------
     @classmethod
@@ -303,67 +514,102 @@ class LLM:
         temperature: float = 0.2,
         max_tokens: int = 4096,
         attempt_provider: Provider | None = None,
+        task: str = "generate",
     ) -> Result:
         self._ensure_providers()
-        provider = attempt_provider or (self.available() or [None])[0]
-        if provider is None:
-            if self.llm_url and not self._explicit:
-                raise LLMError(
-                    "Explicit LLM endpoint unreachable. Check the configured URL and its /models response."
+        candidates = [attempt_provider] if attempt_provider is not None else self.route(task)
+        last_error: Exception | None = None
+        for provider in candidates:
+            sem = self._permit(provider)
+            if sem is not None and not sem.acquire(blocking=False):
+                # Capacity full (RF-11): fall through to the next eligible
+                # provider rather than queueing behind this one.
+                self._record_attempt(provider, task, "capacity_full")
+                last_error = LLMError(f"{provider.name}: capacity full")
+                continue
+            try:
+                try:
+                    model = self.model_for(provider)
+                except LLMError as exc:
+                    self.health.record_failure(provider.name, type(exc).__name__)
+                    self._record_attempt(provider, task, "discovery_failed",
+                                         error_type=type(exc).__name__)
+                    last_error = exc
+                    continue
+                payload = {
+                    "model": model,
+                    "messages": messages,
+                    "temperature": temperature,
+                    "max_tokens": max_tokens,
+                    "stream": self.stream,
+                }
+                # Ask reasoning models to skip the think block. Two spellings because
+                # there is no standard: `chat_template_kwargs.enable_thinking=false` is
+                # honoured by vLLM/SGLang and llama.cpp, while Ollama reads a top-level
+                # `think`. Without both, Qwen3-class models spend the whole output
+                # budget on chain-of-thought and never emit the JSON. Unknown fields are
+                # ignored by every OpenAI-compatible server.
+                payload["chat_template_kwargs"] = {"enable_thinking": False}
+                payload["think"] = False
+                payload["reasoning_effort"] = "low"
+
+                _get_logger("llm-endpoint")(_endpoint_origin(provider.base_url))
+                t0 = time.perf_counter()
+                try:
+                    data = self._post(
+                        provider, "/chat/completions", payload, provider.timeout or self.timeout
+                    )
+                except urllib.error.URLError as exc:
+                    # Connection-level failure: generation never started, so a
+                    # compatible next provider is a safe retry under routing policy.
+                    self.mark_dead(provider)
+                    self.health.record_failure(provider.name, type(exc).__name__)
+                    self._record_attempt(provider, task, "unreachable",
+                                         time.perf_counter() - t0, type(exc).__name__, model)
+                    last_error = exc
+                    continue
+                except (OSError, http.client.HTTPException) as exc:
+                    # Ambiguous: the body may already have been processed. Never
+                    # switch destination or replay (RF-12) — surface a typed failure.
+                    self.mark_dead(provider)
+                    self.health.record_failure(provider.name, type(exc).__name__)
+                    self._record_attempt(provider, task, "ambiguous_failure",
+                                         time.perf_counter() - t0, type(exc).__name__, model)
+                    raise LLMError(f"{provider.name} request failed ({type(exc).__name__})") from exc
+                elapsed = time.perf_counter() - t0
+                self.health.record_success(provider.name, elapsed, model_ok=True)
+                self._record_attempt(provider, task, "ok", elapsed, model=model)
+
+                choice = (data.get("choices") or [{}])[0]
+                msg = choice.get("message") or {}
+                text = (msg.get("content") or "").strip()
+                reasoning = (msg.get("reasoning_content") or msg.get("reasoning") or "").strip()
+
+                if not text and reasoning:
+                    raise LLMError(
+                        f"{provider.name}/{model}: model spent its whole budget thinking "
+                        f"({len(reasoning)} chars of reasoning, finish_reason={choice.get('finish_reason')}). "
+                        "Increase max_tokens."
+                    )
+                return Result(
+                    text=text,
+                    provider=provider.name,
+                    model=str(model).split("/")[-1],
+                    reasoning=reasoning,
+                    usage=data.get("usage") or {},
+                    elapsed=elapsed,
+                    finish_reason=str(choice.get("finish_reason") or ""),
                 )
+            finally:
+                if sem is not None:
+                    sem.release()
+        if self.llm_url and not self._explicit:
             raise LLMError(
-                "no LLM endpoint available. Check REELFORGE_LLM_URL or start a local server."
-            )
-        model = self.model_for(provider)
-
-        payload = {
-            "model": model,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "stream": self.stream,
-        }
-        # Ask reasoning models to skip the think block. Two spellings because
-        # there is no standard: `chat_template_kwargs.enable_thinking=false` is
-        # honoured by vLLM/SGLang and llama.cpp, while Ollama reads a top-level
-        # `think`. Without both, Qwen3-class models spend the whole output
-        # budget on chain-of-thought and never emit the JSON. Unknown fields are
-        # ignored by every OpenAI-compatible server.
-        payload["chat_template_kwargs"] = {"enable_thinking": False}
-        payload["think"] = False
-        payload["reasoning_effort"] = "low"
-
-        _get_logger("llm-endpoint")(_endpoint_origin(provider.base_url))
-        t0 = time.perf_counter()
-        try:
-            data = self._post(
-                provider, "/chat/completions", payload, provider.timeout or self.timeout
-            )
-        except (urllib.error.URLError, OSError) as exc:
-            self.mark_dead(provider)
-            raise LLMError(f"{provider.name} unreachable ({type(exc).__name__})") from exc
-        elapsed = time.perf_counter() - t0
-
-        choice = (data.get("choices") or [{}])[0]
-        msg = choice.get("message") or {}
-        text = (msg.get("content") or "").strip()
-        reasoning = (msg.get("reasoning_content") or msg.get("reasoning") or "").strip()
-
-        if not text and reasoning:
-            raise LLMError(
-                f"{provider.name}/{model}: model spent its whole budget thinking "
-                f"({len(reasoning)} chars of reasoning, finish_reason={choice.get('finish_reason')}). "
-                "Increase max_tokens."
-            )
-        return Result(
-            text=text,
-            provider=provider.name,
-            model=str(model).split("/")[-1],
-            reasoning=reasoning,
-            usage=data.get("usage") or {},
-            elapsed=elapsed,
-            finish_reason=str(choice.get("finish_reason") or ""),
-        )
+                "Explicit LLM endpoint unreachable. Check the configured URL and its /models response."
+            ) from last_error
+        raise LLMError(
+            "no LLM endpoint available. Check REELFORGE_LLM_URL or start a local server."
+        ) from last_error
 
     # -- json ------------------------------------------------------------
     def json(
@@ -547,13 +793,15 @@ def discover_providers(
     timeout: float = 3.0,
     force: bool = False,
     endpoints: list[dict] | None = None,
+    allow_cloud_fallback: bool | None = None,
 ) -> list[Provider]:
     """Resolve usable LLM endpoints, lazily and deterministically.
 
     1. explicit CLI/env overrides (no probing)
     2. cached probe result (work/discovery.json, TTL 1 h)
     3. concurrent local probe in fixed precedence order
-    4. cloud API fallbacks (OPENAI_API_KEY / OPENROUTER_API_KEY)
+    4. cloud API fallbacks — ONLY when explicitly authorized (RF-11):
+       allow_cloud_fallback (config/env/parameter), never silently.
     """
     ttl = _config.DISCOVERY_TTL_SECONDS if ttl is None else ttl
     explicit = _explicit_providers()
@@ -576,13 +824,17 @@ def discover_providers(
                 for spec in ready]
 
     clear_discovery_cache(work_dir)
-    cloud = _cloud_providers()
-    if cloud:
-        return [Provider(**spec) for spec in cloud]
+    if allow_cloud_fallback is None:
+        allow_cloud_fallback = _config.FeatureSettings.from_env().llm_allow_cloud_fallback
+    if allow_cloud_fallback:
+        cloud = _cloud_providers()
+        if cloud:
+            return [Provider(**spec) for spec in cloud]
     raise LLMError(
         "no LLM endpoint resolved. Start llama.cpp (:8080), Ollama (:11434), vLLM (:8000) "
         "or LM Studio (:1234), set REELFORGE_LLM_URL, or export OPENAI_API_KEY / "
-        "OPENROUTER_API_KEY."
+        "OPENROUTER_API_KEY together with REELFORGE_ALLOW_CLOUD_FALLBACK=1 "
+        "(cloud fallback is explicit-only)."
     )
 
 

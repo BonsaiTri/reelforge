@@ -313,17 +313,23 @@ def check_llm() -> Check:
 
     settings = FeatureSettings.from_env()
     if settings.llm_url:
+        from .engine.llm import _endpoint_origin
+
+        llm = LLM(
+            llm_url=settings.llm_url,
+            llm_secondary_url=settings.llm_secondary_url,
+            timeout=0.4,
+        )
         try:
-            available = LLM(
-                llm_url=settings.llm_url,
-                llm_secondary_url=settings.llm_secondary_url,
-                timeout=0.4,
-            ).available()
+            available = llm.available()
         except (LLMError, OSError, ValueError):
-            return Check("llm", MISSING, "configured LLM endpoint not reachable")
+            available = False
+        # providers are populated by the availability probe (_ensure_providers).
+        detail = {"origins": [_endpoint_origin(p.base_url) for p in llm.providers],
+                  "roles": {p.name: list(p.roles) for p in llm.providers}}
         if available:
-            return Check("llm", OK, "configured LLM endpoint is available")
-        return Check("llm", MISSING, "configured LLM endpoint not reachable")
+            return Check("llm", OK, "configured LLM endpoint is available", detail)
+        return Check("llm", MISSING, "configured LLM endpoint not reachable", detail)
     try:
         providers = discover_providers(timeout=0.4)
     except Exception as exc:  # noqa: BLE001 - a probe must never raise
@@ -335,7 +341,12 @@ def check_llm() -> Check:
         return Check("llm", MISSING, "no local LLM answered (llama.cpp :8080, Ollama :11434)")
     if providers:
         names = ", ".join(sorted(p.name for p in providers))
-        return Check("llm", OK, f"found {names}", {"providers": sorted(p.name for p in providers)})
+        from .engine.llm import _endpoint_origin
+
+        detail = {"providers": sorted(p.name for p in providers),
+                  "origins": [_endpoint_origin(p.base_url) for p in providers],
+                  "roles": {p.name: list(p.roles) for p in providers}}
+        return Check("llm", OK, f"found {names}", detail)
     if os.environ.get("OPENAI_API_KEY"):
         return Check("llm", OK, "OPENAI_API_KEY is set")
     return Check("llm", MISSING, "no local endpoint answered (llama.cpp :8080, Ollama :11434)")

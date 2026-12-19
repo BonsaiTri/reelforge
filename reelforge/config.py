@@ -77,11 +77,21 @@ def default_hf_cache() -> Path:
 class LlmSettings:
     """User-config-file layer for LLM providers.
 
-    Per-provider overrides: {"hermes": {"base_url": ..., "api_key": ...,
-    "model": ..., "timeout": ...}, ...}
+    Legacy shape: {"hermes": {"base_url": ..., "api_key": ..., "model": ...,
+    "timeout": ...}, ...} — per-name overrides of the built-ins.
+
+    RF-11 shape (additive): {"providers": [{"name": "local-a",
+    "base_url": ..., "model": ..., "roles": [...], "max_concurrency": N},
+    ...], "routing_mode": ..., "allow_cloud_fallback": ...}. The providers list
+    is the owner's explicit configuration; it takes precedence over the
+    built-in auto-discovery list but never over $REELFORGE_LLM_URL.
     """
 
     overrides: dict = field(default_factory=dict)
+    providers: list = field(default_factory=list)
+    routing_mode: str = ""
+    allow_cloud_fallback: bool | None = None
+    generation_failover: str = ""
 
     @classmethod
     def load(cls) -> "LlmSettings":
@@ -89,10 +99,24 @@ class LlmSettings:
             try:
                 data = json.loads(USER_CONFIG_PATH.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
-                    return cls(overrides={str(k): v for k, v in data.items() if isinstance(v, dict)})
+                    overrides = {str(k): v for k, v in data.items()
+                                 if isinstance(v, dict) and k != "providers"}
+                    providers = data.get("providers")
+                    if not isinstance(providers, list):
+                        providers = []
+                    mode = data.get("routing_mode")
+                    cloud = data.get("allow_cloud_fallback")
+                    failover = data.get("generation_failover")
+                    return cls(
+                        overrides=overrides,
+                        providers=[p for p in providers if isinstance(p, dict)],
+                        routing_mode=str(mode) if isinstance(mode, str) else "",
+                        allow_cloud_fallback=bool(cloud) if isinstance(cloud, bool) else None,
+                        generation_failover=str(failover) if isinstance(failover, str) else "",
+                    )
             except (json.JSONDecodeError, OSError):
                 pass
-        return cls(overrides={})
+        return cls(overrides={}, providers=[])
 
 
 def llm_env_override() -> dict | None:
@@ -109,12 +133,45 @@ def llm_env_override() -> dict | None:
     }
 
 
+def _llm_allow_cloud(settings: "LlmSettings") -> bool:
+    """RF-11: cloud fallback is explicit-only. $REELFORGE_ALLOW_CLOUD_FALLBACK
+    overrides the llm.json `allow_cloud_fallback` value; default is False."""
+    env = os.environ.get("REELFORGE_ALLOW_CLOUD_FALLBACK")
+    if env is not None and env.strip():
+        return env.strip().lower() in {"1", "true", "yes", "on"}
+    if settings.allow_cloud_fallback is not None:
+        return bool(settings.allow_cloud_fallback)
+    return False
+
+
 def llm_providers() -> list[dict]:
     """Built-in providers merged with the user config file, then the env
     override (highest precedence of the file-based layers). CLI-level
-    selection happens on top of this, in the engine."""
-    overrides = LlmSettings.load().overrides
+    selection happens on top of this, in the engine.
+
+    RF-11 precedence: env override > owner `providers` list from llm.json >
+    built-ins with per-name overrides. Owner-list entries may carry `roles`
+    and `max_concurrency`; legacy override dicts keep working unchanged.
+    """
+    settings = LlmSettings.load()
+    overrides = settings.overrides
     out: list[dict] = []
+    for spec in settings.providers:
+        entry = {
+            "name": str(spec.get("name") or spec.get("id") or "owner"),
+            "base_url": spec.get("base_url"),
+            "api_key": spec.get("api_key"),
+            "model": spec.get("model"),
+            "timeout": spec.get("timeout"),
+        }
+        roles = spec.get("roles")
+        if isinstance(roles, (list, tuple)) and roles:
+            entry["roles"] = tuple(str(r) for r in roles)
+        cap = spec.get("max_concurrency")
+        if isinstance(cap, int) and cap > 0:
+            entry["max_concurrency"] = cap
+        if entry["base_url"]:
+            out.append(entry)
     for spec in DEFAULT_LLM_PROVIDERS:
         ov = overrides.get(spec["name"]) or {}
         out.append(
@@ -248,6 +305,15 @@ class FeatureSettings:
     llm_url: str | None = None
     llm_secondary_url: str | None = None
     llm_stream: bool = False
+    # RF-11 routing policy. "primary_only" keeps the legacy single/secondary
+    # behaviour; "primary_with_compatible_secondary" lets an explicitly
+    # configured secondary serve its roles (review/repair/overflow). Cloud
+    # fallback is explicit-only: without it, OPENAI_API_KEY/OPENROUTER_API_KEY
+    # are never consulted. generation_failover stays opt_in: no automatic
+    # destination switch mid-generation (RF-12 governs recovery).
+    llm_routing_mode: str = "primary_only"
+    llm_allow_cloud_fallback: bool = False
+    llm_generation_failover: str = "off"
     # RF-08 render encoder: "software" (libx264, default), "auto" (first
     # probed-working hardware candidate in platform order), or an explicit
     # hardware encoder name. Hardware candidates are validated by an actual
@@ -355,6 +421,11 @@ class FeatureSettings:
             llm_url=text("llm_url", "REELFORGE_LLM_URL", "") or None,
             llm_secondary_url=text("llm_secondary_url", "REELFORGE_LLM_SECONDARY_URL", "") or None,
             llm_stream=boolean("llm_stream", "REELFORGE_LLM_STREAM"),
+            llm_routing_mode=choice("llm_routing_mode", "REELFORGE_LLM_ROUTING_MODE",
+                                    "primary_only", ("primary_only", "primary_with_compatible_secondary")),
+            llm_allow_cloud_fallback=_llm_allow_cloud(LlmSettings.load()),
+            llm_generation_failover=choice("llm_generation_failover", "REELFORGE_LLM_GENERATION_FAILOVER",
+                                           "off", ("off", "opt_in")),
             encoder_mode=choice("encoder_mode", "REELFORGE_ENCODER_MODE", "software", ENCODER_MODES),
             encoder_hw_fallback=boolean("encoder_hw_fallback", "REELFORGE_ENCODER_HW_FALLBACK"),
             sched_cpu=optional_int("sched_cpu", "REELFORGE_SCHED_CPU", None),

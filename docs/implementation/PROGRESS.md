@@ -33,8 +33,8 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 | RF-07 Incremental scene render | P1 | DONE | per-clip part identity (position-independent) + probe-gated stream-copy concat with re-encode fallback + staged corruption repair at all three stages; motion path records full-composition fallback; 13 new tests; suite 688 passed |
 | RF-08 Hardware encoders + proxies | P1 | DONE | capability-probed encoder selection (NVENC/AMF/QSV candidates, CRF→cq/qp mapping, honest software fallback); wired config/pipeline/render/CLI/incremental; 22 unit + 3 real-FFmpeg integration tests; NVENC render passes output checks on this machine; suite 713 passed |
 | RF-09 Scheduler + retention | P1 | DONE | bounded per-class FIFO lanes (cpu/asr/align/llm/tts/render/encoder/io) with queue limits, cancel-aware waits, memory ceiling, labelled metrics; cache retention (size cap + free floor + age window, LRU eviction, pins, quarantine/bookkeeping never evicted) ON by default via owner env; wired config/pipeline/CLI (`rf cache [--dry-run]`); 26 unit + 2 integration tests; full suite 742 passed |
-| RF-10 Benchmarks | P1 | PENDING | |
-| RF-11 Multi-provider config/routing | P1 | PENDING | endpoint probe 2026-12-19: primary `192.168.68.100:8080/v1` reachable (HTTP 200, model `qwen4-35b-a3b-gsq-rco-iq3_xxs`, 131072 ctx); secondary `100.91.60.109:8080` UNREACHABLE (connect failed); Ming `192.168.68.102:8765` UNREACHABLE (connect failed) from this machine |
+| RF-10 Benchmarks | P1 | DONE | `reelforge/bench.py` (B1–B9 workloads, isolated cold/warm cache roots, machine report, JSON/CSV/MD writers, `stage_times` in job manifests); CLI `reelforge bench --workloads --samples --out --label [--live]`; 15 unit + 1 integration test; baseline recorded 2026-12-19 (docs/implementation/benchmarks/baseline-2026-12-19/); suite 785 passed |
+| RF-11 Multi-provider config/routing | P1 | DONE | provider roles + per-provider concurrency permits; circuit breaker (closed/open/half-open, threshold 3, cooldown 60s, single-flight probes); owner-configurable `providers` list in llm.json; conservative defaults (primary_only, cloud fallback explicit-only via `REELFORGE_ALLOW_CLOUD_FALLBACK`); sanitized origins/attempt records in job manifests (`llm_attempts`, bounded 20); doctor reports origins+roles; 24 routing tests + updated discovery test; suite 785 passed. Endpoint probe 2026-12-19: primary `192.168.68.100:8080/v1` reachable (model `qwen4-35b-a3b-gsq-rco-iq3_xxs`, 131072 ctx); secondary `100.91.60.109:8080` UNREACHABLE; Ming `192.168.68.102:8765` UNREACHABLE from this machine — production code carries no hardcoded addresses (owner config only) |
 | RF-12 Structured responses + recovery | P1 | PENDING | |
 | RF-13 Context-aware transcript planning | P1 | PENDING | |
 | RF-14 Ming audio-return + voice fidelity | P1 | PENDING | remote Ming unreachable from this machine → end-to-end remote validation BLOCKED pending owner/network access |
@@ -386,3 +386,107 @@ lock ordering, exhaustion behaviour, retention, metrics, config, wiring map, tes
   admission — process-only ceiling only, per design §4).
 - Cross-process scheduler sharing (single-process lanes; multi-process contention is
   OS-level, out of scope).
+
+## RF-10 — Reproducible benchmark suite — DONE (2026-12-19)
+
+Design spike: `docs/implementation/rf10-design.md` (workload mapping, isolation
+protocol, measurement rules).
+
+### Changes made this task
+
+- NEW `reelforge/bench.py`: nine workloads B1–B9 (cold short run, longform stage
+  scaling, motion pasted 4/8 scenes, warm rerun, one-scene-change incremental,
+  queued concurrency, hardware-vs-software encode, provider-failure+resume),
+  `machine_report()` (OS/CPU/RAM/FFmpeg/GPU/build), synthetic A/V fixtures,
+  stub ASR/LLM/TTS backends (`_SilentTTS` for motion voice branches), isolated
+  cold/warm cache roots, `ffprobe` output identity+correctness checks,
+  process-only peak memory sampler, median/min/max/n aggregation, JSON/CSV/
+  `REPORT.md` writers, `run_bench()` entry point.
+- `reelforge/pipeline.py`: additive `Job.stage_times` manifest field (every
+  `stage_done` records its own wall seconds).
+- CLI: `reelforge bench [--workloads B1,B5] [--samples N] [--out DIR]
+  [--label L] [--live]` (commands.py `cmd_bench`).
+- Baseline artifacts gitignored: per-run private work dirs (`*-private/`) and
+  default `bench-results/` hold caches/fixtures/outputs (1.4 GiB for the
+  baseline) — only REPORT.md/results.json/results.csv are committed.
+
+### Evidence (this machine, 2026-12-19)
+
+Baseline `docs/implementation/benchmarks/baseline-2026-12-19/` (Windows 11,
+24 CPUs, 31 GiB RAM, FFmpeg 9.0.2, 16 GiB GPU, build 0.1.1+unknown), medians:
+
+| Workload | Result |
+|---|---|
+| B1 cold short ×3 | wall 5.321 s [5.124–5.331] |
+| B2 longform ×1 | wall 16.257 s |
+| B3 motion 4 scenes ×1 | wall 18.63 s |
+| B4 motion 8 scenes ×1 | wall 28.992 s |
+| B5 warm rerun ×3 | wall 1.551 s [1.404–1.564] (≈3.4× vs cold) |
+| B6 one-scene change ×3 | base 5.55 s → changed 4.652 s, 2 deps regenerated |
+| B7 3 queued jobs ×1 | total 3.815 s, 0.524 jobs/s |
+| B8 hw vs sw encode ×3 | latency ratio 0.246 [0.241–0.308] |
+| B9 failure+resume ×3 | fail 0.913 s, resume 4.445 s |
+
+REPORT.md discloses that injected stubs bypass the ASR cache and that render-part
+reuse is served via `Cache.hit`, so avoided work is measured as wall time.
+
+### Tests
+
+`tests/unit/test_bench.py` (15: registry B1–B9, machine report keys, aggregation,
+writers, silent TTS durations, stub protocols) + `tests/integration/test_bench_smoke.py`
+(warm-rerun smoke with small fixture). Full suite after RF-10+RF-11: **785 passed,
+3 skipped**.
+
+## RF-11 — Multi-provider config, discovery and routing — DONE (2026-12-19)
+
+Design spike: `docs/implementation/rf11-design.md`.
+
+### Changes made this task
+
+- `reelforge/engine/llm.py`:
+  - `Provider` extended: `roles` (empty = all roles, legacy-compatible),
+    `max_concurrency`, `capabilities`; `serves(task)`.
+  - `ProviderHealth` + `HealthTracker`: circuit breaker closed/open/half-open,
+    failure threshold 3, cooldown 60 s, single-flight half-open probes,
+    `on_half_open` revival hook (drops dead mark so `available()` re-probes).
+  - `LLM.route(task)`: configured precedence → role eligibility → breaker/liveness;
+    capacity checked at acquire time (non-blocking permits; full provider falls
+    through to the next eligible one).
+  - `chat(task=...)` outcome taxonomy recorded in a bounded (20) sanitized
+    attempt log: `ok` / `capacity_full` / `discovery_failed` / `unreachable`
+    (connection-level, safe compatible failover) / `ambiguous_failure`
+    (post-transmission: never auto-resend or switch destination — RF-12 split).
+  - `on_attempt` callback sink; `allow_cloud_fallback` explicit-only
+    (env `REELFORGE_ALLOW_CLOUD_FALLBACK` or llm.json, default False).
+- `reelforge/config.py`: owner `providers` list in llm.json (name/base_url/
+  api_key/model/timeout/roles/max_concurrency), legacy per-name overrides kept;
+  env override keeps highest precedence; `FeatureSettings`:
+  `llm_routing_mode` (default `primary_only`), `llm_allow_cloud_fallback`
+  (default False), `llm_generation_failover` (default `off`).
+- `reelforge/pipeline.py`: additive manifest field `llm_attempts` — bounded 20
+  sanitized records (provider id, origin `scheme://host[:port]`, task, outcome,
+  elapsed), wired at all three LLM construction sites; never contains prompts,
+  paths, queries or credentials.
+- `reelforge/doctor.py`: `check_llm` reports sanitized origins + role map for
+  configured and discovered providers.
+- No hardcoded owner addresses in production code; discovery remains
+  loopback-only + explicit cloud keys.
+
+### Evidence
+
+- `tests/unit/test_llm_routing.py` (24): legacy overrides, owner-list precedence,
+  conservative defaults, cloud authorization gate, breaker open/half-open/reopen/
+  single-flight, role eligibility, discovery fallbacks, empty model list, both-down
+  message carries no URLs, capacity-full fall-through + records, keys never cross
+  hosts (fake urlopen per-host Authorization capture), attempt-log sanitization,
+  manifest round-trip + bound-at-20, doctor origin sanitization.
+- Pre-existing LLM suites unaffected (24 legacy tests pass); `test_auto_discovery`
+  cloud-fallback test updated to the new explicit-authorization behaviour.
+- Full suite: **785 passed, 3 skipped**.
+
+### Not covered (documented)
+
+- End-to-end routing against the owner's real endpoints: secondary
+  `100.91.60.109:8080` and Ming `192.168.68.102:8765` were UNREACHABLE from this
+  machine at probe time (2026-12-19), so multi-provider failover is verified with
+  injected stubs only.
