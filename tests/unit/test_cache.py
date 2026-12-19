@@ -18,7 +18,9 @@ import pytest
 from conftest import write_wav
 
 from reelforge.engine.cache import (
+    CACHE_SCHEMA_VERSION,
     Cache,
+    CacheError,
     ENGINE_VERSION,
     hash_config,
     make_key,
@@ -203,19 +205,21 @@ def test_write_atomic_leaves_no_partial_file(tmp_path):
 
 
 def test_write_atomic_survives_a_failed_write(tmp_path, monkeypatch):
+    """A failure between temp-write and replace leaves the old file intact
+    and removes our temp (v2 injects at fsync; v1 patched read_bytes, which
+    the streamed-digest write path no longer calls)."""
     cache = Cache(tmp_path / "cache")
     target = tmp_path / "out.json"
     target.write_text("original", encoding="utf-8")
 
-    def boom(self):
+    def boom(fd):
         raise OSError("disk full")
 
-    monkeypatch.setattr(Path, "read_bytes", boom)
+    monkeypatch.setattr("reelforge.engine.cache.os.fsync", boom)
     with pytest.raises(OSError):
         cache.write_atomic(target, b"new")
-    monkeypatch.undo()  # restore read_bytes before we read the file back
     assert target.read_text(encoding="utf-8") == "original"
-    assert not (tmp_path / "out.json.tmp").exists()
+    assert not list(tmp_path.rglob("*.tmp"))
 
 
 def test_cleanup_temps_removes_stale_tmp_files(tmp_path):
@@ -225,3 +229,260 @@ def test_cleanup_temps_removes_stale_tmp_files(tmp_path):
     (cache.root / "sub" / "b.tmp").write_text("x", encoding="utf-8")
     assert cache.cleanup_temps() == 2
     assert not list(cache.root.rglob("*.tmp"))
+
+
+# --------------------------------------------------------------------------
+# RF-03: unique temps, concurrent writers, commit protocol, integrity
+# --------------------------------------------------------------------------
+def test_write_atomic_uses_unique_temps(tmp_path):
+    """Two writers to the same target must never share a temp name."""
+    cache = Cache(tmp_path / "cache")
+    target = tmp_path / "out.bin"
+    p1 = cache._unique_tmp(target)
+    p2 = cache._unique_tmp(target)
+    assert p1 != p2
+    assert p1.parent == p2.parent == target.parent
+
+
+def test_concurrent_writers_same_target(tmp_path):
+    """Threads writing the same target concurrently: no temp collision, and
+    the final file is one complete write (never interleaved/partial)."""
+    import threading
+
+    cache = Cache(tmp_path / "cache")
+    target = tmp_path / "shared.bin"
+    payloads = {i: bytes([i]) * 4096 for i in range(8)}
+    barrier = threading.Barrier(len(payloads))
+
+    errors: list[BaseException] = []
+
+    def writer(i: int) -> None:
+        barrier.wait()
+        try:
+            cache.write_atomic(target, payloads[i])
+        except BaseException as exc:  # surface to the test, never swallow
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(i,)) for i in payloads]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert not any(t.is_alive() for t in threads)
+    assert not errors, errors
+    data = target.read_bytes()
+    assert data in set(payloads.values())
+    assert len(data) == 4096
+
+
+def test_failed_write_leaves_no_temp_and_keeps_old_file(tmp_path, monkeypatch):
+    cache = Cache(tmp_path / "cache")
+    target = tmp_path / "out.bin"
+    target.write_bytes(b"original")
+    real_replace = os.replace
+
+    def boom(src, dst):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr("reelforge.engine.cache.os.replace", boom)
+    with pytest.raises(OSError):
+        cache.write_atomic(target, b"new")
+    monkeypatch.setattr("reelforge.engine.cache.os.replace", real_replace)
+    assert target.read_bytes() == b"original"
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_write_file_streams_and_matches_source(tmp_path):
+    cache = Cache(tmp_path / "cache")
+    src = tmp_path / "big.bin"
+    payload = os.urandom(3 * (1 << 20))  # 3 MiB
+    src.write_bytes(payload)
+    dst = tmp_path / "dst.bin"
+    n = cache.write_file(dst, src)
+    assert n == len(payload)
+    assert dst.read_bytes() == payload
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_write_file_failure_leaves_no_partial(tmp_path, monkeypatch):
+    cache = Cache(tmp_path / "cache")
+    src = tmp_path / "src.bin"
+    src.write_bytes(b"hello")
+    dst = tmp_path / "dst.bin"
+
+    def boom(self, *a, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "open", boom)
+    with pytest.raises(OSError):
+        cache.write_file(dst, src)
+    assert not dst.exists()
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_commit_protocol_records_outputs_with_digests(tmp_path):
+    cache = Cache(tmp_path / "cache")
+    src = tmp_path / "in.wav"
+    write_wav(src, seconds=0.5)
+    d = cache.stage_dir("transcribe", inputs=[src], model_id="m")
+    out = d / "transcript.json"
+    out.write_text('{"words": [{"text": "hi"}]}', encoding="utf-8")
+    cache.complete_stage(d, stage="transcribe", outputs={"transcript.json": out}, model="m")
+    meta = Cache.meta(d)
+    assert meta["cache_schema_version"] == CACHE_SCHEMA_VERSION
+    assert meta["status"] == "complete"
+    rec = meta["outputs"]["transcript.json"]
+    assert rec["bytes"] == out.stat().st_size
+    assert rec["sha256"] == cache.digest_file(out)
+    assert meta["producer"]["engine_version"] == ENGINE_VERSION
+
+
+def test_digest_mismatch_is_a_miss(tmp_path):
+    """A committed entry whose output was later corrupted must not hit."""
+    cache = Cache(tmp_path / "cache")
+    src = tmp_path / "in.wav"
+    write_wav(src, seconds=0.5)
+    d = cache.stage_dir("transcribe", inputs=[src], model_id="m")
+    out = d / "transcript.json"
+    out.write_text('{"words": [{"text": "hi"}]}', encoding="utf-8")
+    cache.complete_stage(d, stage="transcribe", outputs={"transcript.json": out})
+    assert cache.stage_complete(d, {"transcript.json": out}) is True
+    out.write_text('{"words": [{"text": "bye"}]}', encoding="utf-8")  # same-ish size, different bytes
+    assert cache.stage_complete(d, {"transcript.json": out}) is False
+
+
+def test_size_change_after_commit_is_a_miss(tmp_path):
+    cache = Cache(tmp_path / "cache")
+    src = tmp_path / "in.wav"
+    write_wav(src, seconds=0.5)
+    d = cache.stage_dir("transcribe", inputs=[src], model_id="m")
+    out = d / "transcript.json"
+    out.write_text('{"words": []}', encoding="utf-8")
+    cache.complete_stage(d, stage="transcribe", outputs={"transcript.json": out})
+    out.write_text('{"words": [], "extra": "padding" * 20}', encoding="utf-8")
+    assert cache.stage_complete(d, {"transcript.json": out}) is False
+
+
+def test_legacy_schema_version_is_a_miss(tmp_path):
+    """v1 entries (presence-only era) are never served under v2 rules."""
+    cache = Cache(tmp_path / "cache")
+    src = tmp_path / "in.wav"
+    write_wav(src, seconds=0.5)
+    d = cache.stage_dir("transcribe", inputs=[src], model_id="m")
+    out = d / "transcript.json"
+    out.write_text("{}" * 20, encoding="utf-8")
+    cache.complete_stage(d, stage="transcribe", outputs={"transcript.json": out})
+    meta = Cache.meta(d)
+    meta["cache_schema_version"] = 1
+    (d / "meta.json").write_text(__import__("json").dumps(meta), encoding="utf-8")
+    assert cache.stage_complete(d, {"transcript.json": out}) is False
+
+
+def test_lock_serializes_two_producers(tmp_path):
+    """Two producers committing the same stage key: both locks serialise,
+    and the committed meta is exactly one complete version."""
+    import threading
+
+    cache = Cache(tmp_path / "cache")
+    src = tmp_path / "in.wav"
+    write_wav(src, seconds=0.5)
+    d = cache.stage_dir("transcribe", inputs=[src], model_id="m")
+    out = d / "transcript.json"
+    out.write_text('{"words": []}', encoding="utf-8")
+    order: list[str] = []
+    barrier = threading.Barrier(2)
+
+    def producer(tag: str) -> None:
+        barrier.wait()
+        # Short timeout: a regression fails inside the join window instead of
+        # leaving a thread waiting past it.
+        with cache.lock("stage-transcribe-x", timeout=15):
+            order.append(f"enter-{tag}")
+            order.append(f"exit-{tag}")
+
+    threads = [threading.Thread(target=producer, args=(t,)) for t in ("a", "b")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    # No interleaving: enter/exit pairs are contiguous.
+    assert order[0].split("-")[0] == "enter" and order[1].split("-")[0] == "exit"
+    assert order[2].split("-")[0] == "enter" and order[3].split("-")[0] == "exit"
+    assert order[0][6:] == order[1][5:] or order[2][6:] == order[3][5:]
+    # The lock file must be released cleanly — a leaked lock file stalls
+    # every later producer until the stale-age window expires.
+    assert not (cache.root / "stage-transcribe-x.lock").exists()
+
+
+def test_unlink_retry_rides_out_transient_open_handle(tmp_path):
+    """Lock release must survive a transient open handle (WinError 32 on
+    Windows): unlink retries until the handle closes instead of leaking."""
+    import threading
+    import time
+
+    from reelforge.engine.cache import _unlink_retry
+
+    target = tmp_path / "stage.lock"
+    target.write_text("4242\n", encoding="utf-8")
+    handle = open(target, "r")  # transient reader, like a polling waiter
+    done = threading.Event()
+
+    def release() -> None:
+        _unlink_retry(target)
+        done.set()
+
+    t = threading.Thread(target=release)
+    t.start()
+    time.sleep(0.2)
+    handle.close()
+    t.join(timeout=10)
+    assert done.is_set()
+    assert not target.exists()
+
+
+def test_lock_timeout_raises(tmp_path):
+    cache = Cache(tmp_path / "cache")
+    with cache.lock("busy", timeout=60):
+        other = Cache(tmp_path / "cache")
+        with pytest.raises(CacheError):
+            with other.lock("busy", timeout=0.2, poll=0.05):
+                pass
+
+
+def test_cleanup_temps_keeps_fresh_writer_temp(tmp_path):
+    """cleanup_temps must not delete a live writer's fresh temp."""
+    cache = Cache(tmp_path / "cache")
+    target = tmp_path / "out.bin"
+    fresh = cache._unique_tmp(target)
+    fresh.write_bytes(b"in-flight")
+    assert cache.cleanup_temps() == 0
+    assert fresh.exists()
+    # A legacy (ownerless) temp is stale by definition and gets removed.
+    legacy = cache.root / "legacy.tmp"
+    legacy.write_text("x", encoding="utf-8")
+    assert cache.cleanup_temps() == 1
+    assert not legacy.exists()
+
+
+def test_quarantine_moves_corrupt_artifact(tmp_path):
+    cache = Cache(tmp_path / "cache")
+    corrupt = tmp_path / "stage-x" / "video.mp4"
+    corrupt.parent.mkdir(parents=True)
+    corrupt.write_bytes(b"\x00" * 100)
+    dest = cache.quarantine(corrupt, "truncated mp4")
+    assert dest.is_file()
+    assert not corrupt.exists()
+    log = (cache.root / "quarantine.jsonl").read_text(encoding="utf-8")
+    assert "truncated mp4" in log
+
+
+def test_event_sink_reports_commits(tmp_path):
+    events: list[dict] = []
+    cache = Cache(tmp_path / "cache", on_event=events.append)
+    src = tmp_path / "in.wav"
+    write_wav(src, seconds=0.5)
+    d = cache.stage_dir("transcribe", inputs=[src], model_id="m")
+    out = d / "transcript.json"
+    out.write_text('{"words": []}', encoding="utf-8")
+    cache.complete_stage(d, stage="transcribe", outputs={"transcript.json": out})
+    assert any(e.get("event") == "commit" and e.get("stage") == "transcribe" for e in events)

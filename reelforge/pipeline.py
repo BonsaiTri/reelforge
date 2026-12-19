@@ -1135,7 +1135,7 @@ def run_motion(
                         else:
                             tts.synthesize(s.text, wav)
                         try:
-                            tts_cache.write_atomic(_entry, wav.read_bytes())
+                            tts_cache.write_file(_entry, wav)
                         except OSError as exc:
                             log(f"voice scene {i + 1}: cache store failed ({exc})")
                     dur = tts_mod.wav_duration(wav)
@@ -1194,7 +1194,7 @@ def run_motion(
                 else:
                     motion.render_video(project, video, log=log)
                     try:
-                        Cache(work).write_atomic(_render_entry, video.read_bytes())
+                        Cache(work).write_file(_render_entry, video)
                     except OSError as exc:
                         log(f"hyperframes render: cache store failed ({exc})")
                 job.detail(
