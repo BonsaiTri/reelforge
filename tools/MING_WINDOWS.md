@@ -55,7 +55,7 @@ Replace `C:\path\to\ReelForge` with your actual ReelForge installation path. Som
 
 ## Using Ming TTS in ReelForge
 
-In the ReelForge UI, navigate to **Motion > Script to video** and select **Auto**. This works when launching with the Ming-aware startup script or when using a newer build that auto-detects the runtime. If you are on an earlier version of ReelForge, explicitly choose **Ming TTS** as the voice engine instead of relying on Auto detection.
+Launch ReelForge with the Ming-aware startup script, then navigate to **Motion > Script to video** and set **Narration voice** to **Local Ming TTS**. The same local choice is available under **Prompt to video**. During a run the status panel shows the actual LLM origin used; if you paste a script directly it reports *No LLM used*. The local backend ignores any custom Ming URL and does not support voice cloning. A separately configured Ming instance is independent of this local option. Selecting **Auto** uses the local backend when launched via the Ming-aware script.
 
 ## Offline Behavior
 
