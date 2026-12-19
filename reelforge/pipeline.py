@@ -247,6 +247,14 @@ class Job:
     input: dict | None = None
     settings_fingerprint: str | None = None
     artifacts: dict = field(default_factory=dict)
+    #: Per-stage wall-clock seconds (additive manifest field; RF-10 benchmarks
+    #: and general observability — every stage_done records its own duration).
+    stage_times: dict = field(default_factory=dict)
+    #: Bounded sanitized LLM attempt records (additive manifest field; RF-11).
+    #: Most recent 20 entries: provider id, origin, task, outcome, timing.
+    llm_attempts: list = field(default_factory=list)
+    _t0: float = field(default_factory=time.monotonic, init=False, repr=False, compare=False)
+    _stage_prev: float | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def manifest_path(self) -> Path:
@@ -284,6 +292,8 @@ class Job:
             "settings_fingerprint": self.settings_fingerprint,
             "artifacts": dict(self.artifacts),
             "completed_stages": list(self.completed_stages),
+            "stage_times": dict(self.stage_times),
+            "llm_attempts": list(self.llm_attempts),
             "details": dict(self.details),
             "error": self.error,
             "created": self.created,
@@ -298,6 +308,9 @@ class Job:
     def stage_done(self, stage: str) -> None:
         if stage not in self.completed_stages:
             self.completed_stages.append(stage)
+        now = time.monotonic()
+        self.stage_times[stage] = round(now - (self._stage_prev or self._t0), 3)
+        self._stage_prev = now
         self.save()
         # Every completed stage is announced, not just written to the
         # manifest: this is the only signal that distinguishes "transcribe"
@@ -308,6 +321,13 @@ class Job:
     def detail(self, key: str, value) -> None:
         """Record what a stage actually did (never a bare 'ok')."""
         self.details[key] = value
+        self.save()
+
+    def record_llm_attempt(self, record: dict) -> None:
+        """RF-11: bounded sink for sanitized provider attempt records."""
+        self.llm_attempts.append(record)
+        if len(self.llm_attempts) > 20:
+            del self.llm_attempts[:-20]
         self.save()
 
     def begin(self) -> None:
@@ -844,6 +864,12 @@ def run_short(
         target=fmt.target, crf=crf, no_captions=no_captions,
         subtitle_engine=subtitle_engine, auto_reframe=auto_reframe,
     )
+    # RF-06 fidelity: record the planning parameters so an explicit resume
+    # re-runs with the same format/target. RF-10 B9 found resume lost them:
+    # the unscaled short envelope (min_total 30s) then rejected the resumed
+    # plan with "total runtime ... outside the allowed 24-172s".
+    job.detail("plan_params", {"fmt_name": fmt_name, "target": target,
+                               "aspect": aspect, "note": note})
     job.save()
     job.begin()
     if prev is not None and jobs.input_changed(prev.get("input"), m.path):
@@ -892,6 +918,7 @@ def run_short(
             if not cands:
                 raise PipelineError("no clip candidates — nothing to cut")
             llm = llm or LLM(llm_url=llm_url or getattr(settings, "llm_url", None), stream=getattr(settings, "llm_stream", False), llm_secondary_url=getattr(settings, 'llm_secondary_url', None) if not llm_url else None)
+            llm.on_attempt = job.record_llm_attempt  # RF-11 manifest records
             edl = director.plan_short(
                 media=m,
                 candidates=cands,
@@ -1072,6 +1099,9 @@ def run_longform(
         crf=crf, no_captions=no_captions,
         subtitle_engine=subtitle_engine, auto_reframe=auto_reframe,
     )
+    # RF-06 fidelity: see run_short — resume must re-run with the same params.
+    job.detail("plan_params", {"fmt_name": fmt_name, "retain": retain,
+                               "aspect": aspect, "note": note})
     job.save()
     job.begin()
     if prev is not None and jobs.input_changed(prev.get("input"), m.path):
@@ -1112,6 +1142,7 @@ def run_longform(
                     else:
                         log(f"silence skipped (only {overall:.0%} speech)")
             llm = llm or LLM(llm_url=llm_url or getattr(settings, "llm_url", None), stream=getattr(settings, "llm_stream", False), llm_secondary_url=getattr(settings, 'llm_secondary_url', None) if not llm_url else None)
+            llm.on_attempt = job.record_llm_attempt  # RF-11 manifest records
             edl = director.plan_longform(
                 media=m,
                 transcript=tr,
@@ -1468,6 +1499,7 @@ def run_motion(
                 if llm is None:
                     _fs = FeatureSettings.from_env()
                     llm = LLM(llm_url=llm_url or _fs.llm_url, stream=_fs.llm_stream, llm_secondary_url=_fs.llm_secondary_url if not llm_url else None)
+                    llm.on_attempt = job.record_llm_attempt  # RF-11 manifest records
                 # RF-09: script generation is a provider request — llm lane.
                 with _permit("llm"):
                     script = motion.generate_script(prompt, llm, target_seconds)
@@ -1881,9 +1913,25 @@ def resume_job(job_dir: str | Path, *,
             llm_url=settings.llm_url or None,
             cancel_event=cancel_event,
         )
+        # RF-06 fidelity: re-run with the recorded planning parameters; the
+        # original run recorded them in details.plan_params. Manifests from
+        # before that change fall back to the format defaults (old behaviour).
+        _pp = (data.get("details") or {}).get("plan_params") or {}
         if mode == "short":
-            return run_short(src_path, out, **common)
-        return run_longform(src_path, out, **common)
+            return run_short(
+                src_path, out,
+                fmt_name=_pp.get("fmt_name") or "short",
+                target=_pp.get("target"),
+                aspect=_pp.get("aspect"),
+                note=_pp.get("note") or "",
+                **common)
+        return run_longform(
+            src_path, out,
+            fmt_name=_pp.get("fmt_name") or "longform",
+            retain=_pp["retain"] if _pp.get("retain") is not None else 1.0,
+            aspect=_pp.get("aspect"),
+            note=_pp.get("note") or "",
+            **common)
 
     if mode == "motion":
         script_path = job_dir / "script.json"

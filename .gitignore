@@ -44,3 +44,7 @@ work-test-cache/
 .pi/
 media/
 test media/
+
+# Benchmark run artifacts (RF-10)
+bench-results/
+docs/implementation/benchmarks/**/*-private/

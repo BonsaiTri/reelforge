@@ -726,6 +726,42 @@ def cmd_cache(args) -> int:
     return 0
 
 
+def cmd_bench(args) -> int:
+    """RF-10: reproducible performance benchmark suite.
+
+    Runs the selected workloads (B1..B9) with deterministic synthetic
+    fixtures and stub backends by default; ``--live`` opts into real
+    provider discovery and is disclosed in every record. Results are
+    written as machine-readable JSON/CSV plus a Markdown comparison
+    table; the user cache is never touched (own isolated roots).
+    """
+    from datetime import datetime
+
+    from .bench import BenchError, run_bench
+
+    workloads = [w.strip() for w in (args.workloads or "").split(",") if w.strip()] or None
+    label = args.label or datetime.now().strftime("run-%Y%m%d-%H%M%S")
+    try:
+        results = run_bench(
+            workloads,
+            samples=args.samples,
+            out_dir=args.out,
+            label=label,
+            live=bool(args.live),
+        )
+    except BenchError as exc:
+        print(f"bench: {exc}")
+        return 2
+    for key in ("json", "csv", "md"):
+        print(f"wrote {results['outputs'][key]}")
+    for workload, block in results["workloads"].items():
+        agg = block["aggregate"]
+        wall = agg["metrics"].get("wall_s", {}).get("median")
+        print(f"{workload}: {agg['samples']} sample(s)"
+              + (f" — median wall {wall}s" if wall is not None else ""))
+    return 0
+
+
 # --------------------------------------------------------------------------
 # run (one-command pipeline: plan + render, PLAN §4/§8)
 # --------------------------------------------------------------------------

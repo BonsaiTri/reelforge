@@ -155,12 +155,13 @@ def test_cli_is_under_the_line_budget():
     """CLI stays a thin dispatcher.
 
     Rev-18 Phase B gate was < 250 lines; raised to 300 when the `qa` gate
-    subcommand landed (honest feature growth — bodies still live in
-    reelforge.commands, not in the parser layer).
+    subcommand landed, then to 320 when RF-10 added the `bench` subcommand
+    (honest feature growth — bodies still live in reelforge.commands, not
+    in the parser layer).
     """
     cli = ROOT / "reelforge" / "cli.py"
     lines = [l for l in cli.read_text(encoding="utf-8").splitlines() if l.strip()]
-    assert len(lines) < 300, f"cli.py has {len(lines)} non-blank lines"
+    assert len(lines) < 320, f"cli.py has {len(lines)} non-blank lines"
 
 
 @pytest.mark.parametrize(

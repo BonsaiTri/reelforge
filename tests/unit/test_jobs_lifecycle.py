@@ -298,3 +298,72 @@ def test_resume_unknown_mode(tmp_path):
     _manifest(jdir, status="interrupted", mode="render")
     with pytest.raises(pipeline.PipelineError, match="unknown mode"):
         pipeline.resume_job(jdir)
+
+
+def test_resume_short_replays_recorded_plan_params(tmp_path, monkeypatch):
+    """RF-06 fidelity (found by RF-10 B9): resume must re-run with the
+    original fmt_name/target — otherwise the unscaled short envelope rejects
+    the resumed plan ("total runtime ... outside the allowed 24-172s")."""
+    src = tmp_path / "in.mp4"
+    src.write_bytes(b"x" * 10)
+    jdir = tmp_path / "job-001"
+    _manifest(jdir, status="interrupted", source=str(src),
+              output=str(tmp_path / "out.mp4"),
+              details={"plan_params": {"fmt_name": "short", "target": 20.0,
+                                       "aspect": None, "note": "bench"}})
+    seen: dict = {}
+
+    def fake_run_short(media, out, **kw):
+        seen.update(kw)
+        return SimpleNamespace(edl=None), SimpleNamespace(
+            manifest_path=str(jdir / "manifest.json"), edl=None,
+            output=str(out), qa_disposition="ship")
+
+    monkeypatch.setattr(pipeline, "run_short", fake_run_short)
+    pipeline.resume_job(jdir)
+    assert seen["fmt_name"] == "short"
+    assert seen["target"] == 20.0
+    assert seen["note"] == "bench"
+
+
+def test_resume_falls_back_to_defaults_without_plan_params(tmp_path, monkeypatch):
+    """Manifests written before the plan_params field keep the old resume
+    behaviour (format defaults, no target)."""
+    src = tmp_path / "in.mp4"
+    src.write_bytes(b"x" * 10)
+    jdir = tmp_path / "job-001"
+    _manifest(jdir, status="interrupted", source=str(src),
+              output=str(tmp_path / "out.mp4"))
+    seen: dict = {}
+
+    def fake_run_short(media, out, **kw):
+        seen.update(kw)
+        return SimpleNamespace(edl=None), SimpleNamespace(
+            manifest_path=str(jdir / "manifest.json"), edl=None,
+            output=str(out), qa_disposition="ship")
+
+    monkeypatch.setattr(pipeline, "run_short", fake_run_short)
+    pipeline.resume_job(jdir)
+    assert seen["fmt_name"] == "short"
+    assert seen["target"] is None
+
+
+def test_resume_longform_replays_retain(tmp_path, monkeypatch):
+    src = tmp_path / "in.mp4"
+    src.write_bytes(b"x" * 10)
+    jdir = tmp_path / "job-001"
+    _manifest(jdir, status="interrupted", mode="longform", source=str(src),
+              output=str(tmp_path / "out.mp4"),
+              details={"plan_params": {"fmt_name": "longform", "retain": 0.8}})
+    seen: dict = {}
+
+    def fake_run_longform(media, out, **kw):
+        seen.update(kw)
+        return SimpleNamespace(edl=None), SimpleNamespace(
+            manifest_path=str(jdir / "manifest.json"), edl=None,
+            output=str(out), qa_disposition="ship")
+
+    monkeypatch.setattr(pipeline, "run_longform", fake_run_longform)
+    pipeline.resume_job(jdir)
+    assert seen["fmt_name"] == "longform"
+    assert seen["retain"] == 0.8

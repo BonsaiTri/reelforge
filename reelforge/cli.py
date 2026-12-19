@@ -246,6 +246,19 @@ def build_parser() -> argparse.ArgumentParser:
                         help="preview reclaimable bytes without deleting")
     scache.set_defaults(func="cmd_cache")
 
+    sb = sub.add_parser("bench", help="reproducible performance benchmark suite (RF-10)")
+    sb.add_argument("--workloads", default="",
+                    help="comma-separated workload ids, e.g. B1,B5 (default: all B1..B9)")
+    sb.add_argument("--samples", type=int, default=None,
+                    help="samples per workload (default: per-workload counts; disclosed)")
+    sb.add_argument("--out", default="bench-results",
+                    help="output directory for results.json/results.csv/REPORT.md")
+    sb.add_argument("--label", default=None,
+                    help="run label (default: timestamped)")
+    sb.add_argument("--live", action="store_true",
+                    help="use real provider discovery instead of deterministic stubs (disclosed in results)")
+    sb.set_defaults(func="cmd_bench")
+
     sq = sub.add_parser("qa", help="automated QA gate on a rendered MP4 (ship/no-ship verdict)")
     sq.add_argument("file", help="rendered MP4 to gate")
     sq.add_argument("--edl", default=None, metavar="PATH",
