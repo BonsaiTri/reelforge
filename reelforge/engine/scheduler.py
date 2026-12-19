@@ -29,7 +29,6 @@ optional process-memory ceiling; both are recorded for observability.
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import threading
@@ -213,7 +212,7 @@ def _process_memory_bytes() -> int | None:
     the scope label in :func:`Scheduler.snapshot` says so.
     """
     try:
-        if os.name == "nt":
+        if sys.platform == "win32":
             import ctypes
 
             class _PMC(ctypes.Structure):

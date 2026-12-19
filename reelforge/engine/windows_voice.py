@@ -65,7 +65,7 @@ class WindowsVoiceSynthesizer:
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         timeout=120,
-                        creationflags=subprocess.CREATE_NO_WINDOW,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     )
                 except subprocess.TimeoutExpired:
                     raise TtsError("Synthesis timed out") from None
