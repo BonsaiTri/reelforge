@@ -43,7 +43,7 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 | RF-17 Maintainability + contracts + static tooling | P1 | DONE | ruff gate (E,F,W,I,UP,B; line-length 110; py310): 288→0 violations via ~200 safe auto-fixes + manual wraps (E501 help strings/LLM calls, zip strict=, B904 from, B023 closure, F841, E741, B007, E731); focused mypy over the 34 already-clean modules wired into CI (repo-wide deferred with punch list in rf17-design.md); `_job_llm` consolidation of duplicated LLM-client construction; `.env.example` documents the ~62 env vars; README stale claims corrected ("sub-millisecond captions"/"exact boundaries" → measured ~30 ms, recorded per word); CLI line budget 320→360 (honest growth); suite 934 passed; commit 023910e |
 | RF-18 Security + privacy audit | P0 | DONE | audited against code, not docs: loopback-only API verified (desktop.py:394, uvicorn 127.0.0.1; NO LAN mode exists/offered — documented in README); NEW Host/Origin middleware (DNS-rebinding + cross-origin CSRF guard, testserver exempt — unforgable from browsers); NEW preview-manifest containment (doctored output path outside job dir → not adopted, preview 404); NEW log credential redaction in `_emit` (Bearer/prefixed keys/kv assignments → masked in file+console+progress sinks); supply-chain audit via new `scripts/audit_lock.py` (OSV API, full lock incl. optional extras; pip-audit dead-ends recorded): 116 vulns in 4 packages → remediated semver 3.1.0→3.2.2 (ReDoS HIGH) + filelock 4.2.5→4.7.0 (py≥3.11); residuals documented with exact reasons: torch 2.8.0 (9 advisories incl. RCE HIGH, our own override pins the whisperx-compatible trio, optional asr/align extras only — absent from CI/web/desktop, fix=torch 2.10.0, owner decision), filelock 4.1.0 + pillow 12.3.0 (py<3.11 pins, no fixed release exists for that interpreter line, unreachable on CI 3.12/dev 3.13.14/shipped installer); RF-16 stale-artifact ledger item closed with reason (job isolation + registry-only preview + containment bound the exposure); README "Where your data lives" section; 12 new tests; suite 946 passed |
 | RF-19 Offline mode + prerequisites | P1 | DONE | new `engine/network.py`: 3 operating modes (strict-offline / approved-lan / explicit external) with `REELFORGE_NETWORK_MODE` pin (invalid pin RAISES — never silently defaults), DNS-free endpoint classification (hostnames fail open to external), `gate_blocks` single predicate; runtime-download inventory in `doctor.preflight()` (ASR blocking; align/diarize/YOLO/hyperframes warnings with exact remediation); fail-closed gates before expensive stages in transcribe/alignment/diarization/motion/reframe (unprovisioned → typed PipelineError + `hf download` remedy, never unapproved fallback); loopback-only endpoint probes outside external mode; job manifest records `network_mode` (provenance); new `rf preflight` CLI (exit 0/1, --json); 37 new tests incl. socket-level deny-guard strict-offline end-to-end run (valid output, zero non-loopback egress) + approved-LAN loopback stub + external refused+recorded; suite 985 passed, ruff clean |
-| RF-20 Release gate + packaging qualification | P0 | PENDING | |
+| RF-20 Release gate + packaging qualification | P0 | DONE (development candidate) | new `scripts/release_gate.py` + report `docs/implementation/release-gate-2026-12-19.md`: 13 gates, **8 PASS / 5 BLOCKED / 0 FAIL**, verdict "development candidate — NOT release-qualified" (spec's own rule for unverified gates). PASS: clean wheel+sdist build, SHA-256 sidecars (independently re-verified), stamp/build identity, FFmpeg 9.0.2 + libass, contents audit, minimal/full profile matrix, **frozen desktop runtime smoke** (bundle built, startup + /health + /api/options + /api/doctor validated on the packaged binary), licensing review. BLOCKED (owner/environment): Inno Setup installer, disposable install/upgrade/uninstall, macOS/Linux artifacts (target-OS rule), CI green (ci.yml needs PR/dispatch), signing (no credentials). **Found + fixed real bug**: sdist shipped `.venv312/` (2,342 entries, 31.8 MB) — `.gitignore` now `.venv*/`, sdist rebuilt at 1.8 MB |
 | RF-21 Final verification + docs + handoff | P2 | PENDING | |
 
 ## Evidence conventions
@@ -1036,3 +1036,40 @@ loopback stub, not a real LAN box (none available here); HyperFrames renderer
 internals may still fetch CDN assets at render time — the enforceable boundary
 outside external mode is local provisioning; diarization/YOLO checks are
 cache-scan and fail closed rather than guess.
+
+## RF-20 — Release gate & packaging qualification — DONE (development candidate)
+
+Design: `docs/implementation/rf20-design.md`. Report:
+`docs/implementation/release-gate-2026-12-19.md` (13 gates).
+
+`scripts/release_gate.py` runs the locally verifiable gates and reports
+PASS/BLOCKED/FAIL with exact reasons — never silently passing an owner gate
+(spec: "Unavailable runner == BLOCKED, not PASSED"). Result on
+commit 718933f (Windows x64, Python 3.13.14): **8 PASS / 5 BLOCKED / 0 FAIL**
+→ verdict **development candidate — NOT release-qualified**, per the spec's
+own acceptance rule.
+
+PASS: G1 clean wheel+sdist; G2 SHA-256 sidecars re-verified; G3 stamp identity
+(ambiguous build IDs rejected, unit-tested); G4 FFmpeg 9.0.2 + libass;
+G5 contents audit; G6 minimal/full profile matrix (import ≠ inference,
+recorded); G7 **frozen runtime smoke** — `package.build_app()` built
+`dist/ReelForge/ReelForge.exe`, `self_test` startup ok, `verify_endpoints`
+validated /health, /api/options, /api/doctor, / on the packaged binary;
+G13 licensing review.
+
+BLOCKED (honest, with reasons): G8 installer (ISCC not installed); G9
+disposable install/upgrade/uninstall (no disposable env; spec forbids running
+Setup against the real installation without owner approval); G10 macOS/Linux
+artifacts (target-OS rule — built by build.yml/gui-release.yml on runners,
+not from this host); G11 CI green (ci.yml triggers on main/PR/dispatch only —
+branch pushed, no run yet); G12 signing (no owner credentials; unsigned).
+
+**Real bug found + fixed by the audit**: the sdist shipped the entire
+`.venv312/` tree (2,342 entries, 31.8 MB) because `.gitignore` ignored only
+`.venv/`, not `.venv312/`. Fixed to `.venv*/`; sdist rebuilt at 1.8 MB.
+`.env.example` whitelisted in the audit as an empty-value template.
+
+Owner-unresolved licensing: ultralytics AGPL-3.0 redistribution; pyannote
+gated-weights (research/non-commercial) license. Neither bundled by default;
+both need owner sign-off before any public redistribution. Nothing published,
+nothing signed, no tag cut.
