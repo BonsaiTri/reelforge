@@ -28,7 +28,8 @@ def test_interrupted_job(tmp_path):
         assert not j["has_video"]
         assert j["output"] is None
         assert j["elapsed"] == 0.0
-        assert j["args"] == {"mode": "motion", "kind": "motion"}
+        assert j["args"] == {"mode": "motion", "kind": "motion", "script_input": False}
+        assert j["llm_endpoint"] is None
         r2 = client.get("/jobs/aabbccddeeff")
         assert r2.status_code == 200
         j2 = r2.json()
@@ -36,7 +37,8 @@ def test_interrupted_job(tmp_path):
         assert not j2["has_video"]
         assert j2["output"] is None
         assert j2["elapsed"] == 0.0
-        assert j2["args"] == {"mode": "motion", "kind": "motion"}
+        assert j2["args"] == {"mode": "motion", "kind": "motion", "script_input": False}
+        assert j2["llm_endpoint"] is None
         r3 = client.post("/jobs/aabbccddeeff/cancel")
         assert r3.status_code == 409
     assert job_dir.is_dir()
