@@ -41,7 +41,8 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .ffmpeg import FFError, ffmpeg_bin, ffprobe
@@ -58,13 +59,23 @@ SYNC_REL_TOL = 0.01     # 1% of video duration — the stricter of the two appli
 NARRATION_TOL = 0.5     # seconds of slack between narration end and video end
 
 PASS, WARN, FAIL, SKIP = "pass", "warn", "fail", "skip"
+# RF-16: a REQUIRED check whose measurement was impossible. Unverified
+# required checks are never treated as passes (spec: RF-16 report contract).
+UNVERIFIED = "unverified"
 
 
 @dataclass(frozen=True)
 class QaCheck:
     name: str
-    status: str  # pass | warn | fail | skip
+    status: str  # pass | warn | fail | skip | unverified
     detail: str
+    # RF-16 (additive report contract — old constructors keep working):
+    check_id: str = ""            # stable id; defaults to "qa.<name>" at report time
+    applicability: str = "applicable"  # applicable | not_applicable
+    required: bool = False        # required checks that fail/unverified block ship
+    measurement: dict = field(default_factory=dict)
+    timestamp: str = ""
+    reason: str = ""
 
     def line(self) -> str:
         return f"  {self.status.upper():4} {self.name}: {self.detail}"
@@ -74,6 +85,7 @@ class QaCheck:
 class QaResult:
     video: str
     checks: list[QaCheck] = field(default_factory=list)
+    artifact_state: str | None = None  # RF-16: approved | rendered_unapproved | missing
 
     @property
     def fails(self) -> list[QaCheck]:
@@ -85,7 +97,10 @@ class QaResult:
 
     @property
     def ok(self) -> bool:
-        return not self.fails
+        if self.fails:
+            return False
+        # RF-16: an unverified REQUIRED check is not a pass.
+        return not any(c.status == UNVERIFIED and c.required for c in self.checks)
 
     @property
     def verdict(self) -> str:
@@ -104,12 +119,18 @@ class QaResult:
         return [c.line() for c in self.checks]
 
     def as_dict(self) -> dict:
-        return {
+        data = {
+            "schema_version": 2,
             "video": self.video,
             "verdict": self.verdict,
+            "qa_verdict": self.verdict,
             "ok": self.ok,
-            "checks": [asdict(c) for c in self.checks],
+            "checks": [{**asdict(c), "check_id": c.check_id or f"qa.{c.name}"}
+                       for c in self.checks],
         }
+        if self.artifact_state:
+            data["artifact_state"] = self.artifact_state
+        return data
 
 
 # ------------------------------------------------------------- subprocess seams
@@ -132,7 +153,8 @@ def _tail(text: str, limit: int = 300) -> str:
 
 # ------------------------------------------------------------------ checks
 def check_streams(video: str, *, expect_dims: tuple[int, int] | None = None,
-                  fps: float | None = None) -> list[QaCheck]:
+                  fps: float | None = None,
+                  expected_fps: float | None = None) -> list[QaCheck]:
     """Stream sanity: frame count vs duration, dimensions, audio layout."""
     checks: list[QaCheck] = []
     try:
@@ -191,6 +213,17 @@ def check_streams(video: str, *, expect_dims: tuple[int, int] | None = None,
         checks.append(QaCheck("audio", PASS, f"{sr} Hz stereo"))
     else:
         checks.append(QaCheck("audio", WARN, f"sr={sr} ch={ch} (expected stereo @ {'/'.join(str(r) for r in AUDIO_RATES)})"))
+
+    # RF-16: frame-rate mismatch vs the SOURCE cadence. ReelForge preserves
+    # the source fps (render.py never forces -r), so a mismatch means the
+    # render silently changed cadence — a defect, not a style choice.
+    if expected_fps is not None and expected_fps > 0 and fps > 0:
+        if abs(fps - expected_fps) > max(0.5, expected_fps * 0.01):
+            checks.append(QaCheck("fps", FAIL,
+                                  f"output {fps:.3f} fps vs source {expected_fps:.3f} fps"))
+        else:
+            checks.append(QaCheck("fps", PASS,
+                                  f"{fps:.3f} fps ~= source {expected_fps:.3f} fps"))
     return checks
 
 
@@ -373,6 +406,53 @@ def check_narration(video: str, *, narration_end: float | None = None,
     return QaCheck("narration", PASS, f"video {dur:.2f}s covers narration end {narration_end:.2f}s")
 
 
+CAPTION_BOUNDS_EPS = 0.05  # seconds of slack at the timeline edges
+
+
+def check_caption_bounds(cues, *, edl=None, duration: float | None = None) -> QaCheck:
+    """RF-16: technical caption timeline-bounds gate (required when cues exist).
+
+    Every cue must sit inside the FINAL output timeline — [0, duration] — and
+    no cue may be empty/whitespace-only. The output file always starts at zero;
+    burned-in text outside the timeline is invisible or frozen over the end, a
+    defect rather than a style choice. The EDL clip span is SOURCE selection
+    (RF-02's concern), so its min-start is not an output boundary — bounds are
+    [0, duration] when a duration is known, else the clip span's max end. With
+    no bounds available the check reports UNVERIFIED and (being required)
+    blocks ship — an unverified required check is never a pass.
+    """
+    if cues is None:
+        return QaCheck("caption_bounds", SKIP,
+                       "no caption track supplied — not checked",
+                       applicability="not_applicable")
+    lo, hi = 0.0, None
+    if duration is not None:
+        hi = float(duration)
+    elif edl is not None and getattr(edl, "clips", None):
+        hi = max(c.end for c in edl.clips)
+    if lo is None or hi is None:
+        return QaCheck("caption_bounds", UNVERIFIED,
+                       "caption track supplied but no timeline bounds available to verify against",
+                       required=True)
+    eps = CAPTION_BOUNDS_EPS
+    out = [c for c in cues if c.start < lo - eps or c.end > hi + eps]
+    empty = [c for c in cues if not c.text.strip()]
+    measurement = {"cues": len(cues), "out_of_bounds": len(out), "empty": len(empty)}
+    if out:
+        c = out[0]
+        return QaCheck("caption_bounds", FAIL,
+                       f"{len(out)} cue(s) outside the timeline [{lo:.2f}-{hi:.2f}]s "
+                       f"(first: {c.text[:24]!r} at {c.start:.2f}-{c.end:.2f}s)",
+                       required=True, measurement=measurement)
+    if empty:
+        return QaCheck("caption_bounds", FAIL,
+                       f"{len(empty)} empty/whitespace-only cue(s) burned into the render",
+                       required=True, measurement=measurement)
+    return QaCheck("caption_bounds", PASS,
+                   f"{len(cues)} cue(s) inside [{lo:.2f}-{hi:.2f}]s",
+                   required=True, measurement=measurement)
+
+
 def mean_luma(video: str, t: float) -> float:
     """Mean luma of the frame at t via ffmpeg gray rawvideo (0-255).
 
@@ -553,7 +633,9 @@ def run_qa(video: str | Path, *, edl=None, target_lufs: float = TARGET_LUFS,
            samples: int = 0, accent: str | tuple[int, int, int] | None = None,
            expect_dims: tuple[int, int] | None = None, run_purity: bool = True,
            black_windows: list[tuple[float, float]] | None = None,
-           policy=None, report_path: str | Path | None = None, log=None) -> QaResult:
+           policy=None, report_path: str | Path | None = None, log=None,
+           cues=None, expected_fps: float | None = None,
+           artifact_state: str | None = None) -> QaResult:
     """Run every QA check and return the verdict.
 
     `samples` > 0 enables the accent pixel check (with `accent` colour, default
@@ -565,8 +647,9 @@ def run_qa(video: str | Path, *, edl=None, target_lufs: float = TARGET_LUFS,
     encoded file, never an intermediate WAV.
     """
     video = str(video)
-    result = QaResult(video=video)
-    result.checks.extend(check_streams(video, expect_dims=expect_dims))
+    result = QaResult(video=video, artifact_state=artifact_state)
+    result.checks.extend(check_streams(video, expect_dims=expect_dims,
+                                       expected_fps=expected_fps))
     result.checks.append(check_decode(video))
     result.checks.append(check_loudness(video, target_lufs=target_lufs,
                                         tol_lufs=tol_lufs, required=loudness_required))
@@ -576,10 +659,17 @@ def run_qa(video: str | Path, *, edl=None, target_lufs: float = TARGET_LUFS,
     result.checks.append(check_blackdetect(video, windows=black_windows))
     result.checks.append(check_duration(video, policy=policy))
     result.checks.append(check_narration(video, narration_end=narration_end))
+    result.checks.append(check_caption_bounds(
+        cues, edl=edl,
+        duration=(getattr(edl, "duration", None) if edl is not None else None)))
     if run_purity:
         result.checks.append(check_purity(edl))
     if samples > 0:
         result.checks.extend(check_accent(video, accent=accent or AMBER, samples=samples, log=log))
+
+    # RF-16 report contract: every check carries a measurement timestamp.
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    result.checks = [replace(c, timestamp=c.timestamp or stamp) for c in result.checks]
 
     if report_path is not None:
         report_path = Path(report_path)

@@ -209,6 +209,13 @@ def test_run_short_dry_run_writes_edl_without_rendering(tiny_video: Path, tmp_pa
     assert not out.exists()
     assert Path(job.edl).is_file()
     assert json.loads(Path(job.edl).read_text(encoding="utf-8"))["clips"]
+    # RF-16: plan-only runs record media QA as NOT APPLICABLE — never
+    # fabricated check results.
+    manifest = json.loads((job.job_dir / "manifest.json").read_text(encoding="utf-8"))
+    qa = manifest["details"]["qa"]
+    assert qa["applicable"] is False
+    assert qa["status"] == "plan_only"
+    assert manifest["qa_disposition"] == "skipped"
 
 
 @pytest.mark.skipif(not FFMPEG, reason="needs ffmpeg")

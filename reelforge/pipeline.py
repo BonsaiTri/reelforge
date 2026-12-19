@@ -560,7 +560,8 @@ def _default_edl_path(out: Path) -> Path:
 
 def _qa_gate(out: Path, edl, job: Job, log, *, loudness_required: bool = True,
              samples: int = 0, accent=None, policy=None,
-             narration_end: float | None = None) -> qa_mod.QaResult:
+             narration_end: float | None = None, cues=None,
+             expected_fps: float | None = None) -> qa_mod.QaResult:
     """Run the automated QA gate (engine.qa); raise when the verdict is no-ship.
 
     Parity with hyper-video's stage-5 gate: the job is only marked complete
@@ -568,8 +569,23 @@ def _qa_gate(out: Path, edl, job: Job, log, *, loudness_required: bool = True,
     run_* marks the job failed while the output file and qa_report.json stay
     on disk for review. `narration_end` (final-timeline end of the last
     voice-over track, seconds) lets the gate FAIL a render that truncates
-    narration (spec RF-05).
+    narration (spec RF-05). RF-16: a missing/zero-byte output is recorded as
+    artifact_state 'missing' before anything else; the gate records
+    'rendered_unapproved' during QA and 'approved' only on a ship verdict.
     """
+    # RF-16: partial/stale outputs never receive a QA verdict — fail before
+    # measuring, so a truncated file cannot silently ship.
+    try:
+        size = out.stat().st_size
+    except OSError:
+        size = -1
+    if size <= 0:
+        job.detail("artifact_state", {
+            "state": "missing",
+            "reason": "output file absent or zero-byte — QA not applicable",
+        })
+        job.save()
+        raise PipelineError(f"QA gate: output {out} is missing or empty — nothing to approve")
     result = qa_mod.run_qa(
         out,
         edl=edl,
@@ -580,6 +596,9 @@ def _qa_gate(out: Path, edl, job: Job, log, *, loudness_required: bool = True,
         policy=policy,
         report_path=job.job_dir / "qa_report.json",
         log=log,
+        cues=cues,
+        expected_fps=expected_fps,
+        artifact_state="rendered_unapproved",
     )
     job.stage_done("qa")
     job.detail("qa", result.as_dict())
@@ -587,6 +606,11 @@ def _qa_gate(out: Path, edl, job: Job, log, *, loudness_required: bool = True,
         # Disposition is recorded BEFORE the raise so the manifest always
         # tells a reviewer (and the web layer) the artifact is a draft (RF-06).
         job.qa_disposition = jobs.QA_NO_SHIP
+        job.detail("artifact_state", {
+            "state": "rendered_unapproved",
+            "reason": "; ".join(f"{c.name}: {c.detail}" for c in result.fails)
+                        or "required checks unverified",
+        })
         job.save()
         raise PipelineError(
             "QA gate failed: "
@@ -594,6 +618,7 @@ def _qa_gate(out: Path, edl, job: Job, log, *, loudness_required: bool = True,
             + f" — {out} is not cleared to ship (report: {job.job_dir / 'qa_report.json'})"
         )
     job.qa_disposition = jobs.QA_SHIP
+    job.detail("artifact_state", {"state": "approved", "verdict": result.verdict})
     job.save()
     log(f"qa {result.verdict}")
     return result
@@ -738,6 +763,13 @@ def _finish(
             "clips": len(edl.clips),
             "note": "estimate only — dry run skips TTS/render/QA",
         })
+        # RF-16: plan-only runs report media QA as NOT APPLICABLE — never
+        # fabricated check results.
+        job.detail("qa", {
+            "applicable": False,
+            "status": "plan_only",
+            "reason": "dry run — no media rendered",
+        })
         job.qa_disposition = jobs.QA_SKIPPED
         job.complete()
         log(f"dry-run: EDL written, no render (job: {job.job_dir})")
@@ -848,19 +880,23 @@ def _finish(
     if tts_tracks:
         narration_end = max(off + tts_mod.wav_duration(wav) for off, wav in tts_tracks)
         speech = [(off, off + tts_mod.wav_duration(wav)) for off, wav in tts_tracks]
+    # RF-16: caption cues are built ONCE and feed both the technical bounds
+    # gate and the RF-15 editorial review.
+    qa_cues = None
+    if transcript is not None and not no_captions:
+        qa_cues = cap.remap(cap.build_cues(transcript.words, style, (out_w, out_h)),
+                            [(c.start, c.end) for c in edl.clips])
     qa_result = None
     if run_qa:
-        qa_result = _qa_gate(out, edl, job, log, policy=policy, narration_end=narration_end)
+        qa_result = _qa_gate(out, edl, job, log, policy=policy, narration_end=narration_end,
+                             cues=qa_cues,
+                             expected_fps=(media.fps_float if media is not None else None))
     else:
         job.qa_disposition = jobs.QA_SKIPPED
     # RF-15: advisory editorial review — findings are traceable and never
     # flip the ship/no-ship disposition (technical QA stays the only hard gate).
     if settings is not None and settings.editorial_review:
-        cues = None
-        if transcript is not None and not no_captions:
-            cues = cap.remap(cap.build_cues(transcript.words, style, (out_w, out_h)),
-                             [(c.start, c.end) for c in edl.clips])
-        report = _editorial_review(edl, job, cues=cues, script_text=script_text,
+        report = _editorial_review(edl, job, cues=qa_cues, script_text=script_text,
                                    speech=speech, qa_result=qa_result,
                                    transcript=transcript, llm=llm, log=log)
         if report is not None and settings.repair_enabled:

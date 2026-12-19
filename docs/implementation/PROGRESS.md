@@ -39,7 +39,7 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 | RF-13 Context-aware transcript planning | P1 | DONE | new `engine/context.py`: conservative token estimation (CJK-aware), capacity resolution (probe `/models` → provider `context_tokens` → env `REELFORGE_MODEL_CONTEXT` → 8192 default; 10% margin probed / 25% configured), budget-sized chunking with speaker-turn boundary preference + overlap context (never selectable), deterministic span dedupe; budget-aware `make_blocks` (legacy path preserved), `Block.context`, post-clamp sort+dedupe in `plan_block`, `_fit_prompt` (quote shortening then lowest-score drops, floor 5), `_editorial_review` (secondary provider, `task="review"`, deterministic window [min_total×0.8, max_total×1.15] + ≤half-clips cut authority — single provider = unchanged behavior), RF-12 `stage_identity` cache adoption for plan_short/plan_block (validated-hit skips provider call; pipeline passes cache); 25 tests incl. end-to-end cache-hit; suite 830 passed. Diarization turns not yet wired into pipeline plan calls (recorded); selection-quality benchmark comparison UNMEASURED — no authorized long-form benchmark source on this machine |
 | RF-14 Ming audio-return + voice fidelity | P1 | DONE | new `engine/tts_transport.py`: sanitized endpoint probing (/health,/voices,/v1/models + bounded POST /tts) with provider classification (AUDIO_BYTES_VERIFIED / NATIVE_PATH_ONLY / CATALOG_ONLY / OPENAI_UNVERIFIED / UNREACHABLE / NOT_CONFIGURED), WAV container parse + AudioReceipt validation (content-type, 64 MiB byte ceiling, truncated/empty/implausible rates), JSON body classification (error vs server-local path-only → typed "unsupported TTS transport", never a file read); `tts.py`: per-chunk stable clip_index + MEASURED duration on VoiceTrack, NORM_VERSION in cache identity, ref-content fingerprint (raw path never stored), `allow_remote_ref` consent policy (remote cloning references withheld unless loopback or owner-flagged; nothing sent when withheld), bounded cancelable transport with typed 404/401/429/5xx handling (retry only 429/503, definitive on 404), no-redirect opener (credentials never cross origins); pasted script never rewritten/truncated; empty/truncated chunks raise; doctor `check_tts` reports capability honestly (discovery ≠ capability) + cloning on/withheld; 37 new tests; suite 867 passed. Remote Ming end-to-end BLOCKED: http://192.168.68.102:8765 actively refused (WinError 10061) — recorded, not faked |
 | RF-15 Editorial QA + scene repair | P1 | DONE | new `engine/editorial.py`: 11-dimension advisory rubric (pacing/repetition/captions/speech/runtime mirror/framing/model context) with stable codes + scene IDs + bounded repair specs; classifications hard / suggestion / not_applicable / missing_evidence — never fabricated visuals, technical QA stays the only hard gate; `run_repairs` bounded loop (max attempts + wall budget, persisting-code stop, validate-then-replace); config `editorial_review` (default on) / `repair_enabled` (opt-in, REELFORGE_REPAIR) / attempts / budget; pipeline records `editorial` + `editorial_repair` in the manifest and replaces the approved output only after candidate QA passes (`.prev` retained); `reelforge review` CLI (edl discovery, --no-qa, --llm-url, --report); 38 unit + 7 wiring tests + CLI smoke; suite 912 passed. Model-rubric scores are advisory only and never flip ship/no-ship |
-| RF-16 Technical QA + artifact gate | P1 | PENDING | |
+| RF-16 Technical QA + artifact gate | P1 | DONE | report contract v2 (additive): every check carries check_id/applicability/required/measurement/timestamp; new `unverified` status — a required check that could not be measured never counts as pass; new `caption_bounds` gate (cues inside final timeline [0, duration], no empty cues, UNVERIFIED without bounds); `fps` check vs source cadence; pipeline `_qa_gate` refuses missing/zero-byte output BEFORE measuring (artifact_state=missing) and records approved/rendered_unapproved on the manifest; dry-run records media QA as plan-only/not-applicable, never fabricated; 19 unit + 3 real-FFmpeg integration tests + plan-only manifest assertions; suite 934 passed. Text overflow/safe-zone and missing-overlay detection recorded not-implemented (no reliable measurement — not faked) |
 | RF-17 Maintainability + contracts + static tooling | P1 | PENDING | |
 | RF-18 Security + privacy audit | P0 | PENDING | |
 | RF-19 Offline mode + prerequisites | P1 | PENDING | |
@@ -783,3 +783,80 @@ Design: this section (no separate rf13-design.md; the ledger is the record).
   smoke (endpoint optional); covered by stub-LLM unit tests.
 - Repair of plan/TTS stages: recorded not-applicable by design (needs
   re-planning/re-synthesis, which is a new job, not a bounded repair).
+
+---
+
+## RF-16 — Technical QA and output publication gate — DONE (2026-12-19)
+
+Design: `docs/implementation/rf16-design.md`.
+
+**Problem**
+
+Technical QA proved files decoded and hit targets, but the report contract
+lacked the spec's record shape (applicability, required, measurement,
+timestamp, check id), an unverified required check could masquerade as
+acceptable, caption bounds were unchecked, and a missing/zero-byte output
+could reach "approved" status.
+
+**Changes**
+
+- `reelforge/engine/qa.py`:
+  - `run_qa` stamps every check with a UTC measurement timestamp and writes
+    the report atomically (`schema_version: 2`, additive `qa_verdict` /
+    `artifact_state` fields — old consumers unaffected).
+  - New status `unverified`: a REQUIRED check whose measurement was
+    impossible. `QaResult.ok` fails when any required check is unverified —
+    "an unverified required check is never a pass". Existing checks never
+    emit it, so prior verdict semantics are preserved.
+  - NEW `check_caption_bounds(cues, edl, duration)`: every cue inside the
+    FINAL output timeline `[0, duration]` (±0.05 s), no empty/whitespace
+    cues; SKIP/not-applicable with no track; UNVERIFIED (required) when cues
+    exist but no bounds. Bounds are the output timeline, NOT the EDL clip
+    span — the clip span's min-start is source selection, and a first
+    synthetic overlay cue at source t=0.00 proved the span bound rejected
+    valid renders (recorded fix during testing).
+  - `check_streams` gained an `fps` check: output fps vs source `expected_fps`
+    within max(0.5, 1%) → FAIL on silent cadence changes.
+- `reelforge/pipeline.py`:
+  - `_finish` builds caption cues ONCE and passes them to the technical gate
+    and the RF-15 editorial review.
+  - `_qa_gate` verifies the output exists and is non-zero BEFORE QA runs
+    (otherwise `artifact_state: missing` + PipelineError — a partial file can
+    never receive ship status), passes source fps expectation, records
+    `approved` on ship / `rendered_unapproved` on no-ship in
+    `manifest.details.artifact_state`.
+  - Dry-run/plan-only runs record `details.qa = {applicable: false,
+    status: "plan_only"}` and `qa_disposition: "skipped"` — media QA is not
+    applicable and is never fabricated.
+  - `run_motion` keeps its existing gate (composition defines its own cadence;
+    recorded, not silently changed).
+
+**Evidence**
+
+- NEW `tests/unit/test_qa_artifact.py` (19 tests): report contract + schema
+  fields; UNVERIFIED-required blocks ship; caption bounds inside/outside/
+  empty/SKIP; missing audio, wrong dims, fps mismatch/match, bad loudness +
+  `loudness_required=False` demotion, sync offset, narration truncation,
+  strict-duration miss despite decode pass, unwanted black vs exempt window;
+  pipeline gate: missing/zero-byte refusal before measuring + manifest state,
+  approved-on-ship, rendered_unapproved-on-no-ship.
+- NEW `tests/integration/test_qa_artifact_real.py` (3 tests, real FFmpeg,
+  skipped when absent): valid synthetic clip (loudnorm'd) ships with a
+  schema-valid report; truncated container FAILs decode despite a
+  readable head; fps pass@30 / fail@60 against a real probe.
+- `tests/integration/test_pipeline.py` dry-run test extended: manifest
+  `details.qa` plan-only + `qa_disposition: skipped` asserted.
+- Full suite: **934 passed, 3 skipped** (85.4 s).
+
+**Not covered (recorded, not silently dropped)**
+
+- Text overflow / safe-zone hard gate: NOT implemented — no reliable text
+  measurement exists in the pipeline (would need OCR or render-time metrics);
+  recorded as not-applicable rather than faked.
+- "Missing essential overlay" detection: not implemented — overlay presence
+  is a pipeline-construction fact, not a probeable property; recorded.
+- Stale-artifact detection beyond existence/size: full mtime-vs-manifest
+  comparison deferred to the RF-18 audit; job isolation (fresh job dir per
+  run) already prevents cross-run staleness.
+- Failed-repair-keeps-approved-artifact: covered by RF-15 wiring tests
+  (validate-then-replace, `.prev` retention).
