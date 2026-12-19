@@ -302,6 +302,18 @@ def script_from_text(text: str) -> MotionScript:
 
     if not all_tokens:
         raise ValueError("text contains no words")
+    # Merge short chunks to cut per-call TTS overhead: two adjacent
+    # chunks both under 120 chars combine when the result stays within
+    # MAX_TTS_CHUNK. Long chunks (the visual focus of their scene) are
+    # never merged, either side.
+    merged: list[str] = []
+    for chunk in chunks:
+        if (merged and len(merged[-1]) < 120 and len(chunk) < 120
+                and len(merged[-1]) + 1 + len(chunk) <= MAX_TTS_CHUNK):
+            merged[-1] = merged[-1] + " " + chunk
+        else:
+            merged.append(chunk)
+    chunks = merged
     if len(chunks) > 80:
         raise ValueError("too many scenes (maximum 80)")
 

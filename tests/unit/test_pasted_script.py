@@ -288,3 +288,23 @@ def test_run_motion_tts_cache_hits_on_rerun(tmp_path):
         with wave.open(str(wav_path), "r") as w:
             dur = w.getnframes() / w.getframerate()
         assert abs(dur - 0.5) < 0.05
+
+
+def test_script_from_text_merges_short_chunks():
+    text = "Short one. Another short one here. This is a much longer sentence that should stay its own scene because it carries the main idea of the paragraph and gives the visuals something to focus on for a while."
+    script = script_from_text(text)
+    joined = " ".join(s.text for s in script.scenes)
+    assert "Short one. Another short one here." in joined
+    assert len(script.scenes) == 2
+
+def test_script_from_text_keeps_long_chunks_separate():
+    long_a = "This first sentence is deliberately long and exceeds one hundred and twenty characters so the merge pass must leave it alone as its own scene."
+    long_b = "This second sentence is also deliberately long and exceeds one hundred and twenty characters so it must remain its own scene as well."
+    script = script_from_text(long_a + " " + long_b)
+    assert len(script.scenes) == 2
+
+def test_script_from_text_merge_respects_max_chunk():
+    a = "word " * 30  # 150 chars incl trailing space, trimmed by chunker
+    b = "more " * 60
+    script = script_from_text(a.strip() + ". " + b.strip())
+    assert all(len(s.text) <= MAX_TTS_CHUNK for s in script.scenes)
