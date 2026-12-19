@@ -1181,7 +1181,22 @@ def run_motion(
             else:
 
                 video = job_dir / "video.mp4"
-                motion.render_video(project, video, log=log)
+                _render_params = {
+                    "html_sha256": hashlib.sha256(html_text.encode("utf-8")).hexdigest(),
+                    "wav_sha256": [hashlib.sha256(p.read_bytes()).hexdigest() for p in wavs],
+                    "width": width,
+                    "height": height,
+                }
+                _render_entry = Cache(work).dir_for("motion-render", _render_params) / "video.mp4"
+                if Cache.hit(_render_entry):
+                    shutil.copyfile(_render_entry, video)
+                    log("hyperframes render: cache hit")
+                else:
+                    motion.render_video(project, video, log=log)
+                    try:
+                        Cache(work).write_atomic(_render_entry, video.read_bytes())
+                    except OSError as exc:
+                        log(f"hyperframes render: cache store failed ({exc})")
                 job.detail(
                     "hyperframes",
                     {"renderer": "hyperframes", "palette": palette_key,

@@ -309,3 +309,54 @@ def test_script_from_text_merge_respects_max_chunk():
     b = "more " * 60
     script = script_from_text(a.strip() + ". " + b.strip())
     assert all(len(s.text) <= MAX_TTS_CHUNK for s in script.scenes)
+
+
+def test_run_motion_render_cache_hits_on_rerun(tmp_path):
+    from reelforge.pipeline import run_motion
+
+    script_text = "First scene narration. Second scene narration here."
+    render_call_count = 0
+
+    def fake_synthesize(self, text, out):
+        _make_wav(Path(out), duration_s=0.5)
+
+    def fake_render_video(project, out, log=None):
+        nonlocal render_call_count
+        render_call_count += 1
+        Path(out).write_bytes(b"fake-mp4")
+
+    def fake_assemble_narration(wavs_offsets, total_seconds, out, log=None):
+        _make_wav(Path(out), duration_s=total_seconds)
+
+    with patch("reelforge.pipeline.motion.prerequisites", return_value=(True, "ok")), \
+         patch("reelforge.engine.windows_voice.WindowsVoiceSynthesizer.synthesize",
+               new=fake_synthesize), \
+         patch("reelforge.pipeline.motion.render_video", side_effect=fake_render_video), \
+         patch("reelforge.pipeline.motion.assemble_narration", side_effect=fake_assemble_narration), \
+         patch("reelforge.pipeline.motion.mux"):
+        _, job1 = run_motion(
+            "", tmp_path / "out1.mp4",
+            script_text=script_text,
+            voice_backend="windows",
+            dry_run=False,
+            work_dir=tmp_path / "work",
+            run_qa=False,
+            quiet=True,
+        )
+        _, job2 = run_motion(
+            "", tmp_path / "out2.mp4",
+            script_text=script_text,
+            voice_backend="windows",
+            dry_run=False,
+            work_dir=tmp_path / "work",
+            run_qa=False,
+            quiet=True,
+        )
+
+    assert render_call_count == 1
+    assert job1.status == "completed"
+    assert job2.status == "completed"
+    for job in (job1, job2):
+        video = job.job_dir / "video.mp4"
+        assert video.exists()
+        assert video.read_bytes() == b"fake-mp4"
