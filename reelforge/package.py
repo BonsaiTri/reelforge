@@ -556,6 +556,14 @@ def make_windows_installer(exe_dir: Path) -> Path:
             "cannot determine build provenance (build_id is 'unknown'); "
             "build from a Git checkout with Git on PATH"
         )
+    # Copy the two fixed Ming helper scripts into bundle_dir/tools/ so the
+    # Inno Setup installer ships them without manual copying.
+    _ming_tools = ("ming_local_server.py", "start_reelforge_with_ming.ps1")
+    _tools_src = ROOT / "tools"
+    _tools_dst = exe_dir / "tools"
+    _tools_dst.mkdir(parents=True, exist_ok=True)
+    for _name in _ming_tools:
+        shutil.copy2(_tools_src / _name, _tools_dst / _name)
     iscc = shutil.which("iscc") or shutil.which("ISCC")
     if not iscc:
         cand = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Inno Setup 6" / "ISCC.exe"
