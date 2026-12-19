@@ -18,4 +18,7 @@
 - Long-form pruning preserves a non-empty cut list when top-up merges selected footage and can trim an over-budget span without mutating source spans.
 - Non-preview Forge renders without TTS measure the joined audio; when single-pass loudness is too low and a linear gain would exceed the peak ceiling, they conditionally apply compression before normalization. The loudness QA threshold is unchanged.
 
+- Motion accepts pasted scripts and produces timed motion graphics with full narration. The pasted-script workflow does not use an LLM.
+- Windows can launch ReelForge with a native, loopback-only Ming TTS sidecar. For supported builds, **Auto** selects Ming when started through that launcher. The optional Ming runtime and weights are provisioned separately.
+
 The candidate is not release approved; see [validation](VALIDATION_REPORT.md).
