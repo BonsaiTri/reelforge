@@ -23,11 +23,13 @@ stay reproducible. All injected text is HTML-escaped.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -278,7 +280,7 @@ def pick_palette(style: str | None, seed: str) -> str:
     if style and style in PALETTES:
         return style
     keys = sorted(PALETTES)
-    return keys[abs(hash(seed)) % len(keys)]
+    return keys[int(hashlib.sha256(seed.encode("utf-8")).hexdigest(), 16) % len(keys)]
 
 
 def _scene_background(i: int, accent: str) -> str:
@@ -479,7 +481,21 @@ def prerequisites(timeout: float = 180.0) -> tuple[bool, str]:
     the npx cache; the first run downloads it). `--version` is not guaranteed
     on every CLI build, so a non-zero exit is not an automatic failure —
     the render itself would still work.
+
+    Results are cached per-process for 300 seconds, keyed by timeout.
     """
+    now = time.monotonic()
+    with _PREREQ_LOCK:
+        cached = _PREREQ_CACHE.get(timeout)
+        if cached is not None and now - cached[0] < _PREREQ_TTL:
+            return cached[1]
+    result = _probe_prerequisites(timeout)
+    with _PREREQ_LOCK:
+        _PREREQ_CACHE[timeout] = (now, result)
+    return result
+
+
+def _probe_prerequisites(timeout: float) -> tuple[bool, str]:
     npx = _npx()
     if not npx:
         return False, "no-node: npx not found on PATH (install Node.js 20+)"
@@ -498,6 +514,15 @@ def prerequisites(timeout: float = 180.0) -> tuple[bool, str]:
         return True, f"npx found but version probe failed: {exc}"
 
 
+_PREREQ_CACHE: dict[float, tuple[float, tuple[bool, str]]] = {}
+_PREREQ_LOCK = threading.Lock()
+_PREREQ_TTL = 300.0
+
+
+def _reset_prerequisites_cache() -> None:
+    """Clear the prerequisites result cache (for tests)."""
+    with _PREREQ_LOCK:
+        _PREREQ_CACHE.clear()
 def render_video(
     project: Path,
     out_mp4: Path,

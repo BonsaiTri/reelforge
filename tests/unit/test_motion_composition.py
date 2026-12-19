@@ -6,9 +6,13 @@ from reelforge.engine.motion import (
     ASPECT_SIZES,
     MotionScene,
     MotionScript,
+    PALETTES,
     _normalize_script,
     composition_html,
+    pick_palette,
+    prerequisites,
 )
+import reelforge.engine.motion as motion_engine
 
 
 # ── 1. Validation: malformed dicts raise ValueError ──────────────────────
@@ -112,3 +116,43 @@ def test_scene_offsets_and_total_duration():
 
     # Root total = 9s
     assert 'data-duration="9.000"' in html_out
+
+
+# ── 5. Deterministic palette selection ───────────────────────────────────
+
+
+def test_pick_palette_deterministic():
+    seed = "Docker in 5 Minutes"
+    results = [pick_palette(None, seed) for _ in range(5)]
+    assert len(set(results)) == 1
+
+    assert pick_palette("auto", seed) == pick_palette(None, seed)
+    assert pick_palette("ink", "anything") == "ink"
+
+    for s in ["a", "b", "c", "Docker", "42"]:
+        assert pick_palette(None, s) in PALETTES
+
+
+# ── 6. Prerequisites caching ─────────────────────────────────────────────
+
+
+def test_prerequisites_cached(monkeypatch):
+    motion_engine._reset_prerequisites_cache()
+
+    monkeypatch.setattr("reelforge.engine.motion._npx", lambda: "C:/fake/npx.CMD")
+
+    counter = {"calls": 0}
+
+    def fake_run(*args, **kwargs):
+        counter["calls"] += 1
+        import types
+        return types.SimpleNamespace(returncode=0, stdout="0.10.49\n", stderr="")
+
+    monkeypatch.setattr(motion_engine.subprocess, "run", fake_run)
+
+    r1 = prerequisites()
+    r2 = prerequisites()
+
+    assert counter["calls"] == 1
+    assert r1 == (True, "hyperframes 0.10.49 via C:/fake/npx.CMD")
+    assert r2 == r1
