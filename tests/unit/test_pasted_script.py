@@ -187,3 +187,53 @@ def test_real_path_chunks_and_scene_times(tmp_path):
             wav_dur = w.getnframes() / w.getframerate()
         tail = OUTRO_TAIL_SECONDS if i == n - 1 else TAIL_SECONDS
         assert abs(scene["duration"] - (wav_dur + tail)) < 0.05
+
+
+def test_script_from_text_drops_markup_and_commands():
+    text = (
+        "Title: Docker in 5 Minutes\n"
+        "[Visual]: Terminal open, clean font.\n"
+        "First, verify Docker is installed and running by opening your terminal and typing:\n"
+        "Bash\n"
+        "docker --version\n"
+        "docker ps\n"
+        "```bash\n"
+        "docker run -d --name my-web -p 8080:80 nginx\n"
+        "```\n"
+        "-d runs it detached in the background so it does not hijack your terminal.\n"
+        "--name my-web\n"
+        "-p 8080:80 maps port 8080 on your computer to port 80 inside the container.\n"
+        "Open your browser and go to http://localhost:8080.\n"
+    )
+    script = script_from_text(text)
+    joined = " ".join(s.text for s in script.scenes)
+    assert "docker --version" not in joined
+    assert "docker ps" not in joined
+    assert "docker run" not in joined
+    assert "[Visual]" not in joined
+    assert "Bash" not in joined
+    assert "--name my-web" not in joined
+    assert "Docker in 5 Minutes" in joined
+    assert "-d runs it detached" in joined
+    assert "-p 8080:80 maps" in joined
+    assert "http://localhost:8080" in joined
+
+
+def test_script_from_text_drops_fenced_block_without_header():
+    text = "Welcome to the tutorial.\n```\ndocker stop my-web\n```\nNow clean up the container."
+    joined = " ".join(s.text for s in script_from_text(text).scenes)
+    assert "docker stop" not in joined
+    assert "Welcome to the tutorial" in joined
+    assert "Now clean up the container" in joined
+
+
+def test_script_from_text_only_markup_raises():
+    with pytest.raises(ValueError):
+        script_from_text("[Visual]: nothing spoken\n```\ndocker ps\n```")
+
+
+def test_script_from_text_drops_dollar_prompt():
+    text = "Install it now.\n$ sudo apt-get install docker\nThen verify the install."
+    joined = " ".join(s.text for s in script_from_text(text).scenes)
+    assert "apt-get" not in joined
+    assert "Install it now" in joined

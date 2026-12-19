@@ -196,6 +196,64 @@ MAX_SCRIPT_CHARS = 6000
 MAX_TTS_CHUNK = 400
 
 
+def _speakable_lines(text: str) -> list[str]:
+    """Drop markup/code lines that must never be narrated aloud.
+
+    Keeps prose (including flag explanations like '-d runs it detached...').
+    Drops: fenced code blocks (``` ... ```, including ```bash), bare language
+    headers ('Bash', 'Shell:', ...), '[Visual]:' stage directions, shell
+    command lines (first token a known command, or a '$ ' prompt), and
+    flag-only lines ('--name my-web', '-p 8080:80'). A leading 'Title: '
+    prefix is stripped and the remainder kept as prose. A line wrapped in
+    double quotes has the outer quotes removed. Unbalanced fences swallow
+    the rest of the input (treated as code).
+    """
+    import re as _re
+    _commands = {
+        "docker", "docker-compose", "git", "curl", "wget", "npm", "pip",
+        "pip3", "python", "python3", "node", "npx", "brew", "apt", "apt-get",
+        "yarn", "pnpm", "kubectl", "helm", "aws", "az", "gcloud", "ssh",
+        "scp", "rsync", "cd", "ls", "pwd", "mkdir", "rm", "cp", "mv", "cat",
+        "echo", "export", "source", "chmod", "kill", "ps", "killall",
+        "systemctl", "service", "df", "du", "top", "htop", "grep", "sed",
+        "awk", "find", "tar", "zip", "unzip", "lsb_release", "which", "env",
+    }
+    _languages = {"bash", "shell", "terminal", "python", "javascript",
+                  "typescript", "json", "yaml", "yml", "code", "sh", "zsh"}
+    out: list[str] = []
+    in_fence = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        m = _re.match(r"(?i)^title:\s*(.+)$", line)
+        if m:
+            # Title remainder is prose (e.g. 'Docker in 5 Minutes'); bypass
+            # the command/language filters below.
+            out.append(m.group(1).strip())
+            continue
+        if _re.match(r"(?i)^\[visual\]", line):
+            continue
+        if _re.fullmatch(r"(?i)[a-z][a-z0-9]*:?", line) and line.rstrip(":").lower() in _languages:
+            continue
+        if line.startswith("$ "):
+            continue
+        first = line.split(None, 1)[0].lower()
+        if first in _commands or (first.startswith("sudo") and len(line.split()) > 1 and line.split()[1].lower() in _commands):
+            continue
+        if _re.fullmatch(r"--?[a-zA-Z][\w-]*(\s+\S+)?", line):
+            continue
+        if len(line) > 1 and line.startswith('"') and line.endswith('"'):
+            line = line[1:-1].strip()
+        if line:
+            out.append(line)
+    return out
+
 def script_from_text(text: str) -> MotionScript:
     """Build a MotionScript from raw narration text.
 
@@ -224,7 +282,7 @@ def script_from_text(text: str) -> MotionScript:
             current = []
             current_len = 0
 
-    for line in text.splitlines():
+    for line in _speakable_lines(text):
         stripped = line.strip()
         if not stripped:
             continue
