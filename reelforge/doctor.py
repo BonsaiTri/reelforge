@@ -353,10 +353,18 @@ def check_llm() -> Check:
 
 
 def check_tts() -> Check:
-    """Report the voice-over (Ming TTS) endpoint without blocking on network."""
+    """Report the voice-over (Ming TTS) endpoint without blocking on network.
+
+    RF-14: discovery is not capability — an endpoint that answers
+    ``/v1/models`` is reported as OpenAI-compatible with synthesis
+    capability UNVERIFIED (no silent claim that audio can be produced),
+    and a configured voice-cloning reference on a remote endpoint is
+    reported as WITHHELD unless the owner authorized remote references.
+    """
     import urllib.request
 
     from .engine.tts import load_tts_config
+    from .engine.tts_transport import OPENAI_UNVERIFIED, is_loopback
 
     settings = load_tts_config()
     base = (settings.base_url or "").strip().rstrip("/")
@@ -370,9 +378,20 @@ def check_tts() -> Check:
         with urllib.request.urlopen(req, timeout=3) as resp:
             payload = json.loads(resp.read().decode("utf-8", "replace"))
         models = [m.get("id", "?") for m in payload.get("data", [])]
-        clone = "cloning on" if (settings.ref_audio or settings.ref_text) else "default voice"
+        if settings.ref_audio or settings.ref_text:
+            if is_loopback(base) or settings.allow_remote_ref:
+                clone = "cloning on"
+            else:
+                clone = "cloning withheld (remote endpoint not authorized)"
+        else:
+            clone = "default voice"
         shown = ", ".join(models[:3]) or "no models listed"
-        return Check("tts", OK, f"{base} ({shown}, {clone})", {"base_url": base, "models": models[:5]})
+        return Check(
+            "tts", OK, f"{base} ({shown}, {clone})",
+            {"base_url": base, "models": models[:5], "provider": OPENAI_UNVERIFIED,
+             "note": "audio capability unverified: /v1/models answers; "
+                     "a bounded synthesis is required to verify"},
+        )
     except Exception:  # noqa: BLE001 - a probe must never raise
         return Check("tts", MISSING, f"endpoint not reachable: {base}")
 

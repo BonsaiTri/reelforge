@@ -51,7 +51,7 @@ def _edl(clips: list[tuple[float, float]]) -> Edl:
 
 
 def _stub_tts(monkeypatch, tmp_path: Path, calls: list):
-    def fake_synthesize(self, text, out):
+    def fake_synthesize(self, text, out, *, cancel_event=None):
         calls.append(text)
         return _fake_wav(Path(out), seconds=1.0)
 

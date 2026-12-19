@@ -710,7 +710,8 @@ def _finish(
         vo_settings = tts_mod.tts_settings(base_url=tts_url, ref_audio=vo_ref)
         # RF-09: TTS sidecar is a single bounded lane (external service).
         with _permit("tts", cancel):
-            vo_plan = tts_mod.plan(edl, script_text, cache=cache, settings=vo_settings, log=log)
+            vo_plan = tts_mod.plan(edl, script_text, cache=cache, settings=vo_settings, log=log,
+                                  cancel_event=cancel.event)
         cancel.check()
         tts_tracks = [(t.offset, t.wav) for t in vo_plan.tracks]
         job.stage_done("tts")
@@ -1302,7 +1303,8 @@ def render_from_edl(
                     raise tts_mod.TtsError("voice-over script is empty")
                 cancel.check()
                 vo_settings = tts_mod.tts_settings(base_url=tts_url, ref_audio=vo_ref)
-                vo_plan = tts_mod.plan(edl, script_text, cache=cache, settings=vo_settings, log=log)
+                vo_plan = tts_mod.plan(edl, script_text, cache=cache, settings=vo_settings, log=log,
+                                      cancel_event=cancel_event)
                 cancel.check()
                 tts_tracks = [(t.offset, t.wav) for t in vo_plan.tracks]
                 job.stage_done("tts")
@@ -1577,9 +1579,10 @@ def run_motion(
                         # RF-09: TTS sidecar lane — one synthesis at a time.
                         with _permit("tts"):
                             if _use_ming_local:
-                                tts.synthesize(s.text, wav, reference=_ref_bytes, ref_text=ref_text)
+                                tts.synthesize(s.text, wav, reference=_ref_bytes, ref_text=ref_text,
+                                               cancel_event=cancel_event)
                             else:
-                                tts.synthesize(s.text, wav)
+                                tts.synthesize(s.text, wav, cancel_event=cancel_event)
                         try:
                             with _permit("io"):
                                 tts_cache.write_file(_entry, wav)

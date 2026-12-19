@@ -147,7 +147,7 @@ def test_real_path_chunks_and_scene_times(tmp_path):
     script_text = "First scene narration. Second scene narration here."
     chunks_received: list[tuple[str, Path]] = []
 
-    def fake_synthesize(self, text, out):
+    def fake_synthesize(self, text, out, *, cancel_event=None):
         chunks_received.append((text, Path(out)))
         _make_wav(Path(out), duration_s=0.5)
 
@@ -245,7 +245,7 @@ def test_run_motion_tts_cache_hits_on_rerun(tmp_path):
     script_text = "First scene narration. Second scene narration here."
     call_count = 0
 
-    def fake_synthesize(self, text, out):
+    def fake_synthesize(self, text, out, *, cancel_event=None):
         nonlocal call_count
         call_count += 1
         _make_wav(Path(out), duration_s=0.5)
@@ -317,7 +317,7 @@ def test_run_motion_render_cache_hits_on_rerun(tmp_path):
     script_text = "First scene narration. Second scene narration here."
     render_call_count = 0
 
-    def fake_synthesize(self, text, out):
+    def fake_synthesize(self, text, out, *, cancel_event=None):
         _make_wav(Path(out), duration_s=0.5)
 
     def fake_render_video(project, out, log=None):

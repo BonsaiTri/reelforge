@@ -37,7 +37,7 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 | RF-11 Multi-provider config/routing | P1 | DONE | provider roles + per-provider concurrency permits; circuit breaker (closed/open/half-open, threshold 3, cooldown 60s, single-flight probes); owner-configurable `providers` list in llm.json; conservative defaults (primary_only, cloud fallback explicit-only via `REELFORGE_ALLOW_CLOUD_FALLBACK`); sanitized origins/attempt records in job manifests (`llm_attempts`, bounded 20); doctor reports origins+roles; 24 routing tests + updated discovery test; suite 785 passed. Endpoint probe 2026-12-19: primary `192.168.68.100:8080/v1` reachable (model `qwen4-35b-a3b-gsq-rco-iq3_xxs`, 131072 ctx); secondary `100.91.60.109:8080` UNREACHABLE; Ming `192.168.68.102:8765` UNREACHABLE from this machine — production code carries no hardcoded addresses (owner config only) |
 | RF-12 Structured responses + recovery | P1 | DONE | `LLMRecoveryError` typed reasons (attempts/wall-time/budget/cancelled); HTTPError caught BEFORE URLError — 4xx/5xx now definitive (bounded same-provider retry w/ backoff+jitter for 408/425/429/5xx only), never a failover candidate; ambiguous mid-body failures never replayed; structured `response_format` only when provider declares `capabilities.structured_output`; wall-time deadline + cancel_event between attempts; token-budget ceiling typed; `stage_identity()` cache digests (private, validated-complete-only, corrupt→regenerate); 20 recovery tests; suite 805 passed. See rf12-design.md §4 for deferred items (mid-stream cancel, director cache adoption) |
 | RF-13 Context-aware transcript planning | P1 | DONE | new `engine/context.py`: conservative token estimation (CJK-aware), capacity resolution (probe `/models` → provider `context_tokens` → env `REELFORGE_MODEL_CONTEXT` → 8192 default; 10% margin probed / 25% configured), budget-sized chunking with speaker-turn boundary preference + overlap context (never selectable), deterministic span dedupe; budget-aware `make_blocks` (legacy path preserved), `Block.context`, post-clamp sort+dedupe in `plan_block`, `_fit_prompt` (quote shortening then lowest-score drops, floor 5), `_editorial_review` (secondary provider, `task="review"`, deterministic window [min_total×0.8, max_total×1.15] + ≤half-clips cut authority — single provider = unchanged behavior), RF-12 `stage_identity` cache adoption for plan_short/plan_block (validated-hit skips provider call; pipeline passes cache); 25 tests incl. end-to-end cache-hit; suite 830 passed. Diarization turns not yet wired into pipeline plan calls (recorded); selection-quality benchmark comparison UNMEASURED — no authorized long-form benchmark source on this machine |
-| RF-14 Ming audio-return + voice fidelity | P1 | PENDING | remote Ming unreachable from this machine → end-to-end remote validation BLOCKED pending owner/network access |
+| RF-14 Ming audio-return + voice fidelity | P1 | DONE | new `engine/tts_transport.py`: sanitized endpoint probing (/health,/voices,/v1/models + bounded POST /tts) with provider classification (AUDIO_BYTES_VERIFIED / NATIVE_PATH_ONLY / CATALOG_ONLY / OPENAI_UNVERIFIED / UNREACHABLE / NOT_CONFIGURED), WAV container parse + AudioReceipt validation (content-type, 64 MiB byte ceiling, truncated/empty/implausible rates), JSON body classification (error vs server-local path-only → typed "unsupported TTS transport", never a file read); `tts.py`: per-chunk stable clip_index + MEASURED duration on VoiceTrack, NORM_VERSION in cache identity, ref-content fingerprint (raw path never stored), `allow_remote_ref` consent policy (remote cloning references withheld unless loopback or owner-flagged; nothing sent when withheld), bounded cancelable transport with typed 404/401/429/5xx handling (retry only 429/503, definitive on 404), no-redirect opener (credentials never cross origins); pasted script never rewritten/truncated; empty/truncated chunks raise; doctor `check_tts` reports capability honestly (discovery ≠ capability) + cloning on/withheld; 37 new tests; suite 867 passed. Remote Ming end-to-end BLOCKED: http://192.168.68.102:8765 actively refused (WinError 10061) — recorded, not faked |
 | RF-15 Editorial QA + scene repair | P1 | PENDING | |
 | RF-16 Technical QA + artifact gate | P1 | PENDING | |
 | RF-17 Maintainability + contracts + static tooling | P1 | PENDING | |
@@ -625,3 +625,89 @@ Design: this section (no separate rf13-design.md; the ledger is the record).
   required, not additional LLM calls).
 - Timeline adherence remains enforced by RF-02 duration checks + RF-05 QA
   gates (unchanged, still authoritative).
+
+## RF-14 — Ming audio-return and voice fidelity — DONE (2026-12-19)
+
+**Design**: `docs/implementation/rf14-design.md` (written with the task).
+
+**What changed**
+- NEW `reelforge/engine/tts_transport.py` — provider-type qualification:
+  - `is_loopback(base_url)`; provider constants `AUDIO_BYTES_VERIFIED`,
+    `NATIVE_PATH_ONLY`, `CATALOG_ONLY`, `OPENAI_UNVERIFIED`, `UNREACHABLE`,
+    `NOT_CONFIGURED`.
+  - `probe_endpoint(base_url, *, opener, timeout, probe_synthesis, api_key)`:
+    GET `/health`, `/voices`, `/v1/models` + optional bounded `POST /tts`
+    `{"text": "probe"}`; every route result sanitized — JSON bodies are
+    summarized as schema + kind, never raw previews; credentials only sent
+    to the configured origin; probing never raises.
+  - `validate_audio(content_type, data, *, max_bytes=64 MiB)` →
+    `AudioReceipt(container, channels, sample_rate, duration)`; raises typed
+    `TtsError` for empty / oversized / unrecognized container / non-audio
+    content type; WAV parse validates fmt + data chunks (truncated, zero-data,
+    implausible rates rejected). Magic sniffing: RIFF+WAVE, fLaC, OggS, ID3.
+  - `classify_json_body(data)` → `"error"` | `"path-only"` | None; path-only
+    (200 + `{"path": ...}`) raises "server-local path … unsupported TTS
+    transport" — the server-local file is never read.
+- `reelforge/engine/tts.py`:
+  - `VoiceTrack` gains `clip_index` (stable EDL association) and `duration`
+    (MEASURED wav seconds, not estimated).
+  - Cache identity: fingerprint hashes ref CONTENT (length + sha256; raw path
+    never stored) + `NORM_VERSION`; cache key carries `norm`.
+  - `TtsSettings.allow_remote_ref` (config file + `REELFORGE_TTS_ALLOW_REMOTE_REF`,
+    env wins). Consent policy: a voice-cloning reference on a REMOTE endpoint
+    is WITHHELD (nothing sent) unless loopback or owner-authorized; doctor and
+    pipeline report the same state. No similarity claims from synthesis success.
+  - Transport: `_post_speech` with bounded `_read_bounded` (64 KiB chunks,
+    cancel checks, byte ceiling), typed errors — 404 "does not implement
+    /v1/audio/speech" (definitive, never retried), 401/403 credentials, 429/503
+    retried with cancel-aware backoff, other 5xx definitive; invalid JSON and
+    empty bodies raise. Default opener = `ProxyHandler({}) + _NoRedirect` so
+    credentials never cross origins via redirects.
+  - `plan(..., cancel_event=...)`: cancel checked before every request; chunks
+    with empty/truncated audio raise `TtsError` (never pass silently); pasted
+    script text is placed as-is (no rewrite, no truncation, no LLM call).
+- `reelforge/engine/windows_voice.py`: cancel check before SAPI start.
+- `reelforge/pipeline.py`: all three TTS call sites pass `cancel_event`
+  (`plan` in `_finish` via `cancel.event`; scene loop synthesizes with
+  `cancel_event=cancel_event`).
+- `reelforge/doctor.py` `check_tts`: discovery ≠ capability — `/v1/models` OK
+  now reports provider `OPENAI_UNVERIFIED` with note "audio capability
+  unverified"; cloning shown as `on` / `withheld (remote endpoint not
+  authorized)` / default voice.
+
+**Evidence**
+- NEW `tests/unit/test_tts_transport.py` — 37 tests: audio validation (wav
+  receipt 1.0 s, empty, oversized, truncated no-fmt, zero-data, wrong content
+  type, magic containers, unrecognized); JSON classification; transport
+  behaviour (path-only typed refusal + no file written, JSON error body, 404
+  definitive single call, 401 credentials, 429 retry-then-success, 500
+  definitive, empty body, cancel-before-request, oversized bounded read);
+  consent policy (remote ref withheld with zero calls, authorized sends
+  base64 ref); fingerprint content invalidation + norm version; voice
+  selection payload/fingerprint; LocalMingTTS frozen loopback; loopback
+  variants; real-HTTPServer redirect refusal (credentials never forwarded);
+  plan (measured alignment offsets/clip_index/duration, chunk distribution
+  across clips, cache reuse, cancel, truncated-audio raise, no-LLM narration);
+  endpoint probing (catalog-only sanitized, path-only, audio-verified,
+  unreachable, not-configured); config layering (`allow_remote_ref` file/env);
+  ref encode limits; doctor reporting (MISSING / withheld / cloning on).
+- Existing TTS tests updated for the new `cancel_event` keyword
+  (`tests/test_tts.py`, `tests/unit/test_pasted_script.py` stubs).
+- Full suite: **867 passed, 3 skipped** (84 s). One transient failure of
+  `tests/integration/test_concurrent_jobs.py` under heavy load in an earlier
+  run; passes standalone (2.8 s) and on full-suite rerun — recorded as load
+  flake, not a regression.
+- Remote Ming (`http://192.168.68.102:8765`): `/health` and `/voices` both
+  actively refused — `URLError <urlopen error [WinError 10061] No connection
+  could be made because the target machine actively refused it>` (~2.1 s).
+  Remote end-to-end audio-return validation is therefore BLOCKED on this
+  machine (owner/network required); the transport behaviour above is covered
+  by deterministic stub/HTTPServer tests instead.
+
+**Not covered (recorded, not silently dropped)**
+- Live end-to-end with real Ming audio (remote endpoint unreachable; no local
+  Ming sidecar installed here) — blocked with exact reason above.
+- Perceived voice quality / similarity evaluation: withheld — requires human
+  listening or an authorized benchmark; no such source on this machine.
+- `ref_text` pronunciation control is forwarded to the server but server-side
+  effect cannot be verified without a live endpoint.

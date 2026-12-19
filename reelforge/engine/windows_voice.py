@@ -12,7 +12,15 @@ from .tts import TtsError
 class WindowsVoiceSynthesizer:
     """Synthesize speech using the built-in Windows SAPI engine."""
 
-    def synthesize(self, text: str, out: Path) -> Path:
+    def synthesize(self, text: str, out: Path, *, cancel_event=None) -> Path:
+        """Synthesize one text block; raises TtsError on any failure.
+
+        ``cancel_event`` is checked before starting (SAPI itself is not
+        interruptible mid-sentence, but a cancelled job must not queue new
+        work — RF-14 pt 5).
+        """
+        if cancel_event is not None and cancel_event.is_set():
+            raise TtsError("TTS request cancelled")
         if os.name != "nt":
             raise TtsError("Windows-only synthesis")
         if not text or not text.strip():
