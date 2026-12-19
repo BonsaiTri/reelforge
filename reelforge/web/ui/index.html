@@ -814,7 +814,7 @@ footer {
               <option value="ming">Ming TTS (configured endpoint)</option>
               <option value="ming-local">Local Ming TTS</option>
             </select>
-            <p class="muted" style="margin-top:4px">Auto uses Local Ming when launched with the Ming launcher. Otherwise, pasted scripts use Windows voice on Windows unless you choose another backend. Local Ming does not support cloning. Configured Ming sends narration and any reference audio to its configured endpoint.</p>
+            <p class="muted" style="margin-top:4px">Auto uses Local Ming when launched with the Ming launcher. Otherwise, pasted scripts use Windows voice on Windows unless you choose another backend. Local Ming clones the voice from your reference clip; add its exact transcript below for best similarity. Configured Ming sends narration and any reference audio to its configured endpoint.</p>
           </div>
           <div class="field" id="m-f-vo-ref">
             <label class="filepick" for="m-vo-ref_f">
@@ -823,7 +823,11 @@ footer {
             </label>
             <input type="file" id="m-vo-ref_f" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg" class="hidden">
           </div>
-          <p class="muted" id="m-vo-ref-hint">Drop a clean clip of the voice you want cloned. Leave empty to use the TTS endpoint's default voice.</p>
+          <p class="muted" id="m-vo-ref-hint">Drop a clean clip of the voice you want cloned. An optional transcript below improves similarity. Leave both empty to use the backend default voice.</p>
+          <div class="field" id="m-f-ref-text">
+            <label class="lbl" for="m-ref-text">Reference transcript (optional)</label>
+            <textarea id="m-ref-text" rows="2" placeholder="Exact words spoken in the reference clip improves cloning."></textarea>
+          </div>
           <label class="toggle">
             <input type="checkbox" id="m-f-dry_run">
             <span class="switch"></span>
@@ -1502,6 +1506,10 @@ function motionUsesMingControls() {
   const vb = $("m-voice_backend").value;
   return vb === 'ming' || (motionInputMode === 'prompt' && vb === 'auto');
 }
+function motionUsesCloningControls() {
+  const vb = $("m-voice_backend").value;
+  return vb === 'ming' || vb === 'ming-local' || (motionInputMode === 'prompt' && vb === 'auto');
+}
 function setMotionInputMode(m) {
   motionInputMode = m;
   $("m-seg-prompt").classList.toggle("on", m === "prompt");
@@ -1514,8 +1522,10 @@ function setMotionInputMode(m) {
   $("m-f-llm_url").classList.toggle("hidden", m === "script");
   const usesMing = motionUsesMingControls();
   $("m-f-tts_url").classList.toggle("hidden", !usesMing);
-  $("m-f-vo-ref").classList.toggle("hidden", !usesMing);
-  $("m-vo-ref-hint").classList.toggle("hidden", !usesMing);
+  const usesCloning = motionUsesCloningControls();
+  $("m-f-vo-ref").classList.toggle("hidden", !usesCloning);
+  $("m-vo-ref-hint").classList.toggle("hidden", !usesCloning);
+  $("m-f-ref-text").classList.toggle("hidden", !usesCloning);
 }
 $("m-seg-prompt").addEventListener("click", () => setMotionInputMode("prompt"));
 $("m-seg-script").addEventListener("click", () => setMotionInputMode("script"));
@@ -1551,7 +1561,9 @@ $("m-go").addEventListener("click", async () => {
   fd.append("dry_run", $("m-f-dry_run").checked ? "1" : "0");
   const usesMing = motionUsesMingControls();
   if (usesMing && $("m-tts_url").value.trim()) fd.append("tts_url", $("m-tts_url").value.trim());
-  if (usesMing && $("m-vo-ref_f").files.length) fd.append("vo_ref", $("m-vo-ref_f").files[0]);
+  const usesCloning = motionUsesCloningControls();
+  if (usesCloning && $("m-vo-ref_f").files.length) fd.append("vo_ref", $("m-vo-ref_f").files[0]);
+  if (usesCloning && $("m-ref-text").value.trim()) fd.append("ref_text", $("m-ref-text").value.trim());
   try {
     const res = await fetch("/motion", { method: "POST", body: fd });
     if (!res.ok) {

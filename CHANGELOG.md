@@ -2,6 +2,7 @@
 
 ## Unreleased — `rf/validation`
 
+- Local Ming TTS now supports voice cloning on Windows. The loopback sidecar accepts an optional reference clip (WAV, ≤6 MB, ≤60 s) with an optional exact transcript and synthesizes with the speaker encoder (`use_spk_emb`); ReelForge's Motion tab exposes a "Voice reference clip" picker and "Reference transcript" field for the Local Ming backend, sends both to `/motion`, and records the reference hash in the job manifest. Cloning is never silent: without a reference the backend default voice is used and the manifest reports `cloned: false`.
 - Explicit Forge/Motion LLM URLs are resolved before automatic discovery. An unreachable explicit provider no longer falls through to unrelated or cloud discovery. Provider failure messages avoid printing the configured URL.
 - Installer targets require usable staged FFmpeg and FFprobe tools inside the app bundle, including support for ASS subtitle filters. `--no-build` checks the same gate; `--skip-ffmpeg` is developer-build only. Release CI exercises rejection when FFprobe is missing.
 - Motion dry runs complete after writing the script, timing estimate and composition; they no longer synthesize narration, run the renderer or QA-probe a nonexistent MP4. Motion honors the saved LLM URL if there is no job-level override.
