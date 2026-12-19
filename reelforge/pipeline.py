@@ -31,6 +31,7 @@ from .config import FeatureSettings, default_work_dir
 from .engine import captions as cap
 from .engine import candidates as cand_mod
 from .engine import director
+from .engine import encoders as enc_mod
 from .engine import ffmpeg as ff_mod
 from .engine import llm as llm_mod
 from .engine import media as media_mod
@@ -434,6 +435,7 @@ def _render(
     overlay_key: str = "",
     tts_tracks=None,
     vo_mode: str = "duck",
+    encoder=None,
 ) -> dict:
     log(f"render {len(edl.clips)} clip(s) -> {out.name}{' (preview)' if preview else ''}")
     t0 = time.monotonic()
@@ -461,6 +463,7 @@ def _render(
             overlay_key=overlay_key,
             tts_tracks=tts_tracks,
             vo_mode=vo_mode,
+            encoder=encoder,
             cancel_event=cancel.event,
         )
     except ff_mod.FFCancelled as exc:
@@ -545,6 +548,7 @@ def _finish(
     tts_url: str | None = None,
     run_qa: bool = True,
     policy=None,
+    encoder=None,
 ):
     """EDL save, dry-run stop, subtitles, voice-over, final render, job complete."""
     from .engine import hyperframes as hf
@@ -640,11 +644,18 @@ def _finish(
     except jobs.InsufficientDiskSpace as exc:
         raise PipelineError(str(exc)) from exc
 
+    if encoder is not None:
+        # RF-08: record which encoder actually rendered (provenance in the job).
+        job.detail("encoder", {
+            "name": encoder.name,
+            "kind": encoder.kind,
+            "reason": encoder.reason,
+        })
     stats = _render(
         source, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf, preview=False, log=log,
         cancel=cancel, vf_for_clip=vf_for_clip, overlay_graph=overlay_graph,
         overlay_inputs=overlay_inputs, overlay_key=overlay_key,
-        tts_tracks=tts_tracks, vo_mode=vo_mode,
+        tts_tracks=tts_tracks, vo_mode=vo_mode, encoder=encoder,
     )
     job.stage_done("render")
     if stats.get("audio"):
@@ -707,6 +718,11 @@ def run_short(
     work = Path(work_dir).expanduser() if work_dir else default_work_dir()
     cache = Cache.default()
     log = get_logger("run")
+
+    # RF-08: resolve the render encoder once per run (probe-cached; the
+    # choice is recorded in the job by _finish).
+    encoder = enc_mod.resolve_for_settings(
+        settings if settings is not None else FeatureSettings.from_env(), cache)
 
     fmt = fmt_mod.get(fmt_name, target=target)
     fmt = fmt_mod.resolve_target(fmt, m.duration)
@@ -867,6 +883,7 @@ def run_short(
                 tts_url=tts_url,
                 run_qa=run_qa,
                 policy=policy,
+                encoder=encoder,
             )
             return edl, job
         except Cancelled:
@@ -923,6 +940,10 @@ def run_longform(
     work = Path(work_dir).expanduser() if work_dir else default_work_dir()
     cache = Cache.default()
     log = get_logger("run")
+
+    # RF-08: resolve the render encoder once per run (see run_short).
+    encoder = enc_mod.resolve_for_settings(
+        settings if settings is not None else FeatureSettings.from_env(), cache)
 
     fmt = fmt_mod.get(fmt_name)
     if retain is not None and 0 < retain < 1.0:
@@ -1071,6 +1092,7 @@ def run_longform(
                 tts_url=tts_url,
                 run_qa=run_qa,
                 policy=policy,
+                encoder=encoder,
             )
             return edl, job
         except Cancelled:
@@ -1117,6 +1139,8 @@ def render_from_edl(
 
     work = Path(work_dir).expanduser() if work_dir else default_work_dir()
     cache = Cache.default()
+    # RF-08: same encoder resolver as the run entry points.
+    encoder = enc_mod.resolve_for_settings(FeatureSettings.from_env(), cache)
     log = get_logger("render")
 
     aspect = aspect or edl.output.get("aspect") or "source"
@@ -1172,7 +1196,7 @@ def render_from_edl(
                 })
                 log(f"voice-over {len(tts_tracks)} segment(s), mode={vo_mode}")
             _render(src, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf, preview=False, log=log, cancel=cancel,
-                   tts_tracks=tts_tracks, vo_mode=vo_mode)
+                   tts_tracks=tts_tracks, vo_mode=vo_mode, encoder=encoder)
             job.stage_done("render")
             cancel.check()
             narration_end = None

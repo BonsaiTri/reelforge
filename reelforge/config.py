@@ -248,6 +248,12 @@ class FeatureSettings:
     llm_url: str | None = None
     llm_secondary_url: str | None = None
     llm_stream: bool = False
+    # RF-08 render encoder: "software" (libx264, default), "auto" (first
+    # probed-working hardware candidate in platform order), or an explicit
+    # hardware encoder name. Hardware candidates are validated by an actual
+    # probe encode, never by listing alone.
+    encoder_mode: str = "software"
+    encoder_hw_fallback: bool = False
 
     @classmethod
     def from_env(cls) -> "FeatureSettings":
@@ -291,6 +297,9 @@ class FeatureSettings:
 
         # Legacy alias env only; the file value is handled by boolean() above.
         diar = (os.environ.get("REELFORGE_DIARIZATION_ENABLED") or "").strip().lower()
+        # Lazy import: keeps `reelforge --help` (cli.py -> config) free of any
+        # engine-module import cost, and avoids import-order coupling.
+        from .engine.encoders import ENCODER_MODES
         return cls(
             asr_backend=choice("asr_backend", "REELFORGE_ASR_BACKEND", "auto", ASR_BACKENDS),
             asr_quality=choice("asr_quality", "REELFORGE_ASR_QUALITY", "balanced", ASR_QUALITIES),
@@ -307,6 +316,8 @@ class FeatureSettings:
             llm_url=text("llm_url", "REELFORGE_LLM_URL", "") or None,
             llm_secondary_url=text("llm_secondary_url", "REELFORGE_LLM_SECONDARY_URL", "") or None,
             llm_stream=boolean("llm_stream", "REELFORGE_LLM_STREAM"),
+            encoder_mode=choice("encoder_mode", "REELFORGE_ENCODER_MODE", "software", ENCODER_MODES),
+            encoder_hw_fallback=boolean("encoder_hw_fallback", "REELFORGE_ENCODER_HW_FALLBACK"),
         )
 
     def needs_fine_alignment(self) -> bool:

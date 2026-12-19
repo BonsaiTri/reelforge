@@ -28,7 +28,8 @@ FORMATS = ("short", "recap", "longform")
 #: unreadable cache); print those without a traceback.
 ENGINE_ERRORS = frozenset({"TranscribeError", "AlignmentError", "LLMError", "CacheError",
                            "CleanError", "DiarizationError", "HyperFramesError",
-                           "ReframeError", "AssetError", "TtsError", "PipelineError", "MotionError"})
+                           "ReframeError", "AssetError", "TtsError", "PipelineError", "MotionError",
+                           "EncoderUnavailableError"})
 
 
 def _add_analysis(p: argparse.ArgumentParser) -> None:
@@ -83,6 +84,17 @@ def _add_features(p: argparse.ArgumentParser, *, audio: bool = True) -> None:
 def _add_render_opts(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-captions", action="store_true")
     p.add_argument("--crf", type=int, default=18)
+    from .engine.encoders import ENCODER_MODES
+    p.add_argument("--encoder", default=None, choices=ENCODER_MODES,
+                   help="video encoder: 'software' (libx264, default), 'auto' (first "
+                        "probe-verified hardware encoder), or an explicit hardware name "
+                        "(e.g. h264_nvenc). Hardware options are validated by a real "
+                        "short encode, not a listing; an explicit one that fails errors "
+                        "clearly unless --encoder-hw-fallback is set.")
+    p.add_argument("--encoder-hw-fallback", action=argparse.BooleanOptionalAction,
+                   default=None,
+                   help="with --encoder auto: allow falling back to software when no "
+                        "hardware encoder probes cleanly (default: no fallback)")
 
 
 def _add_vo(p: argparse.ArgumentParser) -> None:

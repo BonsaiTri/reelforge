@@ -10,6 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import encoders as enc_mod
 from . import ffmpeg as ff
 from . import incremental as inc
 from .cache import Cache, STALE_TMP_AGE_SECONDS
@@ -233,21 +234,31 @@ def cut_clip(
     crf: int,
     preset: str,
     cancel_event=None,
+    encoder: enc_mod.EncoderChoice | None = None,
 ) -> Path:
     """Extract one clip. `-ss` before `-i` is the fast path and still frame-accurate
-    when re-encoding, because ffmpeg decodes from the preceding keyframe and trims."""
+    when re-encoding, because ffmpeg decodes from the preceding keyframe and trims.
+
+    RF-08: `encoder` selects the video codec + rate-control mapping (a probed
+    hardware encoder or None = the historical libx264 path, byte-identical).
+    """
+    video_args = (
+        enc_mod.encode_args(encoder, crf=crf, preset=preset)
+        if encoder is not None
+        else ["-c:v", "libx264", "-crf", str(crf), "-preset", preset,
+              "-pix_fmt", "yuv420p"]
+    )
     ff.ffmpeg(
         [
             "-ss", f"{start:.3f}",
             "-to", f"{end:.3f}",
             "-i", source,
             "-vf", vf,
-            "-c:v", "libx264", "-crf", str(crf), "-preset", preset,
+            *video_args,
             # No `-r 30`: forcing 30 fps on 60 fps gameplay halves temporal
             # detail and on 24 fps film duplicates frames. Parts are cut with
             # the source's own timing, and concat requires them to agree —
             # which they do, because they all come from the same source.
-            "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
             "-movflags", "+faststart",
             out,
@@ -290,18 +301,21 @@ def _valid_media(path: Path) -> bool:
 
 
 def concat_reencode(parts: list[Path], out: Path, *, crf: int, preset: str,
-                    cancel_event=None) -> Path:
+                    cancel_event=None,
+                    encoder: enc_mod.EncoderChoice | None = None) -> Path:
     """Re-encoding concat fallback (RF-07): correct output when the parts'
     stream layouts are not mutually compatible, so stream copy would be
-    unsound. Same codec family as `cut_clip`, re-encoded through the concat
-    demuxer."""
+    unsound. Same encoder mapping as `cut_clip` (RF-08), re-encoded through
+    the concat demuxer."""
     listing = out.with_suffix(".txt")
     listing.write_text("".join(f"file '{p.as_posix()}'\n" for p in parts))
     try:
         ff.ffmpeg(
             ["-f", "concat", "-safe", "0", "-i", listing,
-             "-c:v", "libx264", "-crf", str(crf), "-preset", preset,
-             "-pix_fmt", "yuv420p",
+             *(enc_mod.encode_args(encoder, crf=crf, preset=preset)
+               if encoder is not None
+               else ["-c:v", "libx264", "-crf", str(crf), "-preset", preset,
+                     "-pix_fmt", "yuv420p"]),
              "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
              "-movflags", "+faststart", out],
             loglevel="warning", cancel_event=cancel_event,
@@ -399,6 +413,7 @@ def render_edl(
     vo_mode: str = "duck",
     vo_vol: float = 1.0,
     cancel_event=None,
+    encoder: enc_mod.EncoderChoice | None = None,
 ) -> dict:
     """Cut every clip, join them, then burn captions + normalise loudness once.
 
@@ -417,6 +432,11 @@ def render_edl(
     segments placed at final-timeline offsets, mixed into the audio in the
     same pass (see `_tts_graph`). `vo_mode` picks duck|mix|replace, `vo_vol`
     scales the voice level (1.0 = as synthesized).
+
+    RF-08: `encoder` is a probed `EncoderChoice` (hardware or software). The
+    encoder name joins every encode-dependent cache identity, so switching
+    encoders rebuilds exactly the stages whose bytes change, and the default
+    (None = libx264) keeps every existing entry valid.
     """
     source = Path(source).expanduser().resolve()
     out = Path(out).expanduser().resolve()
@@ -466,7 +486,8 @@ def render_edl(
         clip_vf = _clip_vf(i, clip)
         pid = inc.part_identity(cache, source, clip.start, clip.end,
                                 vf=clip_vf, aspect=aspect,
-                                out_w=out_w, out_h=out_h, crf=crf, preset=preset)
+                                out_w=out_w, out_h=out_h, crf=crf, preset=preset,
+                                enc=encoder.name if encoder is not None else None)
         pd = cache.dir_for("render-part", pid)
         p = pd / "part.mp4"
         cached = Cache.hit(p, min_bytes=1000) and inc.part_usable(p, clip.duration)
@@ -485,7 +506,8 @@ def render_edl(
             staged = _staged_tmp(pd)
             try:
                 cut_clip(source, clip.start, clip.end, staged, vf=clip_vf,
-                         crf=crf, preset=preset, cancel_event=cancel_event)
+                         crf=crf, preset=preset, cancel_event=cancel_event,
+                         encoder=encoder)
                 cache.write_file(p, staged)
             finally:
                 staged.unlink(missing_ok=True)
@@ -519,7 +541,7 @@ def render_edl(
             concat(parts, joined, cancel_event=cancel_event)
         else:
             concat_reencode(parts, joined, crf=crf, preset=preset,
-                            cancel_event=cancel_event)
+                            cancel_event=cancel_event, encoder=encoder)
 
     # -- final assembly (RF-07): cached separately from parts and joined ----
     # Key: the joined digest (any visual change rebuilds it), caption digests,
@@ -546,6 +568,10 @@ def render_edl(
         ],
         "v": 1,
     }
+    # RF-08: hardware encoder changes the final pass's bytes; included only
+    # for hardware so the software default keeps existing final entries valid.
+    if encoder is not None and encoder.is_hardware:
+        final_key["enc"] = encoder.name
     fd = cache.dir_for("render-final", final_key)
     final_entry = fd / "final.mp4"
     audio_entry = fd / "audio.json"
@@ -575,8 +601,10 @@ def render_edl(
         ]
         staged = _staged_tmp(fd)
         codectail = [
-            "-c:v", "libx264", "-crf", str(crf), "-preset", preset,
-            "-pix_fmt", "yuv420p",
+            *(enc_mod.encode_args(encoder, crf=crf, preset=preset)
+              if encoder is not None
+              else ["-c:v", "libx264", "-crf", str(crf), "-preset", preset,
+                    "-pix_fmt", "yuv420p"]),
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
             "-movflags", "+faststart",
             staged,
@@ -672,4 +700,10 @@ def render_edl(
         "bytes": out.stat().st_size,
         "workdir": str(fd),
         "audio": audio_info,
+        "encoder": (
+            {"name": encoder.name, "kind": encoder.kind,
+             "reason": encoder.reason,
+             "approximate_quality": encoder.approximate_quality}
+            if encoder is not None else None
+        ),
     }

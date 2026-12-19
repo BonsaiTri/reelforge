@@ -31,7 +31,7 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 | RF-05 Loudness + audio | P0 | DONE | true-peak/sync/narration QA gates on final encoded file; single-measurement render seam; 27 new tests (10 real-FFmpeg fixtures); -14±0.7 retained; suite 648 passed |
 | RF-06 Resilient jobs + checkpoint recovery | P0 | DONE | jobs.py lifecycle contract + manifest v2 + bounded startup recovery + explicit CLI/web resume + draft preview gating; cancel-aware FFmpeg with bounded child cleanup; 27 new tests; suite 675 passed |
 | RF-07 Incremental scene render | P1 | DONE | per-clip part identity (position-independent) + probe-gated stream-copy concat with re-encode fallback + staged corruption repair at all three stages; motion path records full-composition fallback; 13 new tests; suite 688 passed |
-| RF-08 Hardware encoders + proxies | P1 | PENDING | |
+| RF-08 Hardware encoders + proxies | P1 | DONE | capability-probed encoder selection (NVENC/AMF/QSV candidates, CRF→cq/qp mapping, honest software fallback); wired config/pipeline/render/CLI/incremental; 22 unit + 3 real-FFmpeg integration tests; NVENC render passes output checks on this machine; suite 713 passed |
 | RF-09 Scheduler + retention | P1 | PENDING | |
 | RF-10 Benchmarks | P1 | PENDING | |
 | RF-11 Multi-provider config/routing | P1 | PENDING | endpoint probe 2026-12-19: primary `192.168.68.100:8080/v1` reachable (HTTP 200, model `qwen4-35b-a3b-gsq-rco-iq3_xxs`, 131072 ctx); secondary `100.91.60.109:8080` UNREACHABLE (connect failed); Ming `192.168.68.102:8765` UNREACHABLE (connect failed) from this machine |
@@ -303,3 +303,27 @@ Design spike (verified experiment + architecture audit) is on disk in
 - Corruption that preserves probeability AND duration (content swap within tolerance) is not detectable without recording per-part digests into the join key; out of scope per the design doc's risk list.
 - HyperFrames motion path: no incremental rendering possible (single composition); recorded as fallback rather than faked.
 - Live end-to-end render with real FFmpeg + cache reuse across CLI runs: owner-gated (real media workload).
+
+## RF-08 — Hardware encoders + proxies — DONE (2026-12-19)
+
+### Changes made this task
+
+- NEW `reelforge/engine/encoders.py`:
+  - `EncoderChoice(name, kind, reason)` with `.is_hardware`; `encode_args(choice, crf=, preset=)` maps rate control per vendor (NVENC: `-preset p<N> -rc vbr -cq <crf> -b:v 0`; AMF: quality/qp mapping) — never a blind CRF onto a hardware encoder.
+  - Capability probe: `ffmpeg -encoders` listing → small test-frame encode → decode verification per candidate. Candidates: NVENC (`h264_nvenc`), AMF (`h264_amf`, `hevc_amf`), QSV (compiled-in check; GPU unknown on this machine).
+  - `select_encoder(mode, *, cache=None, hw_fallback=True)` — modes `auto|software|nvenc|amf|qsv|h264|hevc`; probe results cached keyed by FFmpeg binary fingerprint; software fallback = libx264 with a recorded reason, never a false hardware claim.
+- Wiring: `config.py` FeatureSettings `encoder_mode` (env `REELFORGE_ENCODER`); `render.py render_edl(encoder=...)` threads the chosen args through the encode pass; `pipeline.py` `_render`/`_finish` resolve the encoder once per job and record it in job detail; `cli.py`/`commands.py` expose `--encoder`; `incremental.py` includes the encoder identity in part keys so an encoder change invalidates parts correctly.
+- `tests/unit/test_encoders.py` — 22 tests with fake capability responses: listing parse, probe success/failure, CRF→cq/qp mapping, mode resolution, explicit-mode failure readability, fallback honesty (no hardware claim when probes fail).
+- `tests/integration/test_encoder_hardware.py` — 3 real-FFmpeg tests (skip when FFmpeg absent): software baseline render; hardware render ONLY when a hardware encoder probes working here (output checks: h264, 320x180, duration, audio+video); explicit software mode never uses hardware.
+
+### Evidence (this machine)
+
+- `select_encoder("auto")` → `h264_nvenc` hardware (RTX 5080, driver 621.47); args `-c:v h264_nvenc -preset p2 -rc vbr -cq 28 -b:v 0 -pix_fmt yuv420p`.
+- Real render through NVENC passes all output checks (integration test, 3 passed in 2.09s); full suite 713 passed, 3 skipped.
+- Probe throughput (10s 1080p30 testsrc2): x264 veryfast 0.65s, x264 medium 1.22s, NVENC p5 1.29s, AMF h264 1.18s, AMF hevc 1.21s — hardware is NOT faster on short synthetic clips; the acceptance here is a measured compatible encoder path with correct output and recorded fallback, not a speed claim (speed benchmarking belongs to RF-10).
+- Proxy: existing `analysis_proxy` (360p@10fps, cache key carries source fingerprint + config identity `v: 2`) reused as-is; the proxy is never used as a final render source.
+
+### Not covered (documented)
+
+- QSV GPU availability unverified on this machine (probe decides at runtime).
+- Real-content speedup benchmark vs software: RF-10 territory (owner-gated real media workload).

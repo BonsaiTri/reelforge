@@ -47,6 +47,7 @@ def part_identity(
     out_h: int,
     crf: int,
     preset: str,
+    enc: str | None = None,
 ) -> dict:
     """Position-independent identity of one scene's rendered part.
 
@@ -55,8 +56,13 @@ def part_identity(
     or its recorded error state), output geometry, and encode settings.
     Timeline placement and global assembly parameters are deliberately NOT in
     this key — they belong to the assembly layer.
+
+    RF-08: `enc` is the hardware encoder name when a non-software encoder is
+    in use. It is included ONLY for non-libx264 encoders, so the default
+    software path keeps every existing part entry valid while a hardware
+    render gets its own, correctly-separated cache identity.
     """
-    return {
+    key = {
         "src": cache.fingerprint(source),
         "start": round(float(start), 3),
         "end": round(float(end), 3),
@@ -68,6 +74,9 @@ def part_identity(
         "preset": preset,
         "v": PART_SCHEMA_VERSION,
     }
+    if enc and enc != "libx264":
+        key["enc"] = enc
+    return key
 
 
 def video_signature(probe: dict) -> tuple | None:

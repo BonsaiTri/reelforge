@@ -46,6 +46,13 @@ def _settings(args):
     alignment = getattr(args, "alignment", "auto")
     if alignment in ("fine", "coarse"):
         kw["alignment_precision"] = alignment
+    # RF-08 render encoder: explicit flag wins; BooleanOptionalAction None
+    # keeps the env/settings-file layer.
+    if getattr(args, "encoder", None):
+        kw["encoder_mode"] = args.encoder
+    _fb = getattr(args, "encoder_hw_fallback", None)
+    if _fb is not None:
+        kw["encoder_hw_fallback"] = bool(_fb)
     if getattr(args, "llm", None):
         # Carry the explicit endpoint on the settings object (it is passed to
         # LLM() at the call site) instead of mutating the process environment,
@@ -451,6 +458,7 @@ def _reframe_vf(cache, media, out_w, out_h, settings):
 
 def cmd_edit(args) -> int:
     from .engine import render as ffmpeg_render
+    from .engine import encoders as enc_mod
     from . import format as fmt_mod
     from .edl import outline
     from .engine.llm import LLM
@@ -523,6 +531,8 @@ def cmd_edit(args) -> int:
         edl_path.name.replace(".edl.json", "") + ".preview.mp4"
     )
     t = _tick("preview render")
+    # RF-08: same encoder resolver as the pipeline (preview included).
+    encoder = enc_mod.resolve_for_settings(settings, cache)
     stats = ffmpeg_render.render_edl(
         source=ctx.media.path,
         edl=edl,
@@ -535,6 +545,7 @@ def cmd_edit(args) -> int:
         overlay_graph=overlay_graph,
         overlay_inputs=overlay_inputs,
         overlay_key=overlay_key,
+        encoder=encoder,
     )
     t(f"{stats['size'][0]}x{stats['size'][1]}, {stats['duration']:.1f}s")
 
@@ -549,6 +560,7 @@ def cmd_edit(args) -> int:
 # --------------------------------------------------------------------------
 def cmd_render(args) -> int:
     from .engine import render as ffmpeg_render
+    from .engine import encoders as enc_mod
     from . import format as fmt_mod
     from .engine import media as probe
     from .edl import Edl, outline
@@ -631,6 +643,9 @@ def cmd_render(args) -> int:
         print(f"voice-over {len(tts_tracks)} segment(s), mode={args.vo_mode}")
 
     t = _tick("render")
+    # RF-08: same encoder resolver as the pipeline; settings already carries
+    # the CLI --encoder / --encoder-hw-fallback overrides.
+    encoder = enc_mod.resolve_for_settings(settings, cache)
     stats = ffmpeg_render.render_edl(
         source=src,
         edl=edl,
@@ -647,6 +662,7 @@ def cmd_render(args) -> int:
         overlay_key=overlay_key,
         tts_tracks=tts_tracks,
         vo_mode=args.vo_mode,
+        encoder=encoder,
     )
     print(" " * 40, end="\r")
     t(f"{stats['size'][0]}x{stats['size'][1]}, {stats['duration']:.1f}s")
