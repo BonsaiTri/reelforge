@@ -24,6 +24,30 @@ def _proc(rc=0, stdout="", stderr=""):
                                        stdout=stdout, stderr=stderr)
 
 
+# Canned loudnorm analysis output (print_format=json) — input_tp is the
+# BS.1770 true-peak reading the true-peak check parses.
+_LOUDNORM_JSON = ('{"input_i": "-14.1", "input_tp": "-2.1", "input_lra": "6.0", '
+                  '"input_thresh": "-24.0", "target_offset": "0.1", '
+                  '"output_i": "-14.0", "output_tp": "-2.0"}')
+_LOUDNORM_JSON_HOT = ('{"input_i": "-12.0", "input_tp": "0.4", "input_lra": "6.0", '
+                      '"input_thresh": "-24.0", "target_offset": "0.1", '
+                      '"output_i": "-14.0", "output_tp": "-1.5"}')
+
+
+def _is_loudnorm_json_cmd(cmd) -> bool:
+    return any("print_format=json" in str(a) for a in cmd)
+
+
+def _loudness_sh(i_lufs: str = "-14.0", *, hot_tp: bool = False):
+    """Custom _sh dispatch: loudnorm-analysis commands get canned JSON,
+    everything else gets a canned ebur128 integrated-loudness line."""
+    def sh(cmd):
+        if _is_loudnorm_json_cmd(cmd):
+            return _proc(stderr=_LOUDNORM_JSON_HOT if hot_tp else _LOUDNORM_JSON)
+        return _proc(stderr=f"I:         {i_lufs} LUFS")
+    return sh
+
+
 def _probed(**stream_over):
     streams = [
         {"codec_type": "video", "nb_frames": "900", "width": 1920,
@@ -42,7 +66,9 @@ def _probed(**stream_over):
 
 def _install(monkeypatch, *, probed=None, sh=None, sh_bytes=None):
     monkeypatch.setattr(qa_mod, "_ffprobe", lambda path: probed or _probed())
-    monkeypatch.setattr(qa_mod, "_sh", lambda cmd, **kw: sh(cmd) if sh else _proc())
+    monkeypatch.setattr(qa_mod, "_sh",
+                        lambda cmd, **kw: sh(cmd) if sh else (_proc(stderr=_LOUDNORM_JSON)
+                                          if _is_loudnorm_json_cmd(cmd) else _proc()))
     monkeypatch.setattr(qa_mod, "_sh_bytes",
                         lambda cmd, **kw: sh_bytes(cmd) if sh_bytes else _proc(stdout=b"\x00" * 100))
 
@@ -258,7 +284,7 @@ def test_parse_accent_hex():
 
 # ------------------------------------------------------------------ verdict
 def test_run_qa_ships_when_all_pass(monkeypatch, tmp_path):
-    _install(monkeypatch, sh=lambda cmd: _proc(stderr="I:         -14.0 LUFS"))
+    _install(monkeypatch, sh=_loudness_sh("-14.0"))
     report = tmp_path / "qa_report.json"
     result = qa_mod.run_qa("v.mp4", report_path=report)
     assert result.ok and result.verdict == "ship"
@@ -348,8 +374,103 @@ def test_duration_probe_failure_fails(monkeypatch):
 
 def test_run_qa_strict_duration_miss_blocks_ship(monkeypatch):
     _install(monkeypatch, probed=_probed(video={"duration": "33.0"}),
-              sh=lambda cmd: _proc(stderr="I:         -14.0 LUFS"))
+              sh=_loudness_sh("-14.0"))
     result = qa_mod.run_qa("v.mp4",
                            policy=dur_mod.DurationPolicy(requested=30.0))
     assert not result.ok
     assert "duration" in result.summary()
+
+
+# ------------------------------------------------------------------ true peak (RF-05)
+def test_true_peak_within_ceiling_passes(monkeypatch):
+    _install(monkeypatch, sh=lambda cmd: _proc(stderr=_LOUDNORM_JSON))
+    c = qa_mod.check_true_peak("v.mp4")
+    assert c.status == qa_mod.PASS
+    assert "dBTP" in c.detail
+
+
+def test_true_peak_above_ceiling_fails(monkeypatch):
+    """Inter-sample clipping risk is a visible FAIL, not a widened tolerance."""
+    _install(monkeypatch, sh=lambda cmd: _proc(stderr=_LOUDNORM_JSON_HOT))
+    c = qa_mod.check_true_peak("v.mp4")
+    assert c.status == qa_mod.FAIL
+    assert "clipping" in c.detail
+
+
+def test_true_peak_custom_ceiling(monkeypatch):
+    _install(monkeypatch, sh=lambda cmd: _proc(stderr=_LOUDNORM_JSON))  # tp -2.1
+    assert qa_mod.check_true_peak("v.mp4", limit=-3.0).status == qa_mod.FAIL
+    assert qa_mod.check_true_peak("v.mp4", limit=-1.0).status == qa_mod.PASS
+
+
+def test_true_peak_missing_reading(monkeypatch):
+    _install(monkeypatch, sh=lambda cmd: _proc(stderr=""))
+    assert qa_mod.check_true_peak("v.mp4").status == qa_mod.FAIL
+    assert qa_mod.check_true_peak("v.mp4", required=False).status == qa_mod.WARN
+
+
+# ------------------------------------------------------------------ sync (RF-05)
+def test_sync_matching_durations_passes(monkeypatch):
+    _install(monkeypatch,
+              probed=_probed(video={"duration": "30.0"}, audio={"duration": "30.068"}))
+    c = qa_mod.check_sync("v.mp4")
+    assert c.status == qa_mod.PASS
+
+
+def test_sync_truncated_audio_fails(monkeypatch):
+    _install(monkeypatch,
+              probed=_probed(video={"duration": "30.0"}, audio={"duration": "28.0"}))
+    c = qa_mod.check_sync("v.mp4")
+    assert c.status == qa_mod.FAIL
+    assert "truncated" in c.detail
+
+
+def test_sync_missing_audio_fails(monkeypatch):
+    _install(monkeypatch, probed=_probed(audio=None))
+    c = qa_mod.check_sync("v.mp4")
+    assert c.status == qa_mod.FAIL
+    assert "no audio stream" in c.detail
+
+
+def test_sync_probe_failure_fails(monkeypatch):
+    from reelforge.engine.ffmpeg import FFError
+    monkeypatch.setattr(
+        qa_mod, "_ffprobe",
+        lambda path: (_ for _ in ()).throw(FFError("boom")))
+    assert qa_mod.check_sync("v.mp4").status == qa_mod.FAIL
+
+
+# ------------------------------------------------------------------ narration (RF-05)
+def test_narration_skip_without_vo(monkeypatch):
+    _install(monkeypatch)
+    c = qa_mod.check_narration("v.mp4")
+    assert c.status == qa_mod.SKIP
+
+
+def test_narration_covered_passes(monkeypatch):
+    _install(monkeypatch, probed=_probed(video={"duration": "30.0"}))
+    c = qa_mod.check_narration("v.mp4", narration_end=28.0)
+    assert c.status == qa_mod.PASS
+
+
+def test_narration_truncated_fails(monkeypatch):
+    """Narration silently cut short is a defect — FAIL, never shipped."""
+    _install(monkeypatch, probed=_probed(video={"duration": "30.0"}))
+    c = qa_mod.check_narration("v.mp4", narration_end=32.0)
+    assert c.status == qa_mod.FAIL
+    assert "truncated" in c.detail
+
+
+def test_run_qa_narration_end_blocks_ship(monkeypatch):
+    _install(monkeypatch, sh=_loudness_sh("-14.0"))
+    result = qa_mod.run_qa("v.mp4", narration_end=40.0)  # container is 30.0s
+    assert not result.ok
+    assert any(c.name == "narration" for c in result.fails)
+
+
+def test_run_qa_true_peak_fail_blocks_ship(monkeypatch):
+    _install(monkeypatch, sh=lambda cmd: _proc(
+        stderr=_LOUDNORM_JSON_HOT if _is_loudnorm_json_cmd(cmd) else "I:         -14.0 LUFS"))
+    result = qa_mod.run_qa("v.mp4")
+    assert not result.ok
+    assert any(c.name == "true_peak" for c in result.fails)

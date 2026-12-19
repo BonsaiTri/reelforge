@@ -12,6 +12,16 @@ pixel check from ``core/pil_engine.py`` and the marker scan from
                  (default -14 LUFS). When the render deliberately skipped
                  loudnorm (``loudness_required=False``) the check demotes to
                  WARN — the gate only FAILS what the pipeline promised;
+  c2) true peak — BS.1770 true peak (loudnorm analysis ``input_tp``, 4x
+                 oversampled) of the FINAL encoded file must stay at or below
+                 the delivery ceiling (-1.0 dBTP). Same ``required`` demotion
+                 semantics as loudness (a render that skipped loudnorm made
+                 no peak promise);
+  c3) sync     — audio vs video stream duration agreement (catches dropped,
+                 truncated or mux-drifted audio); FAIL when no audio stream;
+  c4) narration— when the pipeline synthesized voice-over, the final duration
+                 must reach the end of the last narration track (no silently
+                 truncated narration); SKIP when no voice-over was produced;
   d) black     — blackdetect hits; dips whose midpoint frame measures mean
                  luma >= 8.0 are near-black brand background, not true black
                  (demote to WARN); true dips FAIL;
@@ -39,9 +49,13 @@ from .. import duration as dur_mod
 
 TARGET_LUFS = -14.0
 TOL_LUFS = 0.7
+TRUE_PEAK_LIMIT = -1.0  # dBTP delivery ceiling; the render filter constrains TP=-1.5
 NEAR_BLACK_FLOOR = 8.0  # mean luma (0-255) below which a frame counts as black
 AMBER = (242, 165, 65)  # hyper-video #F2A541 — default accent when hex omitted
 AUDIO_RATES = (44100, 48000)
+SYNC_ABS_TOL = 0.3      # seconds; A/V stream duration agreement floor
+SYNC_REL_TOL = 0.01     # 1% of video duration — the stricter of the two applies
+NARRATION_TOL = 0.5     # seconds of slack between narration end and video end
 
 PASS, WARN, FAIL, SKIP = "pass", "warn", "fail", "skip"
 
@@ -254,6 +268,111 @@ def check_loudness(video: str, *, target_lufs: float = TARGET_LUFS,
                    + ("" if required else " — loudnorm skipped, warn only"))
 
 
+def check_true_peak(video: str, *, limit: float = TRUE_PEAK_LIMIT,
+                    required: bool = True) -> QaCheck:
+    """BS.1770 true peak of the FINAL encoded audio via loudnorm analysis.
+
+    ``loudnorm=...:print_format=json`` measures the input true peak
+    (``input_tp``) with 4x oversampling — an objective ITU-R BS.1770 reading
+    of the encoded file, not of an intermediate WAV. The render constrains the
+    loudnorm filter at TP=-1.5; AAC encoding can shift the peak slightly, so
+    the delivery ceiling is -1.0 dBTP. Exceeding it risks inter-sample
+    clipping downstream — a visible FAIL, not a widened tolerance.
+    """
+    r = _sh([ffmpeg_bin(), "-hide_banner", "-nostdin", "-loglevel", "info",
+             "-i", video, "-vn",
+             "-af", f"loudnorm=I={TARGET_LUFS}:TP={limit}:LRA=11:print_format=json",
+             "-f", "null", "-"])
+    text = r.stderr or ""
+    start, end = text.rfind("{"), text.rfind("}")
+    tp = None
+    if 0 <= start < end:
+        try:
+            tp = float(json.loads(text[start:end + 1]).get("input_tp"))
+        except (ValueError, TypeError, json.JSONDecodeError):
+            tp = None
+    if tp is None:
+        status = WARN if not required else FAIL
+        return QaCheck("true_peak", status,
+                       "no true-peak reading" + ("" if required else " (loudnorm skipped — warn only)"))
+    if tp <= limit:
+        return QaCheck("true_peak", PASS, f"{tp} dBTP (ceiling {limit})")
+    status = WARN if not required else FAIL
+    return QaCheck("true_peak", status,
+                   f"{tp} dBTP exceeds ceiling {limit} — inter-sample clipping risk"
+                   + ("" if required else " (loudnorm skipped, warn only)"))
+
+
+def check_sync(video: str) -> QaCheck:
+    """Audio/video stream duration agreement on the FINAL encoded file.
+
+    Catches a dropped audio stream, a truncated audio track (narration or mix
+    cut short) and mux drift. Stream durations are authoritative; the format
+    duration is a fallback only when a stream omits one. Tolerance is
+    max(0.3s, 1% of video duration) — absorbs AAC priming (~0.07s observed)
+    without accepting seconds-scale truncation.
+    """
+    try:
+        probed = _ffprobe(video)
+    except FFError as exc:
+        return QaCheck("sync", FAIL, f"probe failed: {_tail(str(exc))}")
+    streams = probed.get("streams") or []
+    v = next((s for s in streams if s.get("codec_type") == "video"), None)
+    a = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    if not a:
+        return QaCheck("sync", FAIL, "no audio stream — mux dropped the audio")
+    fmt_dur = float((probed.get("format") or {}).get("duration") or 0.0)
+
+    def _dur(s):
+        try:
+            d = float(s.get("duration") or 0.0)
+        except (TypeError, ValueError):
+            d = 0.0
+        return d or fmt_dur
+
+    vdur, adur = _dur(v or {}), _dur(a)
+    if vdur <= 0 or adur <= 0:
+        return QaCheck("sync", WARN,
+                       f"durations unreadable (video={vdur or 'n/a'}, audio={adur or 'n/a'})")
+    diff = adur - vdur
+    tol = max(SYNC_ABS_TOL, vdur * SYNC_REL_TOL)
+    if abs(diff) > tol:
+        return QaCheck("sync", FAIL,
+                       f"audio {adur:.2f}s vs video {vdur:.2f}s (drift {diff:+.2f}s > tol {tol:.2f}s)"
+                       + (" — audio truncated" if diff < 0 else " — audio padded"))
+    return QaCheck("sync", PASS, f"audio {adur:.2f}s ~= video {vdur:.2f}s (tol {tol:.2f}s)")
+
+
+def check_narration(video: str, *, narration_end: float | None = None,
+                    tol: float = NARRATION_TOL) -> QaCheck:
+    """Voice-over completeness: the final duration must reach the end of the
+    last narration track. FAIL means narration was silently truncated — a
+    defect, not intentional silence. SKIP when no voice-over was produced.
+    """
+    if narration_end is None:
+        return QaCheck("narration", SKIP, "no voice-over — not checked")
+    try:
+        probed = _ffprobe(video)
+    except FFError as exc:
+        return QaCheck("narration", FAIL, f"probe failed: {_tail(str(exc))}")
+    streams = probed.get("streams") or []
+    v = next((s for s in streams if s.get("codec_type") == "video"), None)
+    dur = 0.0
+    if v:
+        try:
+            dur = float(v.get("duration") or 0.0)
+        except (TypeError, ValueError):
+            dur = 0.0
+    if dur <= 0:
+        dur = float((probed.get("format") or {}).get("duration") or 0.0)
+    if dur <= 0:
+        return QaCheck("narration", FAIL, "no duration readable from probe")
+    if dur < narration_end - tol:
+        return QaCheck("narration", FAIL,
+                       f"narration truncated: video {dur:.2f}s ends before narration end {narration_end:.2f}s")
+    return QaCheck("narration", PASS, f"video {dur:.2f}s covers narration end {narration_end:.2f}s")
+
+
 def mean_luma(video: str, t: float) -> float:
     """Mean luma of the frame at t via ffmpeg gray rawvideo (0-255).
 
@@ -429,6 +548,8 @@ def check_accent(video: str, *, accent: str | tuple[int, int, int] = AMBER,
 # ------------------------------------------------------------------ orchestrator
 def run_qa(video: str | Path, *, edl=None, target_lufs: float = TARGET_LUFS,
            tol_lufs: float = TOL_LUFS, loudness_required: bool = True,
+           true_peak_limit: float = TRUE_PEAK_LIMIT,
+           narration_end: float | None = None,
            samples: int = 0, accent: str | tuple[int, int, int] | None = None,
            expect_dims: tuple[int, int] | None = None, run_purity: bool = True,
            black_windows: list[tuple[float, float]] | None = None,
@@ -436,8 +557,12 @@ def run_qa(video: str | Path, *, edl=None, target_lufs: float = TARGET_LUFS,
     """Run every QA check and return the verdict.
 
     `samples` > 0 enables the accent pixel check (with `accent` colour, default
-    hyper-video amber). `loudness_required=False` demotes loudness misses to
-    WARN (use when the render deliberately skipped loudnorm).
+    hyper-video amber). `loudness_required=False` demotes loudness AND true
+    peak misses to WARN (use when the render deliberately skipped loudnorm —
+    neither threshold was promised). `narration_end` is the final-timeline end
+    of the last voice-over track (seconds); when given, the gate FAILs a
+    render that truncates narration. All audio checks run against the FINAL
+    encoded file, never an intermediate WAV.
     """
     video = str(video)
     result = QaResult(video=video)
@@ -445,8 +570,12 @@ def run_qa(video: str | Path, *, edl=None, target_lufs: float = TARGET_LUFS,
     result.checks.append(check_decode(video))
     result.checks.append(check_loudness(video, target_lufs=target_lufs,
                                         tol_lufs=tol_lufs, required=loudness_required))
+    result.checks.append(check_true_peak(video, limit=true_peak_limit,
+                                         required=loudness_required))
+    result.checks.append(check_sync(video))
     result.checks.append(check_blackdetect(video, windows=black_windows))
     result.checks.append(check_duration(video, policy=policy))
+    result.checks.append(check_narration(video, narration_end=narration_end))
     if run_purity:
         result.checks.append(check_purity(edl))
     if samples > 0:

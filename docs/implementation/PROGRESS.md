@@ -176,3 +176,49 @@ Baseline defects identified in `reelforge/engine/cache.py` (schema v1):
 - Full suite `uv run pytest -q --tb=short` → **621 passed, 3 skipped** (prior 603 passed, 3 skipped).
 - `uv lock --check` → resolved clean; no lockfile changes made (spec: focused documented changes only — none needed).
 - Historical-defect retest: the whisperx/pyannote/HF-auth boundary is retested at two levels — mocked unit tests (token honesty, doctor states) + opt-in live suite (real inference, gated-model honesty). Live suite was NOT run here (no REELFORGE_IT authorization in this environment); that is the documented opt-in gate, not a failure.
+## RF-05 — Audio correctness on real outputs — DONE (2026-12-19)
+
+### What was already in place (verified, kept)
+
+- `-14 LUFS ±0.7` delivery profile retained (`qa.py` `TARGET_LUFS=-14.0`, `TOL_LUFS=0.7`) — spec requires keeping it unless the owner approves a documented change; no change made.
+- `check_loudness` already measured the FINAL encoded file via `ebur128` (not an intermediate WAV); `check_streams` already enforced stereo + 44.1/48 kHz; `check_decode` full-decode validation existed.
+- Render-side loudness chain existed: `render.py` `_needs_precompression` (measure → decide), `_PRECOMPRESS_AF="acompressor=threshold=0.12:ratio=4:attack=5:release=80,"`, `_loudnorm_filter` base `"loudnorm=I={t}:TP=-1.5:LRA=11"`.
+
+### Changes made this task
+
+- `reelforge/engine/qa.py`: three new objective checks + wiring.
+  - `check_true_peak(video, *, limit=TRUE_PEAK_LIMIT, required=True)` — BS.1770 true peak via `loudnorm` analysis (`print_format=json`, `input_tp`) on the final encoded file; `TRUE_PEAK_LIMIT=-1.0` dBTP delivery ceiling (render filter constrains TP=-1.5; AAC encoding can shift readings). FAIL on breach ("inter-sample clipping risk"), WARN when not required, FAIL/WARN on missing reading.
+  - `check_sync(video)` — stream duration comparison (`format` duration fallback): FAIL no audio stream; FAIL `|adur-vdur| > max(0.3, 1%·vdur)` ("truncated"/"padded"); PASS within tolerance; WARN unreadable. Tolerances: `SYNC_ABS_TOL=0.3`, `SYNC_REL_TOL=0.01`.
+  - `check_narration(video, *, narration_end=None, tol=NARRATION_TOL)` — SKIP without voice-over; FAIL `dur < narration_end - tol` ("narration truncated"). `NARRATION_TOL=0.5`.
+  - `run_qa(..., true_peak_limit=TRUE_PEAK_LIMIT, narration_end=None)` — check order streams, decode, loudness, true_peak (required follows `loudness_required`), sync, blackdetect, duration, narration. Intentional silence is distinguished from structural defects: silence passes streams/sync/decode but FAILs the loudness promise (demotes to WARN only when loudnorm was deliberately skipped).
+- `reelforge/engine/render.py`: measurement seam so the encoded-file QA and the render decision share ONE analysis pass.
+  - `_measure_loudnorm(joined, target_lufs, tp_limit=-1.5) -> dict | None` — `{input_i, input_tp, output_i}`; `None` on FFError/unparseable/non-finite.
+  - `_needs_precompression(joined, target_lufs, tp_limit=-1.5, *, measurement=None)` — refactored onto the seam; behavior preserved (existing mocked tests still pass).
+  - `_loudnorm_filter(joined, target_lufs, *, preview, precompressed=None)` — measures only when the decision is not passed.
+  - `render_edl`: after concat, measures once when `target_lufs is not None and not preview`; stats dict gains `"audio"` key; both `_loudnorm_filter` call sites pass the computed decision.
+- `reelforge/pipeline.py` + `reelforge/commands.py`: `_qa_gate(..., narration_end=None)` passes narration end to `run_qa`; `_finish` records `job.detail("audio", stats["audio"])` (measurement + applied processing recorded per spec) and computes `narration_end = max(off + wav_duration(wav))` over `tts_tracks`; the CLI QA path computes the same. `run_motion` path passes `narration_end=None` (its duration policy is RF-02's gate — documented, not a defect).
+
+### Objective fixtures (no mocks, real FFmpeg)
+
+`tests/integration/test_qa_audio.py` (new, 10 tests, skipped without FFmpeg): synthesised sine/speech-like tones at differing loudness and peaks, digital silence, no-audio, mono, 44.1 kHz, hard-clipped (`volume=20` → `pcm_s16le`), 0.8 s-vs-2.0 s A/V mismatch, 4 s and 6 s narration fixtures — muxed to real MP4s (no `-shortest`, so stream durations stay measurable) and measured on the FINAL encoded file:
+- quiet (-37 LUFS-ish) → loudness FAIL, `no-ship` (visible failure, not repeated normalisation until a noisy metric passes);
+- the pipeline's own `loudnorm=I=-14:TP=-1.5:LRA=11` chain lands the encoded file inside -14±0.7 with true peak under the ceiling → `ship`;
+- silence → loudness FAIL but streams/sync/decode PASS; `loudness_required=False` demotes to WARN;
+- hard-clipped → `check_true_peak` FAIL ("clipping");
+- no audio → streams AND sync FAIL;
+- mono → WARN (expected stereo, not silently accepted); 44.1 kHz → PASS;
+- truncated audio → sync FAIL "truncated"; matched → PASS;
+- narration truncation → FAIL + `no-ship`; covered → PASS; absent VO → SKIP; long-narration objective cases (6 s wav, 7 s video PASS / 3 s video FAIL);
+- `qa_report.json` records loudness/true_peak/sync/narration/duration with LUFS/dBTP details.
+
+Mocked-unit coverage added: `tests/unit/test_qa.py` (+13: true-peak pass/custom ceiling/fail/missing reading, sync pass/truncated/missing-audio/probe-fail, narration skip/covered/truncated, run_qa narration_end + true-peak blocking) using a `_loudness_sh` dispatch helper; `tests/unit/test_render_loudness.py` (+4: measurement returns readings, None on FFError, passed-measurement prevents re-measure, passed-decision prevents re-measure).
+
+### Not covered (documented, owner-gated)
+
+Listening assessment with authorized real speech: no authorized speech asset ships in the repository, and the spec requires authorized speech for that assessment — recorded as BLOCKED pending an owner-approved asset, not silently skipped. Objective fixture coverage above stands in its place for gate correctness.
+
+### Evidence
+
+- `uv run pytest tests/integration/test_qa_audio.py tests/unit/test_qa.py tests/unit/test_render_loudness.py -q --tb=short` → **68 passed** (27 new: 10 integration + 13 qa unit + 4 render-loudness unit).
+- Full suite `uv run pytest -q` → **648 passed, 3 skipped** (prior 621 passed, 3 skipped).
+- Delivery profile unchanged: `-14 LUFS ±0.7` retained (no owner-approved change existed to justify altering it).

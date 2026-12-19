@@ -375,18 +375,22 @@ def _default_edl_path(out: Path) -> Path:
 
 
 def _qa_gate(out: Path, edl, job: Job, log, *, loudness_required: bool = True,
-             samples: int = 0, accent=None, policy=None) -> None:
+             samples: int = 0, accent=None, policy=None,
+             narration_end: float | None = None) -> None:
     """Run the automated QA gate (engine.qa); raise when the verdict is no-ship.
 
     Parity with hyper-video's stage-5 gate: the job is only marked complete
     when the rendered file ships. A no-ship verdict raises PipelineError, so
     run_* marks the job failed while the output file and qa_report.json stay
-    on disk for review.
+    on disk for review. `narration_end` (final-timeline end of the last
+    voice-over track, seconds) lets the gate FAIL a render that truncates
+    narration (spec RF-05).
     """
     result = qa_mod.run_qa(
         out,
         edl=edl,
         loudness_required=loudness_required,
+        narration_end=narration_end,
         samples=samples,
         accent=accent,
         policy=policy,
@@ -521,15 +525,22 @@ def _finish(
         })
         log(f"voice-over {len(tts_tracks)} segment(s), mode={vo_mode}")
 
-    _render(
+    stats = _render(
         source, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf, preview=False, log=log,
         cancel=cancel, vf_for_clip=vf_for_clip, overlay_graph=overlay_graph,
         overlay_inputs=overlay_inputs, overlay_key=overlay_key,
         tts_tracks=tts_tracks, vo_mode=vo_mode,
     )
     job.stage_done("render")
+    if stats.get("audio"):
+        # Record the measured source conditions and the applied processing
+        # (spec RF-05): input loudness/true peak + precompression decision.
+        job.detail("audio", stats["audio"])
+    narration_end = None
+    if tts_tracks:
+        narration_end = max(off + tts_mod.wav_duration(wav) for off, wav in tts_tracks)
     if run_qa:
-        _qa_gate(out, edl, job, log, policy=policy)
+        _qa_gate(out, edl, job, log, policy=policy, narration_end=narration_end)
     job.complete()
 
 
@@ -977,8 +988,11 @@ def render_from_edl(
                    tts_tracks=tts_tracks, vo_mode=vo_mode)
             job.stage_done("render")
             cancel.check()
+            narration_end = None
+            if tts_tracks:
+                narration_end = max(off + tts_mod.wav_duration(wav) for off, wav in tts_tracks)
             if run_qa:
-                _qa_gate(out, edl, job, log)
+                _qa_gate(out, edl, job, log, narration_end=narration_end)
             job.complete()
         except Cancelled:
             job.interrupt()

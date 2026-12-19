@@ -655,10 +655,14 @@ def cmd_render(args) -> int:
     if not getattr(args, "no_qa", False):
         from .engine import qa as qa_mod
 
+        narration_end = None
+        if tts_tracks:
+            narration_end = max(off + tts_mod.wav_duration(wav) for off, wav in tts_tracks)
         result = qa_mod.run_qa(
             out,
             edl=edl,
             loudness_required=not args.no_loudnorm,
+            narration_end=narration_end,
             report_path=out.with_suffix(".qa.json"),
         )
         for line in result.lines():
