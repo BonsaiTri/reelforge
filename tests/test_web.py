@@ -400,6 +400,66 @@ def test_traversal_filename_stays_inside_work_root(tmp_path, monkeypatch):
         assert p.resolve().is_relative_to(job_dir.resolve())
 
 
+# --------------------------------------------------------------------------
+# RF-18: browser-abuse guard (Host / Origin middleware)
+# --------------------------------------------------------------------------
+def test_foreign_host_header_is_refused(tmp_path, monkeypatch):
+    """DNS-rebinding defense: a page under an attacker domain that resolves
+    to 127.0.0.1 sends Host: attacker.example — refuse before any handler."""
+    client = _client(tmp_path, monkeypatch)
+    r = client.get("/health", headers={"Host": "attacker.example"})
+    assert r.status_code == 403
+    assert "loopback" in r.json()["detail"]
+
+
+def test_loopback_host_header_is_accepted(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    assert client.get("/health", headers={"Host": "127.0.0.1:8787"}).status_code == 200
+    assert client.get("/health", headers={"Host": "localhost:8787"}).status_code == 200
+    assert client.get("/health", headers={"Host": "[::1]:8787"}).status_code == 200
+
+
+def test_cross_origin_post_is_refused(tmp_path, monkeypatch):
+    """CSRF defense: a malicious page POSTing to the loopback API sends its
+    own Origin — refuse before the body is even spooled."""
+    client = _client(tmp_path, monkeypatch)
+    r = client.post(
+        "/run",
+        files={"file": ("clip.mp4", b"x", "video/mp4")},
+        data={"mode": "short"},
+        headers={"Origin": "http://evil.example"},
+    )
+    assert r.status_code == 403
+    assert "cross-origin" in r.json()["detail"]
+
+
+def test_same_origin_post_passes_the_guard(tmp_path, monkeypatch):
+    """The desktop shell POSTs same-origin: Host and Origin agree, so the
+    request reaches the handler normally."""
+    client = _client(tmp_path, monkeypatch)
+    r = client.post(
+        "/run",
+        files={"file": ("clip.mp4", b"x", "video/mp4")},
+        data={"mode": "short"},
+        headers={"Host": "127.0.0.1:8787", "Origin": "http://127.0.0.1:8787"},
+    )
+    assert r.status_code == 200, r.text
+    _wait_terminal(client, r.json()["id"])
+
+
+def test_cli_requests_without_origin_still_work(tmp_path, monkeypatch):
+    """curl and the CLI send no Origin header; the guard must not break them."""
+    client = _client(tmp_path, monkeypatch)
+    r = client.post(
+        "/run",
+        files={"file": ("clip.mp4", b"x", "video/mp4")},
+        data={"mode": "short"},
+        headers={"Host": "127.0.0.1:8787"},
+    )
+    assert r.status_code == 200, r.text
+    _wait_terminal(client, r.json()["id"])
+
+
 def test_dry_run_reports_no_video(tmp_path, monkeypatch):
     """A dry-run job must not claim to have produced a video: has_video has to
     be False even though the job completed."""

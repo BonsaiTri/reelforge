@@ -205,6 +205,26 @@ Editing a preset, a model id, or a prompt invalidates the stage; touching an
 unrelated file does not. Re-running a job with identical inputs completes with
 no ASR work at all.
 
+### Where your data lives
+
+Your source files are never moved — ReelForge writes everything else into its
+own work root:
+
+| What | Where | Override |
+|---|---|---|
+| Jobs, manifests, run artifacts | `<work root>/jobs/job-NNN` (CLI) or `<work root>/<session>/jobs/job-NNN` (desktop) | `REELFORGE_WORK` |
+| Work root default | `CWD/work` (CLI); `<user data>/work` (frozen desktop app) | `REELFORGE_HOME` |
+| Stage cache | inside the work root; retention defaults 8 GiB, 2 GiB free floor, 30 days | `REELFORGE_CACHE_MAX_BYTES`, `REELFORGE_CACHE_FREE_FLOOR_BYTES`, `REELFORGE_CACHE_RETENTION_DAYS` |
+| ASR model weights | `~/.cache/huggingface/hub` | `REELFORGE_HF_CACHE` |
+| Desktop app logs | `<user data>/logs/desktop.log` (credentials are masked before logging) | — |
+
+The local job API serves **loopback only** (`127.0.0.1`) — there is no LAN
+mode and no flag that exposes it to the network. Media never leaves the
+machine unless you explicitly configure a remote LLM or TTS provider; all
+inference otherwise runs locally. See
+`docs/implementation/rf18-design.md` for the security audit behind these
+claims.
+
 ### Captions: ASS or HyperFrames (`--subtitle-engine`)
 
 `ass` (default) burns libass subtitles in a single FFmpeg pass — no

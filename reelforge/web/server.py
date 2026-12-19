@@ -25,6 +25,7 @@ import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -441,7 +442,18 @@ def _adopt_from_manifest(job: WebJob) -> None:
             out_val = data.get("output")
             if isinstance(out_val, str) and out_val:
                 out_path = Path(out_val)
-                if out_path.is_file():
+                # RF-18 containment: the manifest is untrusted input — adopt
+                # the output only when it resolves inside this job's work
+                # directory, so a doctored manifest cannot point the preview
+                # endpoint at an arbitrary file.
+                if job.work_dir is not None:
+                    try:
+                        contained = job.work_dir.resolve() in out_path.resolve().parents
+                    except OSError:
+                        contained = False
+                    if not contained:
+                        out_path = None
+                if out_path is not None and out_path.is_file():
                     job.output = out_path
 
 
@@ -680,6 +692,52 @@ def create_app(
                 return JSONResponse(
                     {"detail": f"upload exceeds {max_upload_mb} MB limit"}, status_code=413
                 )
+        return await call_next(request)
+
+    @app.middleware("http")
+    async def _guard_browser_abuse(request, call_next):
+        """RF-18: close browser-mediated abuse of the unauthenticated job API.
+
+        The API binds loopback-only and has no auth (by design — it serves the
+        local shell), so the threats are browser-mediated:
+
+        * **Cross-origin CSRF** — a page on any other origin issuing state-
+          changing requests. Browsers attach ``Origin`` to cross-origin POSTs
+          (and to same-origin POSTs too), so a mismatched ``Origin`` is
+          refused. Clients that send no ``Origin`` (CLI, curl, the desktop
+          handshake) are unaffected.
+        * **DNS rebinding** — an attacker domain whose DNS resolves to
+          127.0.0.1. The page would then be *same-origin* with the API, so
+          the Origin check alone does not stop it; the ``Host`` header names
+          the attacker's domain and is refused here. Browsers set ``Host``
+          from the URL and scripts cannot override it (forbidden header name),
+          so this cannot be forged from a page.
+
+        The literal ``testserver`` Host is Starlette's TestClient convention.
+        A browser cannot send it (forbidden header), so allowing it costs
+        nothing against browser abuse.
+        """
+        host_header = request.headers.get("host", "")
+        if host_header and host_header != "testserver":
+            try:
+                hostname = urlsplit(f"//{host_header}").hostname or ""
+            except ValueError:
+                hostname = ""
+            if not is_loopback(hostname):
+                return JSONResponse(
+                    {"detail": f"refusing request with Host {host_header!r}: "
+                               "the job API serves loopback only"},
+                    status_code=403,
+                )
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            origin = request.headers.get("origin")
+            if origin:
+                own = str(request.base_url).rstrip("/")
+                if origin.rstrip("/") != own:
+                    return JSONResponse(
+                        {"detail": f"cross-origin request refused: Origin {origin!r}"},
+                        status_code=403,
+                    )
         return await call_next(request)
 
     @app.get("/health")

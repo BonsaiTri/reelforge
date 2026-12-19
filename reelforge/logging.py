@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -111,7 +112,31 @@ def emit_stage(stage: str) -> None:
             pass
 
 
+# RF-18: credential-shaped fragments that must never reach a persisted log
+# line or a mirrored web client. The patterns cover the shapes our own HTTP
+# clients can put into an error message: bearer headers, provider API keys,
+# and key=value credential fields.
+_BEARER_RE = re.compile(r"\b(Bearer\s+)\S{8,}", re.IGNORECASE)
+_API_KEY_RE = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_\-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9]{8,}"
+    r"|AIza[A-Za-z0-9_\-]{8,}|xox[abprs]-[A-Za-z0-9\-]{8,})"
+)
+_CRED_KV_RE = re.compile(
+    r"\b(api[_-]?key|access[_-]?token|auth[_-]?token|secret[_-]?key|password)\s*[=:]\s*(\S+)",
+    re.IGNORECASE,
+)
+
+
+def _redact(msg: str) -> str:
+    """Mask credential-shaped fragments so logs never persist secrets."""
+    msg = _BEARER_RE.sub(lambda m: f"{m.group(1)}[redacted]", msg)
+    msg = _API_KEY_RE.sub("[redacted]", msg)
+    msg = _CRED_KV_RE.sub(lambda m: f"{m.group(1)}=[redacted]", msg)
+    return msg
+
+
 def _emit(stage: str, msg: str, *, console_only: bool = False) -> None:
+    msg = _redact(msg)
     if not _quiet:
         print(f"  [{stage}] {msg}", file=sys.stderr)
     if _file is not None and not console_only:

@@ -45,6 +45,9 @@ work-test-cache/
 media/
 test media/
 
+# Generated supply-chain audit artifact (RF-18)
+requirements-audit.txt
+
 # Benchmark run artifacts (RF-10)
 bench-results/
 docs/implementation/benchmarks/**/*-private/

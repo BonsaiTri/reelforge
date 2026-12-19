@@ -40,8 +40,8 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 | RF-14 Ming audio-return + voice fidelity | P1 | DONE | new `engine/tts_transport.py`: sanitized endpoint probing (/health,/voices,/v1/models + bounded POST /tts) with provider classification (AUDIO_BYTES_VERIFIED / NATIVE_PATH_ONLY / CATALOG_ONLY / OPENAI_UNVERIFIED / UNREACHABLE / NOT_CONFIGURED), WAV container parse + AudioReceipt validation (content-type, 64 MiB byte ceiling, truncated/empty/implausible rates), JSON body classification (error vs server-local path-only → typed "unsupported TTS transport", never a file read); `tts.py`: per-chunk stable clip_index + MEASURED duration on VoiceTrack, NORM_VERSION in cache identity, ref-content fingerprint (raw path never stored), `allow_remote_ref` consent policy (remote cloning references withheld unless loopback or owner-flagged; nothing sent when withheld), bounded cancelable transport with typed 404/401/429/5xx handling (retry only 429/503, definitive on 404), no-redirect opener (credentials never cross origins); pasted script never rewritten/truncated; empty/truncated chunks raise; doctor `check_tts` reports capability honestly (discovery ≠ capability) + cloning on/withheld; 37 new tests; suite 867 passed. Remote Ming end-to-end BLOCKED: http://192.168.68.102:8765 actively refused (WinError 10061) — recorded, not faked |
 | RF-15 Editorial QA + scene repair | P1 | DONE | new `engine/editorial.py`: 11-dimension advisory rubric (pacing/repetition/captions/speech/runtime mirror/framing/model context) with stable codes + scene IDs + bounded repair specs; classifications hard / suggestion / not_applicable / missing_evidence — never fabricated visuals, technical QA stays the only hard gate; `run_repairs` bounded loop (max attempts + wall budget, persisting-code stop, validate-then-replace); config `editorial_review` (default on) / `repair_enabled` (opt-in, REELFORGE_REPAIR) / attempts / budget; pipeline records `editorial` + `editorial_repair` in the manifest and replaces the approved output only after candidate QA passes (`.prev` retained); `reelforge review` CLI (edl discovery, --no-qa, --llm-url, --report); 38 unit + 7 wiring tests + CLI smoke; suite 912 passed. Model-rubric scores are advisory only and never flip ship/no-ship |
 | RF-16 Technical QA + artifact gate | P1 | DONE | report contract v2 (additive): every check carries check_id/applicability/required/measurement/timestamp; new `unverified` status — a required check that could not be measured never counts as pass; new `caption_bounds` gate (cues inside final timeline [0, duration], no empty cues, UNVERIFIED without bounds); `fps` check vs source cadence; pipeline `_qa_gate` refuses missing/zero-byte output BEFORE measuring (artifact_state=missing) and records approved/rendered_unapproved on the manifest; dry-run records media QA as plan-only/not-applicable, never fabricated; 19 unit + 3 real-FFmpeg integration tests + plan-only manifest assertions; suite 934 passed. Text overflow/safe-zone and missing-overlay detection recorded not-implemented (no reliable measurement — not faked) |
-| RF-17 Maintainability + contracts + static tooling | P1 | PENDING | |
-| RF-18 Security + privacy audit | P0 | PENDING | |
+| RF-17 Maintainability + contracts + static tooling | P1 | DONE | ruff gate (E,F,W,I,UP,B; line-length 110; py310): 288→0 violations via ~200 safe auto-fixes + manual wraps (E501 help strings/LLM calls, zip strict=, B904 from, B023 closure, F841, E741, B007, E731); focused mypy over the 34 already-clean modules wired into CI (repo-wide deferred with punch list in rf17-design.md); `_job_llm` consolidation of duplicated LLM-client construction; `.env.example` documents the ~62 env vars; README stale claims corrected ("sub-millisecond captions"/"exact boundaries" → measured ~30 ms, recorded per word); CLI line budget 320→360 (honest growth); suite 934 passed; commit 023910e |
+| RF-18 Security + privacy audit | P0 | DONE | audited against code, not docs: loopback-only API verified (desktop.py:394, uvicorn 127.0.0.1; NO LAN mode exists/offered — documented in README); NEW Host/Origin middleware (DNS-rebinding + cross-origin CSRF guard, testserver exempt — unforgable from browsers); NEW preview-manifest containment (doctored output path outside job dir → not adopted, preview 404); NEW log credential redaction in `_emit` (Bearer/prefixed keys/kv assignments → masked in file+console+progress sinks); supply-chain audit via new `scripts/audit_lock.py` (OSV API, full lock incl. optional extras; pip-audit dead-ends recorded): 116 vulns in 4 packages → remediated semver 3.1.0→3.2.2 (ReDoS HIGH) + filelock 4.2.5→4.7.0 (py≥3.11); residuals documented with exact reasons: torch 2.8.0 (9 advisories incl. RCE HIGH, our own override pins the whisperx-compatible trio, optional asr/align extras only — absent from CI/web/desktop, fix=torch 2.10.0, owner decision), filelock 4.1.0 + pillow 12.3.0 (py<3.11 pins, no fixed release exists for that interpreter line, unreachable on CI 3.12/dev 3.13.14/shipped installer); RF-16 stale-artifact ledger item closed with reason (job isolation + registry-only preview + containment bound the exposure); README "Where your data lives" section; 12 new tests; suite 946 passed |
 | RF-19 Offline mode + prerequisites | P1 | PENDING | |
 | RF-20 Release gate + packaging qualification | P0 | PENDING | |
 | RF-21 Final verification + docs + handoff | P2 | PENDING | |
@@ -855,9 +855,11 @@ could reach "approved" status.
   recorded as not-applicable rather than faked.
 - "Missing essential overlay" detection: not implemented — overlay presence
   is a pipeline-construction fact, not a probeable property; recorded.
-- Stale-artifact detection beyond existence/size: full mtime-vs-manifest
-  comparison deferred to the RF-18 audit; job isolation (fresh job dir per
-  run) already prevents cross-run staleness.
+- Stale-artifact detection beyond existence/size: **closed at RF-18** — full
+  mtime-vs-manifest comparison not needed: job isolation (fresh job dir per
+  run), registry-only preview paths, and RF-18's manifest-output containment
+  bound the exposure; no reachable failure mode remains for a same-job
+  artifact to go stale between creation and preview (see rf18-design.md §3).
 - Failed-repair-keeps-approved-artifact: covered by RF-15 wiring tests
   (validate-then-replace, `.prev` retention).
 
@@ -924,3 +926,65 @@ word).
 - New API-payload contract tests beyond the existing per-task inventory
   (manifest RF-06, QA report RF-16, cache RF-03, CLI surface): none added;
   revisit at the RF-20 release gate.
+
+## RF-18 — Security & privacy audit — DONE (2026-12-19)
+
+Design: `docs/implementation/rf18-design.md`. Audit performed against the
+actual code paths, with every finding citing the code that produced it.
+
+**Findings and fixes**
+
+1. **Loopback-only API (verified, unchanged)** — `server.py:186` literal
+   `LOOPBACK_NAMES` + `is_loopback()` at `:223` (no DNS resolution);
+   `desktop.py:394` refuses non-loopback binds. **No LAN mode exists or is
+   offered** — documented in the README rather than implemented, since an
+   authenticated LAN surface would be a new product, not a remediation.
+2. **DNS-rebinding / cross-origin guard (NEW)** — `_guard_browser_abuse`
+   middleware in `create_app`: foreign `Host` → 403; `POST/PUT/PATCH/DELETE`
+   with a present `Origin` that differs from the request base URL → 403.
+   `Host` is checked because Origin alone is insufficient against DNS
+   rebinding (the rebound page is same-origin); literal `testserver` is
+   exempt because `Host` is a forbidden header name in browsers.
+   Returns `JSONResponse` directly (HTTPException in user middleware would
+   bypass ExceptionMiddleware and surface as 500).
+3. **Preview-artifact integrity (NEW)** — `_adopt_from_manifest` now requires
+   the manifest `output` to resolve inside `job.work_dir`; a doctored manifest
+   pointing at a foreign file is dropped and the preview 404s. QA disposition
+   (read-only metadata) is still adopted.
+4. **Credential logging (NEW)** — `_redact` in `reelforge/logging.py::_emit`
+   masks `Bearer` tokens, prefixed API keys (`sk-`, `ghp_`/`gho_`/`ghu_`/
+   `ghs_`/`ghr_`, `github_pat_`, `AIza`, `xox?`) and `api_key=`/`token=`/
+   `password=` style assignments, across file, console and progress-listener
+   sinks. Desktop logs therefore never persist provider secrets.
+5. **RF-16 stale-artifact item closed** — mtime-vs-manifest comparison not
+   needed: job isolation + registry-only preview + containment (§3) bound the
+   exposure; no reachable failure mode.
+
+**Supply-chain audit** — `scripts/audit_lock.py` (new permanent tool): parses
+every pin from `uv export --all-extras --all-groups` and queries the OSV API
+(pip-audit dead-ends recorded in rf18-design.md §4). Initial: **116 vulns in
+4 packages**. Remediated: semver 3.1.0→3.2.2 (GHSA-3qgw-g8j9-rcg4 ReDoS
+HIGH), filelock 4.2.5→4.7.0 for the py≥3.11 pin. Final: **115 vulns, 0 query
+failures** — exactly three documented residuals:
+
+- **torch 2.8.0** (9 advisories incl. GHSA-63cw-57p8-fm3p RCE-via-untrusted-
+  checkpoint HIGH; fixed in torch 2.10.0): pinned by our own `[tool.uv]`
+  override (pyproject.toml:89–95) to keep the whisperx 3.3.1 / ctranslate2
+  stack resolvable on Python 3.13. Bumping the pinned trio re-resolves the
+  whole optional ASR/diarization stack — own verification cycle + owner
+  decision. Exposure bounded: torch ships only in optional asr/align/reframe
+  extras, absent from CI, web/dev env and the desktop installer (web +
+  CPU-only whisper).
+- **filelock 4.1.0 / pillow 12.3.0** (py<3.11 pins, 44 + ~62 advisories): no
+  fixed release exists for the Python 3.10 line (filelock ≥4.2 and pillow
+  13.0.0 both require py≥3.11 — verified via PyPI metadata). Unreachable on
+  CI (3.12), dev machine (3.13.14) and shipped installers (PyInstaller
+  bundles the build machine's interpreter). Resolution = owner decision to
+  drop 3.10 support.
+
+**Tests** — 12 new: 5 Host/Origin web tests (`tests/test_web.py`), 1 manifest
+containment (`tests/test_web_resume.py::test_manifest_output_outside_work_dir_is_not_adopted`),
+6 log-redaction (`tests/unit/test_logging_redaction.py`). Full suite:
+**946 passed, 3 skipped** (91 s) in the CI-matching lean environment
+(`uv sync --extra web --extra dev` — a bare `uv sync` drops the optional
+extras; recorded as an environment gotcha).

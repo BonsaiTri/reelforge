@@ -193,3 +193,40 @@ def test_preview_withheld_for_failed_job_without_draft(tmp_path, monkeypatch):
     _wait_terminal(client, job_id)
     r = client.get(f"/preview/{job_id}")
     assert r.status_code == 404
+
+
+def test_manifest_output_outside_work_dir_is_not_adopted(tmp_path, monkeypatch):
+    """RF-18 containment: a doctored manifest must not point the preview
+    endpoint at a file outside the job's work directory."""
+    outside = tmp_path / "outside-the-job"
+    outside.mkdir(parents=True, exist_ok=True)
+    evil = outside / "stolen.mp4"
+    evil.write_bytes(b"not-this-job's-video")
+
+    def fake_run(media, output, **kw):
+        output = Path(output)
+        jdir = output.parent / "jobs" / "job-001"
+        jdir.mkdir(parents=True, exist_ok=True)
+        manifest = {
+            "schema_version": 2,
+            "status": "failed",
+            "mode": "short",
+            "source": str(media),
+            "output": str(evil),  # doctored: points outside the job dir
+            "created": "2026-01-01T00:00:00",
+            "attempts": 1,
+            "qa_disposition": "no-ship",
+        }
+        (jdir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        raise pipeline.PipelineError("QA gate failed: loudness — not cleared to ship")
+
+    monkeypatch.setattr(pipeline, "run", fake_run)
+    app = web_server.create_app(work_root=tmp_path / "webroot")
+    client = TestClient(app)
+    job_id = _start_job(client, None)
+    _wait_terminal(client, job_id)
+    snap = _wait_adopted(client, job_id)
+    # the manifest was adopted (disposition recorded), but the foreign
+    # output path was refused — preview stays 404.
+    assert snap["qa_disposition"] == "no-ship"
+    assert client.get(f"/preview/{job_id}").status_code == 404
