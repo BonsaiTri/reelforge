@@ -5,9 +5,9 @@ final measurements repeat the same protocol after later tasks (RF-11+).
 
 ## 1. Runner
 
-`reelforge/bench.py` + CLI `rf bench`:
+`reelforge/bench.py` + CLI `reelforge bench`:
 
-- `rf bench [--workloads B1,B5] [--samples N] [--out DIR] [--live]`
+- `reelforge bench [--workloads B1,B5] [--samples N] [--out DIR] [--live]`
 - Outputs per run: `results.json` (raw samples + aggregates), `results.csv`
   (one row per sample), `REPORT.md` (comparison table). Raw results preserved.
 - Every workload record carries: build id, OS/CPU/GPU/RAM, FFmpeg/ffprobe

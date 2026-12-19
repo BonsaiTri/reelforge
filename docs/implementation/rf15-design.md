@@ -72,7 +72,7 @@ editorial layer that keeps those two things strictly separate.
 ## Boundaries
 
 - No new editor UI; findings surface through the job manifest
-  (`editorial_report.json`, job detail) and `rf review`.
+  (`editorial_report.json`, job detail) and `reelforge review`.
 - Technical QA remains the only hard gate; the editorial layer is advisory.
 - Benchmark set (authorized talking-head/podcast/gaming/tutorial/motion media):
   UNMEASURED on this machine — no authorized benchmark source; deterministic

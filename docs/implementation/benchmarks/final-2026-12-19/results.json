@@ -1,0 +1,1715 @@
+{
+ "schema_version": 1,
+ "label": "final-rf21",
+ "live": false,
+ "machine": {
+  "build": {
+   "version": "0.1.1",
+   "commit": "unknown",
+   "dirty": null,
+   "build_id": "0.1.1+unknown"
+  },
+  "python": "3.14.7",
+  "os": "Windows 11 (AMD64)",
+  "cpu_count": 24,
+  "ram_total_bytes": 33433124864,
+  "ffmpeg": "ffmpeg version 9.0.2-full_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers",
+  "ffprobe": "ffprobe version 9.0.2-full_build-www.gyan.dev Copyright (c) 2007-2026 the FFmpeg developers",
+  "gpu": {
+   "utilization_pct": 5,
+   "memory_used_mib": 14875,
+   "memory_total_mib": 16303,
+   "scope": "system-wide"
+  },
+  "scheduler_limits": {
+   "cpu": 2,
+   "asr": 1,
+   "align": 1,
+   "llm": 2,
+   "tts": 1,
+   "render": 1,
+   "encoder": 2,
+   "io": 4
+  }
+ },
+ "workloads": {
+  "B1": {
+   "name": "short talking clip, cold cache",
+   "samples": [
+    {
+     "workload": "B1",
+     "sample": 1,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [],
+     "wall_s": 5.594,
+     "stage_times": {
+      "probe": 0.01,
+      "transcribe": 0.134,
+      "proxy": 0.432,
+      "signals": 0.12,
+      "scenes": 0.495,
+      "candidates": 0.006,
+      "plan": 0.003,
+      "edl": 0.013,
+      "render": 3.252,
+      "qa": 1.023
+     },
+     "cache": {
+      "bytes": 35519337,
+      "entries": 11,
+      "hits": 0,
+      "misses": 0,
+      "evicted_bytes": 0,
+      "evicted_entries": 0,
+      "pinned": 0,
+      "max_bytes": null,
+      "free_floor_bytes": null,
+      "retention_days": null
+     },
+     "llm_calls": 2,
+     "asr_calls": 1,
+     "output": {
+      "exists": true,
+      "bytes": 9928270,
+      "duration_s": 20.073,
+      "width": 1280,
+      "height": 720,
+      "video_codec": "h264",
+      "has_audio": true,
+      "bitrate_bps": 3956800
+     },
+     "qa_disposition": "ship",
+     "status": "completed",
+     "peak_mem_bytes_process_only": null,
+     "fixture": {
+      "sha256": "9def36f757de41613991caea2ae91564133a87460f75203b2071ea4219288821",
+      "seconds": 60,
+      "bytes": 24058528
+     }
+    },
+    {
+     "workload": "B1",
+     "sample": 2,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [],
+     "wall_s": 5.3,
+     "stage_times": {
+      "probe": 0.009,
+      "transcribe": 0.114,
+      "proxy": 0.432,
+      "signals": 0.123,
+      "scenes": 0.253,
+      "candidates": 0.006,
+      "plan": 0.003,
+      "edl": 0.009,
+      "render": 3.249,
+      "qa": 1.003
+     },
+     "cache": {
+      "bytes": 35519338,
+      "entries": 11,
+      "hits": 0,
+      "misses": 0,
+      "evicted_bytes": 0,
+      "evicted_entries": 0,
+      "pinned": 0,
+      "max_bytes": null,
+      "free_floor_bytes": null,
+      "retention_days": null
+     },
+     "llm_calls": 2,
+     "asr_calls": 1,
+     "output": {
+      "exists": true,
+      "bytes": 9928270,
+      "duration_s": 20.073,
+      "width": 1280,
+      "height": 720,
+      "video_codec": "h264",
+      "has_audio": true,
+      "bitrate_bps": 3956800
+     },
+     "qa_disposition": "ship",
+     "status": "completed",
+     "peak_mem_bytes_process_only": null,
+     "fixture": {
+      "sha256": "9def36f757de41613991caea2ae91564133a87460f75203b2071ea4219288821",
+      "seconds": 60,
+      "bytes": 24058528
+     }
+    },
+    {
+     "workload": "B1",
+     "sample": 3,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [],
+     "wall_s": 5.316,
+     "stage_times": {
+      "probe": 0.009,
+      "transcribe": 0.113,
+      "proxy": 0.434,
+      "signals": 0.121,
+      "scenes": 0.265,
+      "candidates": 0.006,
+      "plan": 0.003,
+      "edl": 0.009,
+      "render": 3.253,
+      "qa": 0.998
+     },
+     "cache": {
+      "bytes": 35519338,
+      "entries": 11,
+      "hits": 0,
+      "misses": 0,
+      "evicted_bytes": 0,
+      "evicted_entries": 0,
+      "pinned": 0,
+      "max_bytes": null,
+      "free_floor_bytes": null,
+      "retention_days": null
+     },
+     "llm_calls": 2,
+     "asr_calls": 1,
+     "output": {
+      "exists": true,
+      "bytes": 9928270,
+      "duration_s": 20.073,
+      "width": 1280,
+      "height": 720,
+      "video_codec": "h264",
+      "has_audio": true,
+      "bitrate_bps": 3956800
+     },
+     "qa_disposition": "ship",
+     "status": "completed",
+     "peak_mem_bytes_process_only": null,
+     "fixture": {
+      "sha256": "9def36f757de41613991caea2ae91564133a87460f75203b2071ea4219288821",
+      "seconds": 60,
+      "bytes": 24058528
+     }
+    }
+   ],
+   "aggregate": {
+    "metrics": {
+     "asr_calls": {
+      "median": 1.0,
+      "min": 1.0,
+      "max": 1.0,
+      "n": 3
+     },
+     "cache_bytes": {
+      "median": 35519338.0,
+      "min": 35519337.0,
+      "max": 35519338.0,
+      "n": 3
+     },
+     "cache_hits": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 3
+     },
+     "cache_misses": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 3
+     },
+     "llm_calls": {
+      "median": 2.0,
+      "min": 2.0,
+      "max": 2.0,
+      "n": 3
+     },
+     "stage_candidates_s": {
+      "median": 0.006,
+      "min": 0.006,
+      "max": 0.006,
+      "n": 3
+     },
+     "stage_edl_s": {
+      "median": 0.009,
+      "min": 0.009,
+      "max": 0.013,
+      "n": 3
+     },
+     "stage_plan_s": {
+      "median": 0.003,
+      "min": 0.003,
+      "max": 0.003,
+      "n": 3
+     },
+     "stage_probe_s": {
+      "median": 0.009,
+      "min": 0.009,
+      "max": 0.01,
+      "n": 3
+     },
+     "stage_proxy_s": {
+      "median": 0.432,
+      "min": 0.432,
+      "max": 0.434,
+      "n": 3
+     },
+     "stage_qa_s": {
+      "median": 1.003,
+      "min": 0.998,
+      "max": 1.023,
+      "n": 3
+     },
+     "stage_render_s": {
+      "median": 3.252,
+      "min": 3.249,
+      "max": 3.253,
+      "n": 3
+     },
+     "stage_scenes_s": {
+      "median": 0.265,
+      "min": 0.253,
+      "max": 0.495,
+      "n": 3
+     },
+     "stage_signals_s": {
+      "median": 0.121,
+      "min": 0.12,
+      "max": 0.123,
+      "n": 3
+     },
+     "stage_transcribe_s": {
+      "median": 0.114,
+      "min": 0.113,
+      "max": 0.134,
+      "n": 3
+     },
+     "wall_s": {
+      "median": 5.316,
+      "min": 5.3,
+      "max": 5.594,
+      "n": 3
+     }
+    },
+    "samples": 3
+   }
+  },
+  "B2": {
+   "name": "longform stage scaling",
+   "samples": [
+    {
+     "workload": "B2",
+     "sample": 1,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [],
+     "wall_s": 16.66,
+     "status": "completed",
+     "stage_times": {
+      "probe": 0.01,
+      "transcribe": 0.131,
+      "proxy": 0.611,
+      "signals": 0.146,
+      "silence": 0.009,
+      "plan": 0.004,
+      "edl": 0.009,
+      "render": 12.178,
+      "qa": 3.445
+     },
+     "cache": {
+      "bytes": 144411307,
+      "entries": 9,
+      "hits": 0,
+      "misses": 0,
+      "evicted_bytes": 0,
+      "evicted_entries": 0,
+      "pinned": 0,
+      "max_bytes": null,
+      "free_floor_bytes": null,
+      "retention_days": null
+     },
+     "llm_calls": 3,
+     "edl_clips": 1,
+     "edl_duration_s": 90.0,
+     "output": {
+      "exists": true,
+      "bytes": 44694426,
+      "duration_s": 90.1,
+      "width": 1280,
+      "height": 720,
+      "video_codec": "h264",
+      "has_audio": true,
+      "bitrate_bps": 3968429
+     },
+     "qa_disposition": "ship",
+     "peak_mem_bytes_process_only": null,
+     "fixture": {
+      "sha256": "c72dfe68cc9614b3b55ec61326f6f255116076bd421e775deab9ce0eaffa9955",
+      "seconds": 90,
+      "bytes": 36056707
+     }
+    }
+   ],
+   "aggregate": {
+    "metrics": {
+     "cache_bytes": {
+      "median": 144411307.0,
+      "min": 144411307.0,
+      "max": 144411307.0,
+      "n": 1
+     },
+     "cache_hits": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 1
+     },
+     "cache_misses": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 1
+     },
+     "llm_calls": {
+      "median": 3.0,
+      "min": 3.0,
+      "max": 3.0,
+      "n": 1
+     },
+     "stage_edl_s": {
+      "median": 0.009,
+      "min": 0.009,
+      "max": 0.009,
+      "n": 1
+     },
+     "stage_plan_s": {
+      "median": 0.004,
+      "min": 0.004,
+      "max": 0.004,
+      "n": 1
+     },
+     "stage_probe_s": {
+      "median": 0.01,
+      "min": 0.01,
+      "max": 0.01,
+      "n": 1
+     },
+     "stage_proxy_s": {
+      "median": 0.611,
+      "min": 0.611,
+      "max": 0.611,
+      "n": 1
+     },
+     "stage_qa_s": {
+      "median": 3.445,
+      "min": 3.445,
+      "max": 3.445,
+      "n": 1
+     },
+     "stage_render_s": {
+      "median": 12.178,
+      "min": 12.178,
+      "max": 12.178,
+      "n": 1
+     },
+     "stage_signals_s": {
+      "median": 0.146,
+      "min": 0.146,
+      "max": 0.146,
+      "n": 1
+     },
+     "stage_silence_s": {
+      "median": 0.009,
+      "min": 0.009,
+      "max": 0.009,
+      "n": 1
+     },
+     "stage_transcribe_s": {
+      "median": 0.131,
+      "min": 0.131,
+      "max": 0.131,
+      "n": 1
+     },
+     "wall_s": {
+      "median": 16.66,
+      "min": 16.66,
+      "max": 16.66,
+      "n": 1
+     }
+    },
+    "samples": 1
+   }
+  },
+  "B3": {
+   "name": "motion pasted script (4 scenes)",
+   "samples": [
+    {
+     "workload": "B3",
+     "sample": 1,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [
+      "hyperframes prerequisites not met: hyperframes not provisioned: strict-offline/approved-lan mode does not fetch npm packages. Provision once while online (`npx --yes hyperframes --version`), or set REELFORGE_NETWORK_MODE=external for this run."
+     ],
+     "tts_synthesis": {
+      "status": "unmeasured",
+      "reason": "no TTS provider reachable; silent stub used for determinism (RF-14)"
+     },
+     "wall_s": null,
+     "status": "unmeasured"
+    }
+   ],
+   "aggregate": {
+    "metrics": {},
+    "samples": 1
+   }
+  },
+  "B4": {
+   "name": "motion long script (8 scenes)",
+   "samples": [
+    {
+     "workload": "B4",
+     "sample": 1,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [
+      "hyperframes prerequisites not met: hyperframes not provisioned: strict-offline/approved-lan mode does not fetch npm packages. Provision once while online (`npx --yes hyperframes --version`), or set REELFORGE_NETWORK_MODE=external for this run."
+     ],
+     "tts_synthesis": {
+      "status": "unmeasured",
+      "reason": "no TTS provider reachable; silent stub used for determinism (RF-14)"
+     },
+     "wall_s": null,
+     "status": "unmeasured"
+    }
+   ],
+   "aggregate": {
+    "metrics": {},
+    "samples": 1
+   }
+  },
+  "B5": {
+   "name": "warm rerun of B1",
+   "samples": [
+    {
+     "workload": "B5",
+     "sample": 1,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [
+      "warm rerun re-invokes the ASR/LLM stub backends: injected stubs bypass the engine/transcribe.py ASR cache and LLM planning has no stage cache; render-part reuse is served via Cache.hit (not counted in the instance hit counter), so avoided work is measured as wall time"
+     ],
+     "cold": {
+      "workload": "B1-cold",
+      "sample": 1,
+      "backends": "stub (deterministic)",
+      "scheduler_limits": {
+       "cpu": 2,
+       "asr": 1,
+       "align": 1,
+       "llm": 2,
+       "tts": 1,
+       "render": 1,
+       "encoder": 2,
+       "io": 4
+      },
+      "notes": [],
+      "wall_s": 5.311,
+      "stage_times": {
+       "probe": 0.009,
+       "transcribe": 0.117,
+       "proxy": 0.434,
+       "signals": 0.119,
+       "scenes": 0.251,
+       "candidates": 0.006,
+       "plan": 0.003,
+       "edl": 0.009,
+       "render": 3.248,
+       "qa": 1.003
+      },
+      "cache": {
+       "bytes": 35519370,
+       "entries": 11,
+       "hits": 0,
+       "misses": 0,
+       "evicted_bytes": 0,
+       "evicted_entries": 0,
+       "pinned": 0,
+       "max_bytes": null,
+       "free_floor_bytes": null,
+       "retention_days": null
+      },
+      "llm_calls": 2,
+      "asr_calls": 1,
+      "output": {
+       "exists": true,
+       "bytes": 9928270,
+       "duration_s": 20.073,
+       "width": 1280,
+       "height": 720,
+       "video_codec": "h264",
+       "has_audio": true,
+       "bitrate_bps": 3956800
+      },
+      "qa_disposition": "ship",
+      "status": "completed",
+      "peak_mem_bytes_process_only": null,
+      "fixture": {
+       "sha256": "9def36f757de41613991caea2ae91564133a87460f75203b2071ea4219288821",
+       "seconds": 60,
+       "bytes": 24058528
+      }
+     },
+     "warm": {
+      "workload": "B5",
+      "sample": 1,
+      "backends": "stub (deterministic)",
+      "scheduler_limits": {
+       "cpu": 2,
+       "asr": 1,
+       "align": 1,
+       "llm": 2,
+       "tts": 1,
+       "render": 1,
+       "encoder": 2,
+       "io": 4
+      },
+      "notes": [],
+      "wall_s": 1.54,
+      "stage_times": {
+       "probe": 0.009,
+       "transcribe": 0.018,
+       "proxy": 0.004,
+       "signals": 0.005,
+       "scenes": 0.244,
+       "candidates": 0.009,
+       "plan": 0.003,
+       "edl": 0.009,
+       "render": 0.138,
+       "qa": 0.993
+      },
+      "cache": {
+       "bytes": 35539678,
+       "entries": 11,
+       "hits": 0,
+       "misses": 0,
+       "evicted_bytes": 0,
+       "evicted_entries": 0,
+       "pinned": 0,
+       "max_bytes": null,
+       "free_floor_bytes": null,
+       "retention_days": null
+      },
+      "llm_calls": 2,
+      "asr_calls": 0,
+      "output": {
+       "exists": true,
+       "bytes": 9928270,
+       "duration_s": 20.073,
+       "width": 1280,
+       "height": 720,
+       "video_codec": "h264",
+       "has_audio": true,
+       "bitrate_bps": 3956800
+      },
+      "qa_disposition": "ship",
+      "status": "completed",
+      "peak_mem_bytes_process_only": null,
+      "fixture": {
+       "sha256": "9def36f757de41613991caea2ae91564133a87460f75203b2071ea4219288821",
+       "seconds": 60,
+       "bytes": 24058528
+      },
+      "warm_of": "b5-1",
+      "calls_avoided": {
+       "asr": 0,
+       "llm": 2,
+       "cache_hits": 0
+      }
+     },
+     "wall_s": 1.54,
+     "warm_wall_s": 1.54,
+     "cold_wall_s": 5.311,
+     "status": "completed",
+     "calls_avoided": {
+      "asr": 1,
+      "llm": 0,
+      "cache_hits_warm": 0,
+      "wall_s_saved": 3.771
+     },
+     "cache_hits_warm": 0,
+     "output": {
+      "exists": true,
+      "bytes": 9928270,
+      "duration_s": 20.073,
+      "width": 1280,
+      "height": 720,
+      "video_codec": "h264",
+      "has_audio": true,
+      "bitrate_bps": 3956800
+     }
+    },
+    {
+     "workload": "B5",
+     "sample": 2,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [
+      "warm rerun re-invokes the ASR/LLM stub backends: injected stubs bypass the engine/transcribe.py ASR cache and LLM planning has no stage cache; render-part reuse is served via Cache.hit (not counted in the instance hit counter), so avoided work is measured as wall time"
+     ],
+     "cold": {
+      "workload": "B1-cold",
+      "sample": 2,
+      "backends": "stub (deterministic)",
+      "scheduler_limits": {
+       "cpu": 2,
+       "asr": 1,
+       "align": 1,
+       "llm": 2,
+       "tts": 1,
+       "render": 1,
+       "encoder": 2,
+       "io": 4
+      },
+      "notes": [],
+      "wall_s": 5.298,
+      "stage_times": {
+       "probe": 0.009,
+       "transcribe": 0.116,
+       "proxy": 0.437,
+       "signals": 0.118,
+       "scenes": 0.242,
+       "candidates": 0.007,
+       "plan": 0.003,
+       "edl": 0.009,
+       "render": 3.245,
+       "qa": 1.003
+      },
+      "cache": {
+       "bytes": 35519369,
+       "entries": 11,
+       "hits": 0,
+       "misses": 0,
+       "evicted_bytes": 0,
+       "evicted_entries": 0,
+       "pinned": 0,
+       "max_bytes": null,
+       "free_floor_bytes": null,
+       "retention_days": null
+      },
+      "llm_calls": 2,
+      "asr_calls": 1,
+      "output": {
+       "exists": true,
+       "bytes": 9928270,
+       "duration_s": 20.073,
+       "width": 1280,
+       "height": 720,
+       "video_codec": "h264",
+       "has_audio": true,
+       "bitrate_bps": 3956800
+      },
+      "qa_disposition": "ship",
+      "status": "completed",
+      "peak_mem_bytes_process_only": null,
+      "fixture": {
+       "sha256": "9def36f757de41613991caea2ae91564133a87460f75203b2071ea4219288821",
+       "seconds": 60,
+       "bytes": 24058528
+      }
+     },
+     "warm": {
+      "workload": "B5",
+      "sample": 2,
+      "backends": "stub (deterministic)",
+      "scheduler_limits": {
+       "cpu": 2,
+       "asr": 1,
+       "align": 1,
+       "llm": 2,
+       "tts": 1,
+       "render": 1,
+       "encoder": 2,
+       "io": 4
+      },
+      "notes": [],
+      "wall_s": 1.582,
+      "stage_times": {
+       "probe": 0.01,
+       "transcribe": 0.018,
+       "proxy": 0.003,
+       "signals": 0.005,
+       "scenes": 0.264,
+       "candidates": 0.004,
+       "plan": 0.003,
+       "edl": 0.009,
+       "render": 0.139,
+       "qa": 1.018
+      },
+      "cache": {
+       "bytes": 35539676,
+       "entries": 11,
+       "hits": 0,
+       "misses": 0,
+       "evicted_bytes": 0,
+       "evicted_entries": 0,
+       "pinned": 0,
+       "max_bytes": null,
+       "free_floor_bytes": null,
+       "retention_days": null
+      },
+      "llm_calls": 2,
+      "asr_calls": 0,
+      "output": {
+       "exists": true,
+       "bytes": 9928270,
+       "duration_s": 20.073,
+       "width": 1280,
+       "height": 720,
+       "video_codec": "h264",
+       "has_audio": true,
+       "bitrate_bps": 3956800
+      },
+      "qa_disposition": "ship",
+      "status": "completed",
+      "peak_mem_bytes_process_only": null,
+      "fixture": {
+       "sha256": "9def36f757de41613991caea2ae91564133a87460f75203b2071ea4219288821",
+       "seconds": 60,
+       "bytes": 24058528
+      },
+      "warm_of": "b5-2",
+      "calls_avoided": {
+       "asr": 0,
+       "llm": 2,
+       "cache_hits": 0
+      }
+     },
+     "wall_s": 1.582,
+     "warm_wall_s": 1.582,
+     "cold_wall_s": 5.298,
+     "status": "completed",
+     "calls_avoided": {
+      "asr": 1,
+      "llm": 0,
+      "cache_hits_warm": 0,
+      "wall_s_saved": 3.716
+     },
+     "cache_hits_warm": 0,
+     "output": {
+      "exists": true,
+      "bytes": 9928270,
+      "duration_s": 20.073,
+      "width": 1280,
+      "height": 720,
+      "video_codec": "h264",
+      "has_audio": true,
+      "bitrate_bps": 3956800
+     }
+    },
+    {
+     "workload": "B5",
+     "sample": 3,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [
+      "warm rerun re-invokes the ASR/LLM stub backends: injected stubs bypass the engine/transcribe.py ASR cache and LLM planning has no stage cache; render-part reuse is served via Cache.hit (not counted in the instance hit counter), so avoided work is measured as wall time"
+     ],
+     "cold": {
+      "workload": "B1-cold",
+      "sample": 3,
+      "backends": "stub (deterministic)",
+      "scheduler_limits": {
+       "cpu": 2,
+       "asr": 1,
+       "align": 1,
+       "llm": 2,
+       "tts": 1,
+       "render": 1,
+       "encoder": 2,
+       "io": 4
+      },
+      "notes": [],
+      "wall_s": 5.099,
+      "stage_times": {
+       "probe": 0.009,
+       "transcribe": 0.117,
+       "proxy": 0.433,
+       "signals": 0.116,
+       "scenes": 0.256,
+       "candidates": 0.005,
+       "plan": 0.003,
+       "edl": 0.009,
+       "render": 3.046,
+       "qa": 0.997
+      },
+      "cache": {
+       "bytes": 35519369,
+       "entries": 11,
+       "hits": 0,
+       "misses": 0,
+       "evicted_bytes": 0,
+       "evicted_entries": 0,
+       "pinned": 0,
+       "max_bytes": null,
+       "free_floor_bytes": null,
+       "retention_days": null
+      },
+      "llm_calls": 2,
+      "asr_calls": 1,
+      "output": {
+       "exists": true,
+       "bytes": 9928270,
+       "duration_s": 20.073,
+       "width": 1280,
+       "height": 720,
+       "video_codec": "h264",
+       "has_audio": true,
+       "bitrate_bps": 3956800
+      },
+      "qa_disposition": "ship",
+      "status": "completed",
+      "peak_mem_bytes_process_only": null,
+      "fixture": {
+       "sha256": "9def36f757de41613991caea2ae91564133a87460f75203b2071ea4219288821",
+       "seconds": 60,
+       "bytes": 24058528
+      }
+     },
+     "warm": {
+      "workload": "B5",
+      "sample": 3,
+      "backends": "stub (deterministic)",
+      "scheduler_limits": {
+       "cpu": 2,
+       "asr": 1,
+       "align": 1,
+       "llm": 2,
+       "tts": 1,
+       "render": 1,
+       "encoder": 2,
+       "io": 4
+      },
+      "notes": [],
+      "wall_s": 1.566,
+      "stage_times": {
+       "probe": 0.01,
+       "transcribe": 0.018,
+       "proxy": 0.003,
+       "signals": 0.005,
+       "scenes": 0.24,
+       "candidates": 0.005,
+       "plan": 0.003,
+       "edl": 0.009,
+       "render": 0.14,
+       "qa": 1.019
+      },
+      "cache": {
+       "bytes": 35539678,
+       "entries": 11,
+       "hits": 0,
+       "misses": 0,
+       "evicted_bytes": 0,
+       "evicted_entries": 0,
+       "pinned": 0,
+       "max_bytes": null,
+       "free_floor_bytes": null,
+       "retention_days": null
+      },
+      "llm_calls": 2,
+      "asr_calls": 0,
+      "output": {
+       "exists": true,
+       "bytes": 9928270,
+       "duration_s": 20.073,
+       "width": 1280,
+       "height": 720,
+       "video_codec": "h264",
+       "has_audio": true,
+       "bitrate_bps": 3956800
+      },
+      "qa_disposition": "ship",
+      "status": "completed",
+      "peak_mem_bytes_process_only": null,
+      "fixture": {
+       "sha256": "9def36f757de41613991caea2ae91564133a87460f75203b2071ea4219288821",
+       "seconds": 60,
+       "bytes": 24058528
+      },
+      "warm_of": "b5-3",
+      "calls_avoided": {
+       "asr": 0,
+       "llm": 2,
+       "cache_hits": 0
+      }
+     },
+     "wall_s": 1.566,
+     "warm_wall_s": 1.566,
+     "cold_wall_s": 5.099,
+     "status": "completed",
+     "calls_avoided": {
+      "asr": 1,
+      "llm": 0,
+      "cache_hits_warm": 0,
+      "wall_s_saved": 3.533
+     },
+     "cache_hits_warm": 0,
+     "output": {
+      "exists": true,
+      "bytes": 9928270,
+      "duration_s": 20.073,
+      "width": 1280,
+      "height": 720,
+      "video_codec": "h264",
+      "has_audio": true,
+      "bitrate_bps": 3956800
+     }
+    }
+   ],
+   "aggregate": {
+    "metrics": {
+     "cache_hits_warm": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 3
+     },
+     "cold_wall_s": {
+      "median": 5.298,
+      "min": 5.099,
+      "max": 5.311,
+      "n": 3
+     },
+     "wall_s": {
+      "median": 1.566,
+      "min": 1.54,
+      "max": 1.582,
+      "n": 3
+     },
+     "warm_wall_s": {
+      "median": 1.566,
+      "min": 1.54,
+      "max": 1.582,
+      "n": 3
+     }
+    },
+    "samples": 3
+   }
+  },
+  "B6": {
+   "name": "one-scene change, fixed EDL",
+   "samples": [
+    {
+     "workload": "B6",
+     "sample": 1,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [],
+     "wall_s_base": 5.861,
+     "wall_s_changed": 4.738,
+     "regenerated_dependencies": 2,
+     "output_base": {
+      "exists": true,
+      "bytes": 14936777,
+      "duration_s": 30.047,
+      "width": 1280,
+      "height": 720,
+      "video_codec": "h264",
+      "has_audio": true,
+      "bitrate_bps": 3976954
+     },
+     "output_changed": {
+      "exists": true,
+      "bytes": 15982536,
+      "duration_s": 32.047,
+      "width": 1280,
+      "height": 720,
+      "video_codec": "h264",
+      "has_audio": true,
+      "bitrate_bps": 3989815
+     },
+     "cache": {
+      "bytes": 85746717,
+      "entries": 9,
+      "hits": 0,
+      "misses": 0,
+      "evicted_bytes": 0,
+      "evicted_entries": 0,
+      "pinned": 0,
+      "max_bytes": null,
+      "free_floor_bytes": null,
+      "retention_days": null
+     },
+     "status": "completed"
+    },
+    {
+     "workload": "B6",
+     "sample": 2,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [],
+     "wall_s_base": 6.062,
+     "wall_s_changed": 4.73,
+     "regenerated_dependencies": 2,
+     "output_base": {
+      "exists": true,
+      "bytes": 14936777,
+      "duration_s": 30.047,
+      "width": 1280,
+      "height": 720,
+      "video_codec": "h264",
+      "has_audio": true,
+      "bitrate_bps": 3976954
+     },
+     "output_changed": {
+      "exists": true,
+      "bytes": 15982536,
+      "duration_s": 32.047,
+      "width": 1280,
+      "height": 720,
+      "video_codec": "h264",
+      "has_audio": true,
+      "bitrate_bps": 3989815
+     },
+     "cache": {
+      "bytes": 85746718,
+      "entries": 9,
+      "hits": 0,
+      "misses": 0,
+      "evicted_bytes": 0,
+      "evicted_entries": 0,
+      "pinned": 0,
+      "max_bytes": null,
+      "free_floor_bytes": null,
+      "retention_days": null
+     },
+     "status": "completed"
+    },
+    {
+     "workload": "B6",
+     "sample": 3,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [],
+     "wall_s_base": 5.86,
+     "wall_s_changed": 4.735,
+     "regenerated_dependencies": 2,
+     "output_base": {
+      "exists": true,
+      "bytes": 14936777,
+      "duration_s": 30.047,
+      "width": 1280,
+      "height": 720,
+      "video_codec": "h264",
+      "has_audio": true,
+      "bitrate_bps": 3976954
+     },
+     "output_changed": {
+      "exists": true,
+      "bytes": 15982536,
+      "duration_s": 32.047,
+      "width": 1280,
+      "height": 720,
+      "video_codec": "h264",
+      "has_audio": true,
+      "bitrate_bps": 3989815
+     },
+     "cache": {
+      "bytes": 85746719,
+      "entries": 9,
+      "hits": 0,
+      "misses": 0,
+      "evicted_bytes": 0,
+      "evicted_entries": 0,
+      "pinned": 0,
+      "max_bytes": null,
+      "free_floor_bytes": null,
+      "retention_days": null
+     },
+     "status": "completed"
+    }
+   ],
+   "aggregate": {
+    "metrics": {
+     "cache_bytes": {
+      "median": 85746718.0,
+      "min": 85746717.0,
+      "max": 85746719.0,
+      "n": 3
+     },
+     "cache_hits": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 3
+     },
+     "cache_misses": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 3
+     },
+     "regenerated_dependencies": {
+      "median": 2.0,
+      "min": 2.0,
+      "max": 2.0,
+      "n": 3
+     },
+     "wall_s_base": {
+      "median": 5.861,
+      "min": 5.86,
+      "max": 6.062,
+      "n": 3
+     },
+     "wall_s_changed": {
+      "median": 4.735,
+      "min": 4.73,
+      "max": 4.738,
+      "n": 3
+     }
+    },
+    "samples": 3
+   }
+  },
+  "B7": {
+   "name": "3 queued jobs concurrent",
+   "samples": [
+    {
+     "workload": "B7",
+     "sample": 1,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [],
+     "wall_s_total": 4.059,
+     "jobs": [
+      {
+       "i": 1,
+       "wall_s": 3.783
+      },
+      {
+       "i": 2,
+       "wall_s": 4.057
+      }
+     ],
+     "throughput_jobs_per_s": 0.4927,
+     "queue_delay_ms_max_by_lane": {
+      "cpu": 636.9,
+      "asr": 109.9,
+      "align": 0.0,
+      "llm": 0.0,
+      "tts": 0.0,
+      "render": 0.0,
+      "encoder": 0.0,
+      "io": 0.0
+     },
+     "peak_mem_bytes_process_only": null,
+     "completed": 2,
+     "status": "partial"
+    }
+   ],
+   "aggregate": {
+    "metrics": {
+     "throughput_jobs_per_s": {
+      "median": 0.493,
+      "min": 0.493,
+      "max": 0.493,
+      "n": 1
+     },
+     "wall_s_total": {
+      "median": 4.059,
+      "min": 4.059,
+      "max": 4.059,
+      "n": 1
+     }
+    },
+    "samples": 1
+   }
+  },
+  "B8": {
+   "name": "hardware vs software encode",
+   "samples": [
+    {
+     "workload": "B8",
+     "sample": 1,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [],
+     "modes": {
+      "software": {
+       "exists": true,
+       "bytes": 14936777,
+       "duration_s": 30.047,
+       "width": 1280,
+       "height": 720,
+       "video_codec": "h264",
+       "has_audio": true,
+       "bitrate_bps": 3976954,
+       "wall_s": 5.863
+      },
+      "auto": {
+       "exists": true,
+       "bytes": 14936777,
+       "duration_s": 30.047,
+       "width": 1280,
+       "height": 720,
+       "video_codec": "h264",
+       "has_audio": true,
+       "bitrate_bps": 3976954,
+       "wall_s": 1.497
+      }
+     },
+     "latency_ratio_hw_vs_sw": 0.255,
+     "fidelity_ok": true,
+     "status": "completed",
+     "cache": {
+      "bytes": 46501929,
+      "entries": 6,
+      "hits": 0,
+      "misses": 0,
+      "evicted_bytes": 0,
+      "evicted_entries": 0,
+      "pinned": 0,
+      "max_bytes": null,
+      "free_floor_bytes": null,
+      "retention_days": null
+     }
+    },
+    {
+     "workload": "B8",
+     "sample": 2,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [],
+     "modes": {
+      "software": {
+       "exists": true,
+       "bytes": 14936777,
+       "duration_s": 30.047,
+       "width": 1280,
+       "height": 720,
+       "video_codec": "h264",
+       "has_audio": true,
+       "bitrate_bps": 3976954,
+       "wall_s": 5.865
+      },
+      "auto": {
+       "exists": true,
+       "bytes": 14936777,
+       "duration_s": 30.047,
+       "width": 1280,
+       "height": 720,
+       "video_codec": "h264",
+       "has_audio": true,
+       "bitrate_bps": 3976954,
+       "wall_s": 1.517
+      }
+     },
+     "latency_ratio_hw_vs_sw": 0.259,
+     "fidelity_ok": true,
+     "status": "completed",
+     "cache": {
+      "bytes": 46501928,
+      "entries": 6,
+      "hits": 0,
+      "misses": 0,
+      "evicted_bytes": 0,
+      "evicted_entries": 0,
+      "pinned": 0,
+      "max_bytes": null,
+      "free_floor_bytes": null,
+      "retention_days": null
+     }
+    },
+    {
+     "workload": "B8",
+     "sample": 3,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [],
+     "modes": {
+      "software": {
+       "exists": true,
+       "bytes": 14936777,
+       "duration_s": 30.047,
+       "width": 1280,
+       "height": 720,
+       "video_codec": "h264",
+       "has_audio": true,
+       "bitrate_bps": 3976954,
+       "wall_s": 6.051
+      },
+      "auto": {
+       "exists": true,
+       "bytes": 14936777,
+       "duration_s": 30.047,
+       "width": 1280,
+       "height": 720,
+       "video_codec": "h264",
+       "has_audio": true,
+       "bitrate_bps": 3976954,
+       "wall_s": 1.499
+      }
+     },
+     "latency_ratio_hw_vs_sw": 0.248,
+     "fidelity_ok": true,
+     "status": "completed",
+     "cache": {
+      "bytes": 46501929,
+      "entries": 6,
+      "hits": 0,
+      "misses": 0,
+      "evicted_bytes": 0,
+      "evicted_entries": 0,
+      "pinned": 0,
+      "max_bytes": null,
+      "free_floor_bytes": null,
+      "retention_days": null
+     }
+    }
+   ],
+   "aggregate": {
+    "metrics": {
+     "cache_bytes": {
+      "median": 46501929.0,
+      "min": 46501928.0,
+      "max": 46501929.0,
+      "n": 3
+     },
+     "cache_hits": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 3
+     },
+     "cache_misses": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 3
+     },
+     "latency_ratio_hw_vs_sw": {
+      "median": 0.255,
+      "min": 0.248,
+      "max": 0.259,
+      "n": 3
+     }
+    },
+    "samples": 3
+   }
+  },
+  "B9": {
+   "name": "provider failure + resume",
+   "samples": [
+    {
+     "workload": "B9",
+     "sample": 1,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [],
+     "failure": "PipelineError: bench: injected provider failure (B9)",
+     "wall_s_fail": 0.981,
+     "stages_preserved_before_failure": [
+      "probe",
+      "transcribe",
+      "proxy",
+      "signals",
+      "scenes",
+      "candidates"
+     ],
+     "attempts_before_resume": 1,
+     "status": "completed",
+     "wall_s_resume": 4.727,
+     "attempts_after_resume": 2,
+     "cache": {
+      "bytes": 35692705,
+      "entries": 12,
+      "hits": 0,
+      "misses": 0,
+      "evicted_bytes": 0,
+      "evicted_entries": 0,
+      "pinned": 0,
+      "max_bytes": null,
+      "free_floor_bytes": null,
+      "retention_days": null
+     },
+     "recovery_wall_s_total": 5.708
+    },
+    {
+     "workload": "B9",
+     "sample": 2,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [],
+     "failure": "PipelineError: bench: injected provider failure (B9)",
+     "wall_s_fail": 0.942,
+     "stages_preserved_before_failure": [
+      "probe",
+      "transcribe",
+      "proxy",
+      "signals",
+      "scenes",
+      "candidates"
+     ],
+     "attempts_before_resume": 1,
+     "status": "completed",
+     "wall_s_resume": 4.65,
+     "attempts_after_resume": 2,
+     "cache": {
+      "bytes": 35692704,
+      "entries": 12,
+      "hits": 0,
+      "misses": 0,
+      "evicted_bytes": 0,
+      "evicted_entries": 0,
+      "pinned": 0,
+      "max_bytes": null,
+      "free_floor_bytes": null,
+      "retention_days": null
+     },
+     "recovery_wall_s_total": 5.592
+    },
+    {
+     "workload": "B9",
+     "sample": 3,
+     "backends": "stub (deterministic)",
+     "scheduler_limits": {
+      "cpu": 2,
+      "asr": 1,
+      "align": 1,
+      "llm": 2,
+      "tts": 1,
+      "render": 1,
+      "encoder": 2,
+      "io": 4
+     },
+     "notes": [],
+     "failure": "PipelineError: bench: injected provider failure (B9)",
+     "wall_s_fail": 0.962,
+     "stages_preserved_before_failure": [
+      "probe",
+      "transcribe",
+      "proxy",
+      "signals",
+      "scenes",
+      "candidates"
+     ],
+     "attempts_before_resume": 1,
+     "status": "completed",
+     "wall_s_resume": 4.681,
+     "attempts_after_resume": 2,
+     "cache": {
+      "bytes": 35692705,
+      "entries": 12,
+      "hits": 0,
+      "misses": 0,
+      "evicted_bytes": 0,
+      "evicted_entries": 0,
+      "pinned": 0,
+      "max_bytes": null,
+      "free_floor_bytes": null,
+      "retention_days": null
+     },
+     "recovery_wall_s_total": 5.643
+    }
+   ],
+   "aggregate": {
+    "metrics": {
+     "cache_bytes": {
+      "median": 35692705.0,
+      "min": 35692704.0,
+      "max": 35692705.0,
+      "n": 3
+     },
+     "cache_hits": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 3
+     },
+     "cache_misses": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 3
+     },
+     "wall_s_fail": {
+      "median": 0.962,
+      "min": 0.942,
+      "max": 0.981,
+      "n": 3
+     },
+     "wall_s_resume": {
+      "median": 4.681,
+      "min": 4.65,
+      "max": 4.727,
+      "n": 3
+     }
+    },
+    "samples": 3
+   }
+  }
+ }
+}

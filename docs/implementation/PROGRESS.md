@@ -32,7 +32,7 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 | RF-06 Resilient jobs + checkpoint recovery | P0 | DONE | jobs.py lifecycle contract + manifest v2 + bounded startup recovery + explicit CLI/web resume + draft preview gating; cancel-aware FFmpeg with bounded child cleanup; 27 new tests; suite 675 passed |
 | RF-07 Incremental scene render | P1 | DONE | per-clip part identity (position-independent) + probe-gated stream-copy concat with re-encode fallback + staged corruption repair at all three stages; motion path records full-composition fallback; 13 new tests; suite 688 passed |
 | RF-08 Hardware encoders + proxies | P1 | DONE | capability-probed encoder selection (NVENC/AMF/QSV candidates, CRF→cq/qp mapping, honest software fallback); wired config/pipeline/render/CLI/incremental; 22 unit + 3 real-FFmpeg integration tests; NVENC render passes output checks on this machine; suite 713 passed |
-| RF-09 Scheduler + retention | P1 | DONE | bounded per-class FIFO lanes (cpu/asr/align/llm/tts/render/encoder/io) with queue limits, cancel-aware waits, memory ceiling, labelled metrics; cache retention (size cap + free floor + age window, LRU eviction, pins, quarantine/bookkeeping never evicted) ON by default via owner env; wired config/pipeline/CLI (`rf cache [--dry-run]`); 26 unit + 2 integration tests; full suite 742 passed |
+| RF-09 Scheduler + retention | P1 | DONE | bounded per-class FIFO lanes (cpu/asr/align/llm/tts/render/encoder/io) with queue limits, cancel-aware waits, memory ceiling, labelled metrics; cache retention (size cap + free floor + age window, LRU eviction, pins, quarantine/bookkeeping never evicted) ON by default via owner env; wired config/pipeline/CLI (`reelforge cache [--dry-run]`); 26 unit + 2 integration tests; full suite 742 passed |
 | RF-10 Benchmarks | P1 | DONE | `reelforge/bench.py` (B1–B9 workloads, isolated cold/warm cache roots, machine report, JSON/CSV/MD writers, `stage_times` in job manifests); CLI `reelforge bench --workloads --samples --out --label [--live]`; 15 unit + 1 integration test; baseline recorded 2026-12-19 (docs/implementation/benchmarks/baseline-2026-12-19/); suite 785 passed |
 | RF-11 Multi-provider config/routing | P1 | DONE | provider roles + per-provider concurrency permits; circuit breaker (closed/open/half-open, threshold 3, cooldown 60s, single-flight probes); owner-configurable `providers` list in llm.json; conservative defaults (primary_only, cloud fallback explicit-only via `REELFORGE_ALLOW_CLOUD_FALLBACK`); sanitized origins/attempt records in job manifests (`llm_attempts`, bounded 20); doctor reports origins+roles; 24 routing tests + updated discovery test; suite 785 passed. Endpoint probe 2026-12-19: primary `192.168.68.100:8080/v1` reachable (model `qwen4-35b-a3b-gsq-rco-iq3_xxs`, 131072 ctx); secondary `100.91.60.109:8080` UNREACHABLE; Ming `192.168.68.102:8765` UNREACHABLE from this machine — production code carries no hardcoded addresses (owner config only) |
 | RF-12 Structured responses + recovery | P1 | DONE | `LLMRecoveryError` typed reasons (attempts/wall-time/budget/cancelled); HTTPError caught BEFORE URLError — 4xx/5xx now definitive (bounded same-provider retry w/ backoff+jitter for 408/425/429/5xx only), never a failover candidate; ambiguous mid-body failures never replayed; structured `response_format` only when provider declares `capabilities.structured_output`; wall-time deadline + cancel_event between attempts; token-budget ceiling typed; `stage_identity()` cache digests (private, validated-complete-only, corrupt→regenerate); 20 recovery tests; suite 805 passed. See rf12-design.md §4 for deferred items (mid-stream cancel, director cache adoption) |
@@ -42,9 +42,9 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 | RF-16 Technical QA + artifact gate | P1 | DONE | report contract v2 (additive): every check carries check_id/applicability/required/measurement/timestamp; new `unverified` status — a required check that could not be measured never counts as pass; new `caption_bounds` gate (cues inside final timeline [0, duration], no empty cues, UNVERIFIED without bounds); `fps` check vs source cadence; pipeline `_qa_gate` refuses missing/zero-byte output BEFORE measuring (artifact_state=missing) and records approved/rendered_unapproved on the manifest; dry-run records media QA as plan-only/not-applicable, never fabricated; 19 unit + 3 real-FFmpeg integration tests + plan-only manifest assertions; suite 934 passed. Text overflow/safe-zone and missing-overlay detection recorded not-implemented (no reliable measurement — not faked) |
 | RF-17 Maintainability + contracts + static tooling | P1 | DONE | ruff gate (E,F,W,I,UP,B; line-length 110; py310): 288→0 violations via ~200 safe auto-fixes + manual wraps (E501 help strings/LLM calls, zip strict=, B904 from, B023 closure, F841, E741, B007, E731); focused mypy over the 34 already-clean modules wired into CI (repo-wide deferred with punch list in rf17-design.md); `_job_llm` consolidation of duplicated LLM-client construction; `.env.example` documents the ~62 env vars; README stale claims corrected ("sub-millisecond captions"/"exact boundaries" → measured ~30 ms, recorded per word); CLI line budget 320→360 (honest growth); suite 934 passed; commit 023910e |
 | RF-18 Security + privacy audit | P0 | DONE | audited against code, not docs: loopback-only API verified (desktop.py:394, uvicorn 127.0.0.1; NO LAN mode exists/offered — documented in README); NEW Host/Origin middleware (DNS-rebinding + cross-origin CSRF guard, testserver exempt — unforgable from browsers); NEW preview-manifest containment (doctored output path outside job dir → not adopted, preview 404); NEW log credential redaction in `_emit` (Bearer/prefixed keys/kv assignments → masked in file+console+progress sinks); supply-chain audit via new `scripts/audit_lock.py` (OSV API, full lock incl. optional extras; pip-audit dead-ends recorded): 116 vulns in 4 packages → remediated semver 3.1.0→3.2.2 (ReDoS HIGH) + filelock 4.2.5→4.7.0 (py≥3.11); residuals documented with exact reasons: torch 2.8.0 (9 advisories incl. RCE HIGH, our own override pins the whisperx-compatible trio, optional asr/align extras only — absent from CI/web/desktop, fix=torch 2.10.0, owner decision), filelock 4.1.0 + pillow 12.3.0 (py<3.11 pins, no fixed release exists for that interpreter line, unreachable on CI 3.12/dev 3.13.14/shipped installer); RF-16 stale-artifact ledger item closed with reason (job isolation + registry-only preview + containment bound the exposure); README "Where your data lives" section; 12 new tests; suite 946 passed |
-| RF-19 Offline mode + prerequisites | P1 | DONE | new `engine/network.py`: 3 operating modes (strict-offline / approved-lan / explicit external) with `REELFORGE_NETWORK_MODE` pin (invalid pin RAISES — never silently defaults), DNS-free endpoint classification (hostnames fail open to external), `gate_blocks` single predicate; runtime-download inventory in `doctor.preflight()` (ASR blocking; align/diarize/YOLO/hyperframes warnings with exact remediation); fail-closed gates before expensive stages in transcribe/alignment/diarization/motion/reframe (unprovisioned → typed PipelineError + `hf download` remedy, never unapproved fallback); loopback-only endpoint probes outside external mode; job manifest records `network_mode` (provenance); new `rf preflight` CLI (exit 0/1, --json); 37 new tests incl. socket-level deny-guard strict-offline end-to-end run (valid output, zero non-loopback egress) + approved-LAN loopback stub + external refused+recorded; suite 985 passed, ruff clean |
+| RF-19 Offline mode + prerequisites | P1 | DONE | new `engine/network.py`: 3 operating modes (strict-offline / approved-lan / explicit external) with `REELFORGE_NETWORK_MODE` pin (invalid pin RAISES — never silently defaults), DNS-free endpoint classification (hostnames fail open to external), `gate_blocks` single predicate; runtime-download inventory in `doctor.preflight()` (ASR blocking; align/diarize/YOLO/hyperframes warnings with exact remediation); fail-closed gates before expensive stages in transcribe/alignment/diarization/motion/reframe (unprovisioned → typed PipelineError + `hf download` remedy, never unapproved fallback); loopback-only endpoint probes outside external mode; job manifest records `network_mode` (provenance); new `reelforge preflight` CLI (exit 0/1, --json); 37 new tests incl. socket-level deny-guard strict-offline end-to-end run (valid output, zero non-loopback egress) + approved-LAN loopback stub + external refused+recorded; suite 985 passed, ruff clean |
 | RF-20 Release gate + packaging qualification | P0 | DONE (development candidate) | new `scripts/release_gate.py` + report `docs/implementation/release-gate-2026-12-19.md`: 13 gates, **8 PASS / 5 BLOCKED / 0 FAIL**, verdict "development candidate — NOT release-qualified" (spec's own rule for unverified gates). PASS: clean wheel+sdist build, SHA-256 sidecars (independently re-verified), stamp/build identity, FFmpeg 9.0.2 + libass, contents audit, minimal/full profile matrix, **frozen desktop runtime smoke** (bundle built, startup + /health + /api/options + /api/doctor validated on the packaged binary), licensing review. BLOCKED (owner/environment): Inno Setup installer, disposable install/upgrade/uninstall, macOS/Linux artifacts (target-OS rule), CI green (ci.yml needs PR/dispatch), signing (no credentials). **Found + fixed real bug**: sdist shipped `.venv312/` (2,342 entries, 31.8 MB) — `.gitignore` now `.venv*/`, sdist rebuilt at 1.8 MB |
-| RF-21 Final verification + docs + handoff | P2 | PENDING | |
+| RF-21 Final verification + docs + handoff | P2 | DONE | full-diff review vs baseline (21 commits, 141 files, +21972/−984; secret/bin/workdir scan clean); final suite re-run **985 passed, 3 skipped** (one load-flake observed once, passes on rerun — recorded); final benchmarks B1–B9 comparable to baseline (B1 5.316s vs 5.321s; B5 1.566s vs 1.551s; B8 0.255 vs 0.246); B3/B4 motion BLOCKED by RF-19 hyperframes gate (honest); CLI-name docs corrected (`rf` alias never existed → `reelforge`); `docs/implementation/HANDOFF.md`: implementation summary, limitations, prioritized blockers, release disposition (**development candidate — NOT release-qualified**), rollback instructions, private-evidence locations, owner test steps + LLM/Ming config; nothing merged/published/signed/installed |
 
 ## Evidence conventions
 
@@ -364,7 +364,7 @@ lock ordering, exhaustion behaviour, retention, metrics, config, wiring map, tes
   render/io call sites), `_apply_scheduler_policy` at job start (run_short/run_longform/
   render_from_edl), `_retention_sweep` before jobs, resource stats recorded in job
   detail at completion (`_finish` + run_motion).
-- CLI: `rf cache [--dry-run]` prints `cache.stats()` then the sweep preview/result.
+- CLI: `reelforge cache [--dry-run]` prints `cache.stats()` then the sweep preview/result.
 - Tests: `tests/unit/test_scheduler.py` (14: lane serialization, FIFO order, cancel,
   timeout, queue-full, release-on-exception, independent lanes, memory ceiling,
   metrics, singleton + idempotency), `tests/unit/test_cache_retention.py` (12: usage,
@@ -1012,7 +1012,7 @@ mode; approved-LAN loopback/LAN stub endpoints work as configured.
 
 **Inventory + preflight**: `doctor.preflight()` lists every runtime download
 with provision status and remediation (ASR blocking; align/diarize/YOLO/
-hyperframes warnings) and classifies configured endpoints. `rf preflight`
+hyperframes warnings) and classifies configured endpoints. `reelforge preflight`
 CLI exits 1 when anything blocking is missing — printed before any synthesis;
 the run-time gates enforce the same policy, so a job cannot skip the CLI.
 
@@ -1073,3 +1073,34 @@ Owner-unresolved licensing: ultralytics AGPL-3.0 redistribution; pyannote
 gated-weights (research/non-commercial) license. Neither bundled by default;
 both need owner sign-off before any public redistribution. Nothing published,
 nothing signed, no tag cut.
+
+## RF-21 — Final verification, docs & handoff — DONE
+
+Handoff: `docs/implementation/HANDOFF.md`. Final commit `afa9b6b` (RF-20) +
+this doc commit; range `46904e6c..HEAD` = 21 task commits, 141 files,
++21,972/−984.
+
+**Diff review**: every task covered; no unrelated GUI redesign; backward
+compat documented (additive env vars, forward-only cache v2 with v1
+quarantine, additive manifest fields); secret/bin/workdir/private-media diff
+scan clean (exit-empty).
+
+**Final verification on the integrated revision** (Windows x64, Python
+3.13.14, FFmpeg 9.0.2): `uv run pytest -q` → **985 passed, 3 skipped** exit 0;
+`uv run ruff check reelforge tests` → clean; release gate 8 PASS / 5 BLOCKED /
+0 FAIL; benchmarks `docs/implementation/benchmarks/final-2026-12-19/` B1–B9
+comparable to baseline (B1 5.316s vs 5.321s, B5 warm 1.566s vs 1.551s, B8
+hw/sw 0.255 vs 0.246). B3/B4 motion workloads BLOCKED by the RF-19
+hyperframes provisioning gate — honest, disclosed in the report. One
+load-flake observed once (`test_two_concurrent_jobs_respect_asr_lane_and_share_cache`,
+passed in isolation + rerun) — recorded, not hidden.
+
+**Docs consistency**: README/CHANGELOG/ledger/design docs/`.env.example`
+updated; the non-existent `rf` CLI alias was corrected to `reelforge`
+throughout (RF-21 found the docs contradicting runtime — fixed).
+
+**Disposition**: development candidate — NOT release-qualified. Blockers
+prioritized in HANDOFF §3 (CI trigger, disposable install/upgrade/uninstall,
+ISCC installer, macOS/Linux target-OS builds, licensing sign-off). Rollback
+instructions in HANDOFF §5. Nothing merged, published, tagged, signed, or
+installed; owner installation untouched. Awaiting owner review.

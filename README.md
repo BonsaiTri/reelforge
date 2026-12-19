@@ -133,7 +133,7 @@ Specifying `reelforge motion --dry-run` still plans over the configured LLM, the
 skips TTS, render, and QA. A full Motion run requires audio bytes (the native
 Ming path-only mode is not usable on Windows), Node/HyperFrames with
 Chromium, and may download npm packages or CDN assets; the first ASR call can
-fetch the model. RF-19 adds operating modes: run `rf preflight` to see the
+fetch the model. RF-19 adds operating modes: run `reelforge preflight` to see the
 provisioning inventory, and `REELFORGE_NETWORK_MODE=strict-offline` refuses
 any unprovisioned fetch (exact remedy printed) instead of downloading.
 

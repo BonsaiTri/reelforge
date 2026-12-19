@@ -11,7 +11,7 @@ provisioning".
 | Operating modes (strict offline / approved LAN / explicit external) | `reelforge/engine/network.py`: `NetworkMode` enum + `resolve_mode()` + `current_mode()`. Pin `REELFORGE_NETWORK_MODE` (aliases accepted, invalid value **raises** — never silently defaults); otherwise derived from configured endpoints + `allow_cloud_fallback` + asset-fetch flag. |
 | Inventory runtime downloads | `doctor.preflight()["downloads"]`: ASR model (blocking), alignment model (warning), diarization model (warning), YOLO weights (warning), hyperframes npm (warning). Each entry: id, purpose, provision check, remediation text. |
 | Verify dependencies provisioned in designated offline cache | `hf_model_provisioned(model_id, hf_cache)` scans `models--{id with / → --}/snapshots/`; cache root = `REELFORGE_HF_CACHE` or default (`config.default_hf_cache()`). |
-| Fail preflight with exact remedy before expensive synthesis | `rf preflight` CLI (exit 0/1, `--json`); pipeline gates raise `PipelineError` with the remediation string before the expensive stage runs (transcription/alignment/ASR). |
+| Fail preflight with exact remedy before expensive synthesis | `reelforge preflight` CLI (exit 0/1, `--json`); pipeline gates raise `PipelineError` with the remediation string before the expensive stage runs (transcription/alignment/ASR). |
 | Network-denied integration tests + approved-LAN stubs | `tests/integration/test_offline_run.py`: socket-level deny guard (conftest) records every attempt; strict-offline end-to-end run with stub LLM/transcriber → valid MP4, zero non-loopback egress; approved-LAN loopback stub server works; external attempt refused AND recorded. |
 | Record external/loopback behavior, provenance, mode | Job manifest now carries `network_mode` (`pipeline._state()`); doctor report carries `network_mode` + classified endpoints; egress attempts recorded in test guard; HF cache location recorded in preflight. |
 
@@ -42,7 +42,7 @@ mode.
 
 ## 4. Preflight CLI
 
-`rf preflight [--json]` → `doctor.preflight()`:
+`reelforge preflight [--json]` → `doctor.preflight()`:
 ```
 mode: strict-offline (pinned)
 downloads:
