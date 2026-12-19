@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import signal
+import shutil
 import threading
 import sys
 import time
@@ -1110,14 +1111,33 @@ def run_motion(
                 _ref_bytes: bytes | None = None
                 if vo_ref is not None and _use_ming_local:
                     _ref_bytes = Path(vo_ref).read_bytes()
+                _backend_name = "ming-local" if _use_ming_local else "windows-sapi" if _use_windows else "ming-tts"
+                if _use_ming_local:
+                    _settings_fp = tts.settings.fingerprint()
+                elif _use_windows:
+                    _settings_fp = "windows-sapi-default"
+                else:
+                    _settings_fp = tts_settings.fingerprint()
+                _ref_sha256 = hashlib.sha256(_ref_bytes).hexdigest() if _ref_bytes else None
+                tts_cache = Cache(work)
                 for i, s in enumerate(script.scenes):
                     cancel.check()
                     wav = job_dir / f"scene-{i:02d}.wav"
                     log(f"voice scene {i + 1}/{len(script.scenes)} ({len(s.text)} chars)")
-                    if _use_ming_local:
-                        tts.synthesize(s.text, wav, reference=_ref_bytes, ref_text=ref_text)
+                    _params = {"backend": _backend_name, "text": s.text, "settings": _settings_fp, "ref_sha256": _ref_sha256, "ref_text": ref_text or ""}
+                    _entry = tts_cache.dir_for("motion-tts", _params) / "scene.wav"
+                    if Cache.hit(_entry):
+                        shutil.copyfile(_entry, wav)
+                        log(f"voice scene {i + 1}: cache hit")
                     else:
-                        tts.synthesize(s.text, wav)
+                        if _use_ming_local:
+                            tts.synthesize(s.text, wav, reference=_ref_bytes, ref_text=ref_text)
+                        else:
+                            tts.synthesize(s.text, wav)
+                        try:
+                            tts_cache.write_atomic(_entry, wav.read_bytes())
+                        except OSError as exc:
+                            log(f"voice scene {i + 1}: cache store failed ({exc})")
                     dur = tts_mod.wav_duration(wav)
                     s.duration = dur + (
                         motion.OUTRO_TAIL_SECONDS

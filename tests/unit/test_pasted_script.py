@@ -237,3 +237,54 @@ def test_script_from_text_drops_dollar_prompt():
     joined = " ".join(s.text for s in script_from_text(text).scenes)
     assert "apt-get" not in joined
     assert "Install it now" in joined
+
+
+def test_run_motion_tts_cache_hits_on_rerun(tmp_path):
+    from reelforge.pipeline import run_motion
+
+    script_text = "First scene narration. Second scene narration here."
+    call_count = 0
+
+    def fake_synthesize(self, text, out):
+        nonlocal call_count
+        call_count += 1
+        _make_wav(Path(out), duration_s=0.5)
+
+    with patch("reelforge.pipeline.motion.prerequisites", return_value=(True, "ok")), \
+         patch("reelforge.engine.windows_voice.WindowsVoiceSynthesizer.synthesize",
+               new=fake_synthesize), \
+         patch("reelforge.pipeline.motion.render_video"), \
+         patch("reelforge.pipeline.motion.assemble_narration"), \
+         patch("reelforge.pipeline.motion.mux"):
+        _, job1 = run_motion(
+            "", tmp_path / "out1.mp4",
+            script_text=script_text,
+            voice_backend="windows",
+            dry_run=False,
+            work_dir=tmp_path / "work",
+            run_qa=False,
+            quiet=True,
+        )
+        _, job2 = run_motion(
+            "", tmp_path / "out2.mp4",
+            script_text=script_text,
+            voice_backend="windows",
+            dry_run=False,
+            work_dir=tmp_path / "work",
+            run_qa=False,
+            quiet=True,
+        )
+
+    assert job1.status == "completed"
+    assert job2.status == "completed"
+
+    script_json = json.loads((job1.job_dir / "script.json").read_text())
+    n_scenes = len(script_json["scenes"])
+    assert call_count == n_scenes
+
+    for i in range(n_scenes):
+        wav_path = job2.job_dir / f"scene-{i:02d}.wav"
+        assert wav_path.exists()
+        with wave.open(str(wav_path), "r") as w:
+            dur = w.getnframes() / w.getframerate()
+        assert abs(dur - 0.5) < 0.05
