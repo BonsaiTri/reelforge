@@ -496,6 +496,8 @@ def report(work_dir: Path | None = None) -> dict:
             "missing": _blocking,
             "degraded": [k for k in _wf_keys if _status_map.get(k) == DEGRADED],
         }
+    from .engine import network as _net
+
     return {
         "ready": not blocking,
         "python": sys.version.split()[0],
@@ -505,8 +507,119 @@ def report(work_dir: Path | None = None) -> dict:
         "blocking": [c.key for c in blocking],
         "build": get_build_info(),
         "workflows": workflows,
+        "network_mode": _net.current_mode().value,
     }
 
+
+
+def preflight(work_dir: Path | None = None) -> dict:
+    """RF-19: mode-aware readiness gate — what a run needs BEFORE synthesis.
+
+    Combines the doctor report with the runtime-download inventory. In
+    strict-offline / approved-lan mode every unprovisioned first-use download
+    that the pipeline would hit is a BLOCKING gap (the run would otherwise
+    fail at synthesis/render time); in external mode the inventory is
+    informational. ffmpeg/ffprobe/asr stay blocking per the doctor report.
+    """
+    from . import config as _cfg
+    from .engine import network as _net
+
+    data = report(work_dir)
+    mode = _net.current_mode()
+    hf_cache = str(_cfg.default_hf_cache())
+
+    items: list[dict] = []
+
+    def _item(key: str, what: str, provisioned: bool, remedy: str, *, blocking: bool) -> None:
+        blocked = blocking and _net.gate_blocks(mode, provisioned)
+        items.append({
+            "key": key, "what": what, "provisioned": bool(provisioned),
+            "blocked": blocked, "remedy": remedy if not provisioned else "",
+        })
+
+    # ASR weights — core to every forge run (transcription), so blocking.
+    _item("asr-model",
+          f"ASR model {_cfg.DEFAULT_ASR_MODEL}",
+          _hf_model_present(_cfg.DEFAULT_ASR_MODEL),
+          f"provision while online: `hf download {_cfg.DEFAULT_ASR_MODEL} --cache-dir {hf_cache}` "
+          f"(or set REELFORGE_HF_CACHE to a provisioned cache)",
+          blocking=True)
+    # Alignment weights — degrade to ASR timestamps when absent, so warning.
+    _item("align-model",
+          "forced-alignment model facebook/wav2vec2-base-960h",
+          _hf_model_present("facebook/wav2vec2-base-960h"),
+          "provision while online: `hf download facebook/wav2vec2-base-960h --cache-dir "
+          f"{hf_cache}` (absent = timestamps come from ASR, not fatal)",
+          blocking=False)
+    # Diarization — opt-in, gated model, warning.
+    _item("diarize-model",
+          "pyannote speaker-diarization-3.1 (gated)",
+          _hf_model_present("pyannote/speaker-diarization-3.1"),
+          "accept the license on huggingface.co, set HF_TOKEN, provision while online "
+          "(opt-in feature — absent = no speaker turns)",
+          blocking=False)
+    # YOLO reframe weights — degrade to static centre crop, warning.
+    from .engine import reframe as _reframe
+
+    weights = _reframe.default_weights_path()
+    _item("yolo-weights",
+          f"YOLO reframe weights ({_reframe.DEFAULT_WEIGHTS_FILENAME}, ~6 MB)",
+          Path(weights).is_file(),
+          f"download {_reframe.YOLO_WEIGHTS_URL} to {weights} while online, or run once "
+          "with REELFORGE_NETWORK_MODE=external (absent = static centre crop)",
+          blocking=False)
+    # HyperFrames npm package — needed only for motion renders, warning.
+    from .engine import motion as _motion
+
+    _item("hyperframes",
+          "HyperFrames npm package (motion render)",
+          _motion._hyperframes_provisioned(),
+          "provision once while online: `npx --yes hyperframes --version` (absent = motion "
+          "render unavailable; ASS captions still work)",
+          blocking=False)
+
+    endpoints = {k: _net.classify_endpoint(v) for k, v in _net.configured_endpoints().items()}
+
+    extra_blocking = list(data["blocking"]) + [i["key"] for i in items if i["blocked"]]
+    return {
+        "mode": mode.value,
+        "mode_pinned": bool(os.environ.get(_net.MODE_ENV, "").strip()),
+        "downloads": items,
+        "endpoints": endpoints,
+        "doctor": data,
+        "blocking": sorted(set(extra_blocking)),
+        "ready": not extra_blocking,
+    }
+
+
+def format_preflight(data: dict) -> str:
+    """Human-readable `reelforge preflight` output (ASCII only)."""
+    lines = [
+        f"ReelForge preflight - network mode: {data['mode']}"
+        + ("  [pinned]" if data["mode_pinned"] else "  [derived from current settings]"),
+        "",
+        "Runtime downloads (only external mode may fetch; everything else must be provisioned):",
+    ]
+    icon = {True: "OK  ", False: "MISS"}
+    for i in data["downloads"]:
+        mark = icon[i["provisioned"]]
+        flag = "  [BLOCKS RUN IN THIS MODE]" if i["blocked"] else ""
+        lines.append(f" [{mark}] {i['what']}{flag}")
+        if not i["provisioned"]:
+            lines.append(f"     -> {i['remedy']}")
+    lines.append("")
+    lines.append("Configured endpoints (classified without DNS):")
+    for name, kind in data["endpoints"].items():
+        lines.append(f" - {name}: {kind}")
+    lines.append("")
+    doc = data["doctor"]
+    if doc["blocking"]:
+        lines.append(f"Doctor blocking checks: {', '.join(doc['blocking'])}")
+    if data["ready"]:
+        lines.append("READY - no blocking gaps for this network mode.")
+    else:
+        lines.append(f"NOT READY - blocking: {', '.join(data['blocking'])}")
+    return "\n".join(lines)
 
 
 def format_report(data: dict) -> str:

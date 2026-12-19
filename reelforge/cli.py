@@ -306,6 +306,11 @@ def build_parser() -> argparse.ArgumentParser:
     sd.add_argument("--json", action="store_true")
     sd.set_defaults(func="cmd_doctor")
 
+    spf = sub.add_parser("preflight",
+                         help="mode-aware readiness gate: what a run needs before synthesis/render (RF-19)")
+    spf.add_argument("--json", action="store_true", help="machine-readable output")
+    spf.set_defaults(func="cmd_preflight")
+
     scf = sub.add_parser("config", help="show or edit persistent user settings")
     scf.add_argument("action", choices=("show", "set", "unset"))
     scf.add_argument("key", nargs="?")

@@ -134,6 +134,16 @@ def _job_llm(settings: FeatureSettings, llm_url: str | None) -> LLM:
     )
 
 
+def _network_mode() -> str:
+    """RF-19: record the effective network mode on the job manifest.
+
+    No network call — mode resolution reads settings and environment only.
+    """
+    from .engine import network as _net
+
+    return _net.current_mode().value
+
+
 class _BridgedEvent(threading.Event):
     """An Event that also reports an external cancel source (web jobs).
 
@@ -293,6 +303,7 @@ class Job:
             "job_id": self.job_dir.name,
             "session": self.session,
             "mode": self.mode,
+            "network_mode": _network_mode(),
             "status": self.status,
             "source": self.source,
             "output": self.output,

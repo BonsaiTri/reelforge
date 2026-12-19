@@ -75,6 +75,17 @@ def ensure_weights(log=None) -> Path:
     dest = default_weights_path()
     if dest.is_file():
         return dest
+    # RF-19: first-use downloads are external-only. In strict-offline / LAN
+    # mode refuse with the exact remedy instead of silently fetching (~6 MB
+    # from github.com) or silently degrading without explanation.
+    from . import network
+
+    mode = network.current_mode()
+    if network.gate_blocks(mode, provisioned=False):
+        raise ReframeError(network.provisioning_remediation(
+            f"YOLO detection weights ({DEFAULT_WEIGHTS_FILENAME})", dest,
+            f"download {YOLO_WEIGHTS_URL} to {dest}, or run once with "
+            f"REELFORGE_NETWORK_MODE=external to fetch them automatically"))
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".part")
     if log:

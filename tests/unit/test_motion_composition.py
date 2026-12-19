@@ -136,8 +136,12 @@ def test_pick_palette_deterministic():
 
 
 def test_prerequisites_cached(monkeypatch):
-    motion_engine._reset_prerequisites_cache()
+    from reelforge.engine import network
 
+    motion_engine._reset_prerequisites_cache()
+    # RF-19: the npx probe only runs in external mode; pin that so this test
+    # keeps exercising the cache, not the offline gate.
+    monkeypatch.setattr(network, "current_mode", lambda: network.NetworkMode.EXTERNAL)
     monkeypatch.setattr("reelforge.engine.motion._npx", lambda: "C:/fake/npx.CMD")
 
     counter = {"calls": 0}
@@ -155,3 +159,39 @@ def test_prerequisites_cached(monkeypatch):
     assert counter["calls"] == 1
     assert r1 == (True, "hyperframes 0.10.49 via C:/fake/npx.CMD")
     assert r2 == r1
+
+
+def test_prerequisites_offline_gate_no_npx(monkeypatch):
+    """RF-19: outside external mode the npx fetch is refused unless provisioned."""
+    from reelforge.engine import network
+
+    motion_engine._reset_prerequisites_cache()
+    monkeypatch.setattr(network, "current_mode", lambda: network.NetworkMode.STRICT_OFFLINE)
+    monkeypatch.setattr(motion_engine, "_hyperframes_provisioned", lambda: False)
+    monkeypatch.setattr("reelforge.engine.motion._npx", lambda: "C:/fake/npx.CMD")
+
+    def _explode(*a, **k):
+        raise AssertionError("npx must not be probed outside external mode")
+
+    monkeypatch.setattr(motion_engine.subprocess, "run", _explode)
+    ok, detail = motion_engine.prerequisites()
+    assert ok is False
+    assert "not provisioned" in detail
+
+
+def test_prerequisites_offline_gate_provisioned(monkeypatch):
+    """RF-19: provisioned hyperframes is usable without any network."""
+    from reelforge.engine import network
+
+    motion_engine._reset_prerequisites_cache()
+    monkeypatch.setattr(network, "current_mode", lambda: network.NetworkMode.APPROVED_LAN)
+    monkeypatch.setattr(motion_engine, "_hyperframes_provisioned", lambda: True)
+    monkeypatch.setattr("reelforge.engine.motion._npx", lambda: "C:/fake/npx.CMD")
+
+    def _explode(*a, **k):
+        raise AssertionError("provisioned path must not invoke npx")
+
+    monkeypatch.setattr(motion_engine.subprocess, "run", _explode)
+    ok, detail = motion_engine.prerequisites()
+    assert ok is True
+    assert "provisioned locally" in detail

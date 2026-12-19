@@ -42,7 +42,7 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 | RF-16 Technical QA + artifact gate | P1 | DONE | report contract v2 (additive): every check carries check_id/applicability/required/measurement/timestamp; new `unverified` status — a required check that could not be measured never counts as pass; new `caption_bounds` gate (cues inside final timeline [0, duration], no empty cues, UNVERIFIED without bounds); `fps` check vs source cadence; pipeline `_qa_gate` refuses missing/zero-byte output BEFORE measuring (artifact_state=missing) and records approved/rendered_unapproved on the manifest; dry-run records media QA as plan-only/not-applicable, never fabricated; 19 unit + 3 real-FFmpeg integration tests + plan-only manifest assertions; suite 934 passed. Text overflow/safe-zone and missing-overlay detection recorded not-implemented (no reliable measurement — not faked) |
 | RF-17 Maintainability + contracts + static tooling | P1 | DONE | ruff gate (E,F,W,I,UP,B; line-length 110; py310): 288→0 violations via ~200 safe auto-fixes + manual wraps (E501 help strings/LLM calls, zip strict=, B904 from, B023 closure, F841, E741, B007, E731); focused mypy over the 34 already-clean modules wired into CI (repo-wide deferred with punch list in rf17-design.md); `_job_llm` consolidation of duplicated LLM-client construction; `.env.example` documents the ~62 env vars; README stale claims corrected ("sub-millisecond captions"/"exact boundaries" → measured ~30 ms, recorded per word); CLI line budget 320→360 (honest growth); suite 934 passed; commit 023910e |
 | RF-18 Security + privacy audit | P0 | DONE | audited against code, not docs: loopback-only API verified (desktop.py:394, uvicorn 127.0.0.1; NO LAN mode exists/offered — documented in README); NEW Host/Origin middleware (DNS-rebinding + cross-origin CSRF guard, testserver exempt — unforgable from browsers); NEW preview-manifest containment (doctored output path outside job dir → not adopted, preview 404); NEW log credential redaction in `_emit` (Bearer/prefixed keys/kv assignments → masked in file+console+progress sinks); supply-chain audit via new `scripts/audit_lock.py` (OSV API, full lock incl. optional extras; pip-audit dead-ends recorded): 116 vulns in 4 packages → remediated semver 3.1.0→3.2.2 (ReDoS HIGH) + filelock 4.2.5→4.7.0 (py≥3.11); residuals documented with exact reasons: torch 2.8.0 (9 advisories incl. RCE HIGH, our own override pins the whisperx-compatible trio, optional asr/align extras only — absent from CI/web/desktop, fix=torch 2.10.0, owner decision), filelock 4.1.0 + pillow 12.3.0 (py<3.11 pins, no fixed release exists for that interpreter line, unreachable on CI 3.12/dev 3.13.14/shipped installer); RF-16 stale-artifact ledger item closed with reason (job isolation + registry-only preview + containment bound the exposure); README "Where your data lives" section; 12 new tests; suite 946 passed |
-| RF-19 Offline mode + prerequisites | P1 | PENDING | |
+| RF-19 Offline mode + prerequisites | P1 | DONE | new `engine/network.py`: 3 operating modes (strict-offline / approved-lan / explicit external) with `REELFORGE_NETWORK_MODE` pin (invalid pin RAISES — never silently defaults), DNS-free endpoint classification (hostnames fail open to external), `gate_blocks` single predicate; runtime-download inventory in `doctor.preflight()` (ASR blocking; align/diarize/YOLO/hyperframes warnings with exact remediation); fail-closed gates before expensive stages in transcribe/alignment/diarization/motion/reframe (unprovisioned → typed PipelineError + `hf download` remedy, never unapproved fallback); loopback-only endpoint probes outside external mode; job manifest records `network_mode` (provenance); new `rf preflight` CLI (exit 0/1, --json); 37 new tests incl. socket-level deny-guard strict-offline end-to-end run (valid output, zero non-loopback egress) + approved-LAN loopback stub + external refused+recorded; suite 985 passed, ruff clean |
 | RF-20 Release gate + packaging qualification | P0 | PENDING | |
 | RF-21 Final verification + docs + handoff | P2 | PENDING | |
 
@@ -988,3 +988,51 @@ containment (`tests/test_web_resume.py::test_manifest_output_outside_work_dir_is
 **946 passed, 3 skipped** (91 s) in the CI-matching lean environment
 (`uv sync --extra web --extra dev` — a bare `uv sync` drops the optional
 extras; recorded as an environment gotcha).
+
+## RF-19 — Offline mode & prerequisites — DONE (2026-12-19)
+
+Design: `docs/implementation/rf19-design.md`.
+
+**Modes** (`engine/network.py`): `STRICT_OFFLINE` / `APPROVED_LAN` / `EXTERNAL`.
+Pin `REELFORGE_NETWORK_MODE` (aliases; invalid value **raises** — a typo must
+never silently downgrade to a more permissive mode). Unpinned: derived from
+configured endpoints + `allow_cloud_fallback` + asset-fetch flag.
+Classification is DNS-free by design — resolving a hostname is itself egress,
+so bare hostnames fail open to EXTERNAL. Loopback = 127.0.0.0/8, ::1,
+localhost; LAN = RFC1918 + CGNAT 100.64.0.0/10; everything else EXTERNAL.
+
+**Gates** (single predicate `gate_blocks(mode, provisioned)`, fail closed,
+typed `PipelineError` with exact `hf download` / provisioning remedy, raised
+before the expensive stage): transcribe (ASR model), alignment
+(wav2vec2-base-960h), diarization (pyannote speaker-diarization-3.1), motion
+(hyperframes npm — `npx --yes hyperframes` is external egress; provisioned
+global/npx-cache install is usable offline), reframe (YOLO weights). Endpoint
+probes (doctor check_llm/check_tts) only contact loopback outside external
+mode; approved-LAN loopback/LAN stub endpoints work as configured.
+
+**Inventory + preflight**: `doctor.preflight()` lists every runtime download
+with provision status and remediation (ASR blocking; align/diarize/YOLO/
+hyperframes warnings) and classifies configured endpoints. `rf preflight`
+CLI exits 1 when anything blocking is missing — printed before any synthesis;
+the run-time gates enforce the same policy, so a job cannot skip the CLI.
+
+**Provenance**: job manifest now carries `network_mode` (additive field; old
+manifests still readable); doctor report carries mode + classified endpoints;
+HF cache root = `REELFORGE_HF_CACHE` or default.
+
+**Tests (37 new)**: unit — classification matrix, resolve_mode matrix, bad pin
+raises, pin wins, derived-from-settings, cache scan, gate_blocks, remediation
+text, configured_endpoints isolation; offline gates for every gated stage;
+integration — socket-level deny guard proves strict-offline end-to-end run
+produces a valid >10 KB MP4 with **zero non-loopback egress attempts** and
+manifest `network_mode == "strict-offline"`; approved-LAN loopback stub server
+answers while an external socket attempt is refused AND recorded; preflight
+blocks before synthesis. Suite: **985 passed, 3 skipped**, ruff clean.
+
+**Honest limitations (recorded, not faked)**: real model weights were not
+downloaded in CI (stub transcriber/LLM in the end-to-end test — gates proven
+against the real provision-check code path); approved-LAN proven against a
+loopback stub, not a real LAN box (none available here); HyperFrames renderer
+internals may still fetch CDN assets at render time — the enforceable boundary
+outside external mode is local provisioning; diarization/YOLO checks are
+cache-scan and fail closed rather than guess.

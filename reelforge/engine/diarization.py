@@ -253,6 +253,23 @@ def diarize(
                     }
                 )
         else:  # pragma: no cover - optional dependency
+            # RF-19: the pyannote pipeline downloads a GATED model on first use.
+            from . import network
+
+            mode = network.current_mode()
+            hf_cache = os.environ.get("REELFORGE_HF_CACHE") or None
+            if not hf_cache:
+                from .. import config as _cfg
+
+                hf_cache = str(_cfg.default_hf_cache())
+            if network.gate_blocks(
+                mode, network.hf_model_provisioned("pyannote/speaker-diarization-3.1", hf_cache)
+            ):
+                raise DiarizationError(network.provisioning_remediation(
+                    "pyannote diarization model (gated)", hf_cache,
+                    "accept the model license on huggingface.co, set HF_TOKEN, and "
+                    "provision it while online — or point REELFORGE_HF_CACHE at a "
+                    "provisioned cache"))
             from pyannote.audio import Pipeline as PyannotePipeline
 
             pipe = PyannotePipeline.from_pretrained(

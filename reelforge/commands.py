@@ -1021,6 +1021,25 @@ def cmd_doctor(args) -> int:
     return 0
 
 
+def cmd_preflight(args) -> int:
+    """RF-19: mode-aware readiness gate.
+
+    Reports the effective network mode, the runtime-download inventory and
+    the configured-endpoint classes; exits 1 when anything blocking is
+    missing, with the exact remedy printed before any synthesis happens.
+    """
+    import json as _json
+
+    from . import doctor as doctor_mod
+
+    data = doctor_mod.preflight()
+    if getattr(args, "json", False):
+        print(_json.dumps(data, indent=1))
+    else:
+        print(doctor_mod.format_preflight(data))
+    return 0 if data["ready"] else 1
+
+
 def cmd_assets(args) -> int:
     from . import config as cfg_mod
     from .engine import assets as as_mod

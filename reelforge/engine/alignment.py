@@ -224,9 +224,23 @@ class Wav2Vec2Aligner:
     def _ensure_loaded(self) -> None:
         if self._model is not None:
             return
+        # RF-19: the alignment weights download from the HF hub on first use.
+        from .. import config as _config
+        from . import network
+
+        # When no explicit cache is given, use the same cache the rest of the
+        # pipeline uses (REELFORGE_HF_CACHE / ~/.cache/huggingface/hub) so the
+        # provisioned check and the download destination always agree.
+        cache = Path(self.hf_cache) if self.hf_cache is not None else _config.default_hf_cache()
+        mode = network.current_mode()
+        if network.gate_blocks(mode, network.hf_model_provisioned(self.model_id, cache)):
+            raise AlignmentError(network.provisioning_remediation(
+                f"alignment model {self.model_id}", cache,
+                f"provision it while online (e.g. `hf download {self.model_id} "
+                f"--cache-dir {cache})`)"))
         from transformers import AutoProcessor, Wav2Vec2ForCTC
 
-        kwargs = {"cache_dir": str(self.hf_cache)} if self.hf_cache else {}
+        kwargs = {"cache_dir": str(cache)}
         self._processor = AutoProcessor.from_pretrained(self.model_id, **kwargs)
         self._model = Wav2Vec2ForCTC.from_pretrained(self.model_id, **kwargs)
         if self.device:

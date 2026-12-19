@@ -440,10 +440,20 @@ class VoxtralTranscriber:
         log(f"Device: {dev}  Quality: {self.quality}" + (f"  DType: {self.dtype}" if self.dtype else ""))
 
         # Check the local HF cache before touching the network at all.
-        hub = self.hf_cache / f"models--{self.model_id.replace('/', '--')}"
-        if (hub / "snapshots").is_dir() and any((hub / "snapshots").iterdir()):
+        from . import network
+
+        if network.hf_model_provisioned(self.model_id, self.hf_cache):
             log("Checking local Hugging Face cache... found (offline load)")
         else:
+            mode = network.current_mode()
+            if network.gate_blocks(mode, provisioned=False):
+                # RF-19: no model downloads outside external mode — fail with
+                # the exact remedy instead of reaching for the hub.
+                raise TranscribeError(network.provisioning_remediation(
+                    f"ASR model {self.model_id}", self.hf_cache,
+                    f"provision it while online (e.g. `hf download {self.model_id} "
+                    f"--cache-dir {self.hf_cache}`), or point REELFORGE_HF_CACHE at a "
+                    "provisioned cache"))
             log("Checking local Hugging Face cache... miss")
             log("Downloading model files (first run only) — real progress from huggingface_hub below.")
 

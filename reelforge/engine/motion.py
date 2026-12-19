@@ -562,6 +562,27 @@ def _npx() -> str | None:
     return shutil.which("npx")
 
 
+def _hyperframes_provisioned() -> bool:
+    """True when the hyperframes npm package is already present locally (RF-19).
+
+    Scans a global install and the npm npx cache (where `npx --yes hyperframes`
+    installs it on first run). No network, no subprocess — fail closed.
+    """
+    if shutil.which("hyperframes"):
+        return True
+    cache = os.environ.get("NPM_CONFIG_CACHE") or os.path.join(
+        os.path.expanduser("~"), ".npm", "_cache")
+    npx_dir = os.path.join(cache, "_npx")
+    try:
+        for entry in os.listdir(npx_dir):
+            pkg = os.path.join(npx_dir, entry, "node_modules", "hyperframes", "package.json")
+            if os.path.isfile(pkg):
+                return True
+    except OSError:
+        pass
+    return False
+
+
 def prerequisites(timeout: float = 180.0) -> tuple[bool, str]:
     """(ok, detail): is the HyperFrames renderer usable from this machine?
 
@@ -587,6 +608,16 @@ def _probe_prerequisites(timeout: float) -> tuple[bool, str]:
     npx = _npx()
     if not npx:
         return False, "no-node: npx not found on PATH (install Node.js 20+)"
+    # RF-19: `npx --yes hyperframes` fetches the package from npm on first run
+    # — external egress. Outside external mode it must already be provisioned.
+    from . import network
+
+    if network.current_mode() is not network.NetworkMode.EXTERNAL:
+        if _hyperframes_provisioned():
+            return True, "hyperframes provisioned locally (network mode forbids the npx fetch)"
+        return False, ("hyperframes not provisioned: strict-offline/approved-lan mode does not "
+                       "fetch npm packages. Provision once while online (`npx --yes hyperframes "
+                       "--version`), or set REELFORGE_NETWORK_MODE=external for this run.")
     try:
         proc = subprocess.run(
             [npx, "--yes", "hyperframes", "--version"],
