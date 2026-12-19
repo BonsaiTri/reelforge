@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import duration as dur_mod
 from . import edl as edl_mod
 from . import format as fmt_mod
 from .config import FeatureSettings, default_work_dir
@@ -374,7 +375,7 @@ def _default_edl_path(out: Path) -> Path:
 
 
 def _qa_gate(out: Path, edl, job: Job, log, *, loudness_required: bool = True,
-             samples: int = 0, accent=None) -> None:
+             samples: int = 0, accent=None, policy=None) -> None:
     """Run the automated QA gate (engine.qa); raise when the verdict is no-ship.
 
     Parity with hyper-video's stage-5 gate: the job is only marked complete
@@ -388,6 +389,7 @@ def _qa_gate(out: Path, edl, job: Job, log, *, loudness_required: bool = True,
         loudness_required=loudness_required,
         samples=samples,
         accent=accent,
+        policy=policy,
         report_path=job.job_dir / "qa_report.json",
         log=log,
     )
@@ -431,6 +433,7 @@ def _finish(
     vo_mode: str = "duck",
     tts_url: str | None = None,
     run_qa: bool = True,
+    policy=None,
 ):
     """EDL save, dry-run stop, subtitles, voice-over, final render, job complete."""
     from .engine import hyperframes as hf
@@ -442,6 +445,11 @@ def _finish(
     job.stage_done("edl")
     log(f"edl {edl_path}")
     if dry_run:
+        job.detail("estimate", {
+            "planned_seconds": round(edl.duration, 2),
+            "clips": len(edl.clips),
+            "note": "estimate only — dry run skips TTS/render/QA",
+        })
         job.complete()
         log(f"dry-run: EDL written, no render (job: {job.job_dir})")
         return
@@ -521,7 +529,7 @@ def _finish(
     )
     job.stage_done("render")
     if run_qa:
-        _qa_gate(out, edl, job, log)
+        _qa_gate(out, edl, job, log, policy=policy)
     job.complete()
 
 
@@ -641,6 +649,34 @@ def run_short(
             )
             job.stage_done("plan")
             cancel.check()
+            # RF-02: deterministic duration budget — fit the plan BEFORE the
+            # expensive stages (captions, TTS, render) run against it. Strict
+            # shorts get the tolerance band around the requested target;
+            # recap uses the format envelope (retain policy unchanged).
+            policy = dur_mod.DurationPolicy(
+                requested=fmt.target,
+                mode="strict" if fmt.is_short else "flexible",
+                fps=m.fps_float or 30.0,
+            )
+            fit = edl_mod.fit_to_budget(
+                edl, fmt=fmt, source_duration=m.duration, policy=policy
+            )
+            if not fit.ok:
+                raise PipelineError(
+                    f"duration target unreachable: {fit.reason}"
+                    + (f" — options: {'; '.join(fit.options)}" if fit.options else "")
+                )
+            for step in fit.steps:
+                log(f"duration fit: {step}")
+            job.detail("duration", {
+                "requested": policy.requested,
+                "mode": policy.mode,
+                "tolerance": policy.tolerance,
+                "fps": policy.fps,
+                "planned_seconds": round(fit.duration, 3),
+                "repairs": list(fit.steps),
+            })
+            edl = fit.edl
             _finish(
                 edl,
                 job,
@@ -669,6 +705,7 @@ def run_short(
                 vo_mode=vo_mode,
                 tts_url=tts_url,
                 run_qa=run_qa,
+                policy=policy,
             )
             return edl, job
         except Cancelled:
@@ -790,6 +827,26 @@ def run_longform(
             )
             job.stage_done("plan")
             cancel.check()
+            # RF-02: longform keep-policy is the format envelope (flexible);
+            # the fit only guards the envelope, chapters/retain behaviour
+            # are unchanged and sections are rebased after any edit.
+            policy = dur_mod.DurationPolicy(
+                requested=fmt.target, mode="flexible", fps=m.fps_float or 30.0,
+            )
+            fit = edl_mod.fit_to_budget(
+                edl, fmt=fmt, source_duration=m.duration, policy=policy
+            )
+            if not fit.ok:
+                raise PipelineError(f"duration budget unreachable: {fit.reason}")
+            for step in fit.steps:
+                log(f"duration fit: {step}")
+            job.detail("duration", {
+                "requested": policy.requested,
+                "mode": policy.mode,
+                "planned_seconds": round(fit.duration, 3),
+                "repairs": list(fit.steps),
+            })
+            edl = fit.edl
             _finish(
                 edl,
                 job,
@@ -818,6 +875,7 @@ def run_longform(
                 vo_mode=vo_mode,
                 tts_url=tts_url,
                 run_qa=run_qa,
+                policy=policy,
             )
             return edl, job
         except Cancelled:
@@ -937,6 +995,7 @@ def run_motion(
     *,
     aspect: str = "9:16",
     target_seconds: float = 30.0,
+    strict_duration: bool = False,
     style: str | None = None,
     work_dir: str | Path | None = None,
     llm: LLM | None = None,
@@ -1159,6 +1218,32 @@ def run_motion(
             )
             job.stage_done("voice")
             cancel.check()
+
+            # RF-02: log requested vs actual (post-synthesis) duration. Scene
+            # windows already follow measured speech; a strict miss fails
+            # cleanly with options instead of rendering a film that cannot
+            # meet the target. Bounded script repair is deliberately not
+            # auto-run — modifying generated content needs explicit owner
+            # approval, so we surface options instead.
+            _dur_policy = dur_mod.DurationPolicy(
+                requested=target_seconds,
+                mode="strict" if strict_duration else "flexible",
+                fps=30.0,
+            )
+            _dur_report = dur_mod.evaluate(script.total_seconds, _dur_policy)
+            job.detail("duration", {
+                "requested": target_seconds,
+                "actual_seconds": round(script.total_seconds, 2),
+                "deviation": round(_dur_report.deviation, 4),
+                "within_tolerance": _dur_report.within_tolerance,
+                "estimated": dry_run,
+            })
+            if strict_duration and not _dur_report.within_tolerance and not dry_run:
+                raise PipelineError(
+                    f"motion duration {script.total_seconds:.1f}s misses the strict "
+                    f"{target_seconds:.1f}s target (±{_dur_policy.tolerance:.0%}) — options: "
+                    + "; ".join(dur_mod.impossible_options(script.total_seconds))
+                )
 
             # 3. HyperFrames: write the deterministic composition, render it.
             palette_key = motion.pick_palette(style, script.title if _has_script else prompt)

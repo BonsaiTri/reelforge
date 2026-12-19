@@ -8,8 +8,9 @@ after a 1080p render costs minutes.
 from __future__ import annotations
 
 import json
+import math
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 MAX_CLIP = 45.0
@@ -187,6 +188,212 @@ def from_obj(obj: dict, *, mode: str | None = None) -> Edl:
         mode=str(obj.get("mode") or "short"),
         sections=tuple(sections),
     )
+
+
+# ------------------------------------------------------------- budget fitting
+
+@dataclass(frozen=True)
+class FitResult:
+    """Outcome of `fit_to_budget`: the repaired EDL (or None) plus an audit trail.
+
+    `ok=False` means the target is unreachable within the documented policy;
+    `reason` says exactly why and `options` lists the user-approved ways
+    forward. Nothing is ever silently dropped or trimmed.
+    """
+
+    edl: Edl | None
+    ok: bool
+    steps: tuple[str, ...] = ()
+    reason: str = ""
+    options: tuple[str, ...] = ()
+
+    @property
+    def duration(self) -> float:
+        return self.edl.duration if self.edl is not None else 0.0
+
+
+def _cumulative(clips: list[Clip]) -> list[float]:
+    """Prefix sums of clip durations — the final-timeline boundaries."""
+    out = [0.0]
+    for c in clips:
+        out.append(out[-1] + c.duration)
+    return out
+
+
+def _rebase_sections(old_clips: list[Clip], new_clips: list[Clip],
+                     sections: tuple[Section, ...]) -> tuple[Section, ...]:
+    """Re-anchor chapter markers after clips were dropped or trimmed.
+
+    A section whose old position falls inside a surviving clip keeps the same
+    offset within that clip (source identity preserved); a section inside a
+    dropped clip falls back to proportional scaling. Positions are clamped to
+    the new total and order is preserved (the mapping is monotonic).
+    """
+    if not sections:
+        return ()
+    old_cum = _cumulative(old_clips)
+    new_cum = _cumulative(new_clips)
+    old_total, new_total = old_cum[-1], new_cum[-1]
+    new_starts = {c.start: i for i, c in enumerate(new_clips)}
+    rebased: list[Section] = []
+    for s in sections:
+        # locate the old clip containing s.at
+        i = max(j for j in range(len(old_clips)) if old_cum[j] <= s.at + 1e-9)
+        anchor_start = old_clips[i].start
+        if anchor_start in new_starts:
+            j = new_starts[anchor_start]
+            at = new_cum[j] + (s.at - old_cum[i])
+        elif old_total > 0:
+            at = s.at * new_total / old_total
+        else:
+            at = s.at
+        at = min(max(at, 0.0), new_total)
+        rebased.append(Section(s.title, round(at, 3), s.duration))
+    return tuple(rebased)
+
+
+def fit_to_budget(edl: Edl, *, fmt, source_duration: float, policy=None) -> FitResult:
+    """Deterministically fit an EDL to its duration budget (spec RF-02).
+
+    No randomness, no LLM calls: every step is a documented, repeatable edit.
+
+    Budget window: for a strict policy the tolerance band around the requested
+    duration, intersected with the format envelope (a short format never ships
+    below its editorial floor); otherwise the format envelope governs and the
+    policy is informational (longform keep-policy unchanged).
+
+    Over budget: drop the lowest-score clip while that keeps the total inside
+    the window, else trim clip ends from the edit tail backwards (the hook and
+    high-value early clips survive), respecting the min-clip floor and source
+    bounds. Under budget: extend the tail clip into free source time, then the
+    head clip's start backwards (both preserve disjointness and ordering).
+
+    Raises ValueError on invalid inputs (non-finite/negative source duration,
+    non-finite or reversed clip ranges, empty clip lists).
+    """
+    from . import duration as dur_mod
+
+    if not math.isfinite(source_duration) or source_duration <= 0:
+        raise ValueError(
+            f"source_duration must be finite and positive, got {source_duration!r}"
+        )
+    if not edl.clips:
+        raise ValueError("cannot fit an EDL with no clips")
+    for c in edl.clips:
+        if not (math.isfinite(c.start) and math.isfinite(c.end)) or c.end <= c.start:
+            raise ValueError(f"clip [{c.start}, {c.end}] is not a valid finite range")
+
+    min_clip, max_clip = _limits_for(edl.mode)
+    floor = min(min_clip, 1.0)
+
+    # Budget window.
+    if policy is not None and policy.mode == "strict":
+        lo, hi = policy.band()
+        lo = max(lo, fmt.min_total)
+        hi = min(hi, fmt.max_total) if fmt.max_total else hi
+        if lo > hi:
+            return FitResult(
+                None, False,
+                reason=(
+                    f"target {policy.requested:.1f}s ±{policy.tolerance:.0%} "
+                    f"[{lo:.2f}-{hi:.2f}]s is incompatible with the {edl.mode!r} "
+                    f"format envelope [{fmt.min_total:.2f}-{fmt.max_total:.2f}]s"
+                ),
+                options=dur_mod.impossible_options(),
+            )
+    else:
+        lo = fmt.min_total
+        hi = fmt.max_total if fmt.max_total else math.inf
+
+    steps: list[str] = []
+    clips = list(edl.clips)
+    total = sum(c.duration for c in clips)
+
+    def _fail(reason: str) -> FitResult:
+        from . import duration as _dm
+        return FitResult(None, False, tuple(steps), reason=reason,
+                         options=_dm.impossible_options(total))
+
+    # --- over budget -------------------------------------------------------
+    while total > hi and clips:
+        deficit = total - hi
+        # 1) drop the lowest-score clip, but only if the result stays >= lo.
+        if len(clips) > 1:
+            idx = min(range(len(clips)), key=lambda i: (clips[i].score, i))
+            if total - clips[idx].duration >= lo:
+                removed = clips.pop(idx)
+                steps.append(
+                    f"drop clip [{removed.start:.2f}-{removed.end:.2f}] "
+                    f"(score {removed.score:.2f}): {total:.2f}s > {hi:.2f}s budget"
+                )
+                total = sum(c.duration for c in clips)
+                continue
+        # 2) trim from the edit tail backwards, respecting the floor.
+        trimmed = False
+        for i in range(len(clips) - 1, -1, -1):
+            c = clips[i]
+            room = c.duration - floor
+            if room <= 0:
+                continue
+            cut = min(deficit, room)
+            new_end = round(c.end - cut, 3)
+            clips[i] = replace(c, end=new_end)
+            steps.append(
+                f"trim clip [{c.start:.2f}-{c.end:.2f}] end to {new_end:.2f}s: "
+                f"{total:.2f}s > {hi:.2f}s budget"
+            )
+            total = sum(c.duration for c in clips)  # recompute: no cumulative drift
+            trimmed = True
+            break
+        if not trimmed:
+            return _fail(
+                f"cannot reach {hi:.2f}s: every clip is at the {floor:g}s floor "
+                f"(total {total:.2f}s)"
+            )
+
+    # --- under budget ------------------------------------------------------
+    while total < lo:
+        grow = lo - total
+        extended = False
+        # 1) extend the tail clip into free source time (bounded by max_clip).
+        c = clips[-1]
+        room = source_duration - c.end
+        cap = max_clip - c.duration
+        add = min(room, cap, grow)
+        if add > 0.001:
+            clips[-1] = replace(c, end=round(c.end + add, 3))
+            steps.append(
+                f"extend tail clip [{c.start:.2f}-{c.end:.2f}] to "
+                f"{round(c.end + add, 3):.2f}s: {total:.2f}s < {lo:.2f}s budget"
+            )
+            total = sum(c.duration for c in clips)  # recompute: no cumulative drift
+            extended = True
+        # 2) extend the head clip's start backwards (keeps ordering + disjoint).
+        if not extended:
+            c = clips[0]
+            cap = max_clip - c.duration
+            add = min(c.start, cap, grow)
+            if add > 0.001:
+                clips[0] = replace(c, start=round(c.start - add, 3))
+                steps.append(
+                    f"extend head clip start {c.start:.2f}s to "
+                    f"{round(c.start - add, 3):.2f}s: {total:.2f}s < {lo:.2f}s budget"
+                )
+                total = sum(c.duration for c in clips)  # recompute: no cumulative drift
+                extended = True
+        if not extended:
+            return _fail(
+                f"source cannot reach {lo:.2f}s: only {total:.2f}s available "
+                f"within source bounds ({source_duration:.2f}s) and clip limits "
+                f"(max {max_clip:g}s/clip)"
+            )
+
+    new_edl = replace(
+        edl,
+        clips=tuple(clips),
+        sections=_rebase_sections(list(edl.clips), clips, edl.sections),
+    )
+    return FitResult(new_edl, True, tuple(steps))
 
 
 def outline(edl: Edl, *, limit: int = 400) -> str:

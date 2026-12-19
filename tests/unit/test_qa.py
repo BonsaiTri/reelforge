@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from reelforge import duration as dur_mod
 from reelforge.engine import qa as qa_mod
 from reelforge.engine import purity
 
@@ -303,3 +304,52 @@ def test_run_qa_summary_lists_fails(monkeypatch):
     result = qa_mod.run_qa("v.mp4")
     summary = result.summary()
     assert "no-ship" in summary and "loudness" in summary
+
+
+# ---------------------------------------------------------------- duration (RF-02)
+def test_duration_without_policy_is_no_op_pass(monkeypatch):
+    _install(monkeypatch)
+    c = qa_mod.check_duration("x.mp4")
+    assert c.status == qa_mod.PASS
+    assert "not checked" in c.detail
+
+
+def test_duration_strict_within_band_passes(monkeypatch):
+    _install(monkeypatch, probed=_probed(video={"duration": "30.0"}))
+    p = dur_mod.DurationPolicy(requested=30.0)
+    c = qa_mod.check_duration("x.mp4", policy=p)
+    assert c.status == qa_mod.PASS
+
+
+def test_duration_strict_outside_band_fails(monkeypatch):
+    _install(monkeypatch, probed=_probed(video={"duration": "33.0"}))
+    p = dur_mod.DurationPolicy(requested=30.0)
+    c = qa_mod.check_duration("x.mp4", policy=p)
+    assert c.status == qa_mod.FAIL
+    assert "deviation" in c.detail
+
+
+def test_duration_flexible_outside_band_warns(monkeypatch):
+    _install(monkeypatch, probed=_probed(video={"duration": "33.0"}))
+    p = dur_mod.DurationPolicy(requested=30.0, mode="flexible")
+    c = qa_mod.check_duration("x.mp4", policy=p)
+    assert c.status == qa_mod.WARN
+
+
+def test_duration_probe_failure_fails(monkeypatch):
+    from reelforge.engine.ffmpeg import FFError
+    monkeypatch.setattr(
+        qa_mod, "_ffprobe",
+        lambda path: (_ for _ in ()).throw(FFError("boom")))
+    c = qa_mod.check_duration("x.mp4", policy=dur_mod.DurationPolicy(requested=30.0))
+    assert c.status == qa_mod.FAIL
+    assert "probe failed" in c.detail
+
+
+def test_run_qa_strict_duration_miss_blocks_ship(monkeypatch):
+    _install(monkeypatch, probed=_probed(video={"duration": "33.0"}),
+              sh=lambda cmd: _proc(stderr="I:         -14.0 LUFS"))
+    result = qa_mod.run_qa("v.mp4",
+                           policy=dur_mod.DurationPolicy(requested=30.0))
+    assert not result.ok
+    assert "duration" in result.summary()

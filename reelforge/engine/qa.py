@@ -35,6 +35,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .ffmpeg import FFError, ffmpeg_bin, ffprobe
+from .. import duration as dur_mod
 
 TARGET_LUFS = -14.0
 TOL_LUFS = 0.7
@@ -186,6 +187,52 @@ def check_decode(video: str, *, timeout: float | None = None) -> QaCheck:
     if r.returncode == 0:
         return QaCheck("decode", PASS, "rc=0")
     return QaCheck("decode", FAIL, f"rc={r.returncode}: {_tail(r.stderr)}")
+
+
+def check_duration(video: str, *, policy=None) -> QaCheck:
+    """Strict duration gate (spec RF-02): the rendered file must land inside the
+    requested duration's tolerance, or QA FAILS even if decoding succeeds.
+
+    Uses the video-stream duration (the format duration carries AAC priming
+    overhead). With no policy the check is a no-op PASS — the gate only fails
+    what the pipeline promised. Frame-quantization slack is applied inside
+    ``duration.evaluate``.
+    """
+    if policy is None:
+        return QaCheck("duration", PASS, "no duration policy — not checked")
+    try:
+        probed = _ffprobe(video)
+    except FFError as exc:
+        return QaCheck("duration", FAIL, f"probe failed: {_tail(str(exc))}")
+    streams = probed.get("streams") or []
+    v = next((s for s in streams if s.get("codec_type") == "video"), None)
+    if not v:
+        return QaCheck("duration", FAIL, "no video stream")
+
+    def _dur(s):
+        try:
+            return float(s.get("duration") or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    actual = _dur(v) or float((probed.get("format") or {}).get("duration") or 0.0)
+    if actual <= 0:
+        return QaCheck("duration", FAIL, "no duration readable from probe")
+    try:
+        report = dur_mod.evaluate(actual, policy)
+    except ValueError as exc:
+        return QaCheck("duration", FAIL, f"invalid duration policy: {exc}")
+    lo, hi = policy.band()
+    detail = (
+        f"actual {report.actual:.2f}s vs requested {policy.requested:.1f}s "
+        f"(±{policy.tolerance:.0%} → [{lo:.2f}-{hi:.2f}]s), "
+        f"deviation {report.deviation:+.2%}"
+    )
+    if policy.mode == "strict" and not report.within_tolerance:
+        return QaCheck("duration", FAIL, detail)
+    if not report.within_tolerance:
+        return QaCheck("duration", WARN, detail + " (flexible mode — warn only)")
+    return QaCheck("duration", PASS, detail)
 
 
 def check_loudness(video: str, *, target_lufs: float = TARGET_LUFS,
@@ -385,7 +432,7 @@ def run_qa(video: str | Path, *, edl=None, target_lufs: float = TARGET_LUFS,
            samples: int = 0, accent: str | tuple[int, int, int] | None = None,
            expect_dims: tuple[int, int] | None = None, run_purity: bool = True,
            black_windows: list[tuple[float, float]] | None = None,
-           report_path: str | Path | None = None, log=None) -> QaResult:
+           policy=None, report_path: str | Path | None = None, log=None) -> QaResult:
     """Run every QA check and return the verdict.
 
     `samples` > 0 enables the accent pixel check (with `accent` colour, default
@@ -399,6 +446,7 @@ def run_qa(video: str | Path, *, edl=None, target_lufs: float = TARGET_LUFS,
     result.checks.append(check_loudness(video, target_lufs=target_lufs,
                                         tol_lufs=tol_lufs, required=loudness_required))
     result.checks.append(check_blackdetect(video, windows=black_windows))
+    result.checks.append(check_duration(video, policy=policy))
     if run_purity:
         result.checks.append(check_purity(edl))
     if samples > 0:

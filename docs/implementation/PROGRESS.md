@@ -25,7 +25,7 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 |---|---|---|---|
 | RF-00 Baseline + ledger | P0 | IMPLEMENTED | branch `rf/hardening-implementation` created from `46904e6`; this ledger is the canonical record |
 | RF-01 CI diagnosis | P0 | IMPLEMENTED (locally verified; GitHub run BLOCKED) | failing run `50513330955` on `46904e6`: ubuntu-latest fails at "Build PyInstaller onedir", windows-latest + macos-latest fail at "Unit tests (offline, mocked backends)". Same pattern in runs `50429556108`, `50425344085`. Job logs require repo admin rights (GitHub API 403 "Must have admin rights to Repository") → exact log lines BLOCKED. Node.js 20 deprecation warnings on checkout@v4/setup-python@v5/setup-uv@v5. Root causes confirmed locally: win/mac lack FFmpeg (hiding it fails exactly 17 `test_qa.py` tests) and `reelforge.spec` SPECPATH double-dirname breaks every PyInstaller build. Fixes: spec `_ROOT`, FFmpeg on all platforms, pinned toolchain (uv 0.11.23, pyinstaller 6.22.3), action majors v7/v7/v10/v7, junit diagnostics uploaded `if: always()`. GitHub run still BLOCKED (no admin rights / no gh CLI; ci.yml needs dispatch or PR). |
-| RF-02 Duration + EDL integrity | P0 | PENDING | |
+| RF-02 Duration + EDL integrity | P0 | DONE | duration.py (policy/evaluate/quantize) + edl.fit_to_budget (deterministic drop/trim/extend, section rebase) + QA duration gate wired into run_qa/_finish; run_motion strict_duration; 35 new tests; suite 603 passed |
 | RF-03 Cache integrity/memory/races | P0 | DONE | schema v2 commit protocol + owner-PID locks + streaming writes; Windows lock-release deadlock root-caused & fixed; full suite 568 passed |
 | RF-04 Dependencies + truthful readiness | P0 | PENDING | |
 | RF-05 Loudness + audio | P0 | PENDING | |
@@ -96,6 +96,20 @@ Evidence gathered:
 - Unpinned `uv pip install pyinstaller` in ci.yml is a reproducibility defect (candidate contributor to the ubuntu PyInstaller step failure; unconfirmed without logs).
 
 Planned fixes (pending verification): install FFmpeg on all CI platforms (or fail fast with clear message), pin pyinstaller + setup-uv versions, bump deprecated action majors to verified maintained releases, keep workflows and artifact uploads.
+
+## RF-02 — Deterministic duration and EDL integrity — DONE (2026-12-19)
+
+### Fixes implemented
+
+- **`reelforge/duration.py` (new)**: `DurationPolicy` (requested, mode strict|flexible, tolerance default ±5% `STRICT_TOLERANCE`, fps; all fields validated in `__post_init__`; `band()` clamps the lower edge at 0); `frames_for`/`quantize` (integer frame grid, ValueError on non-finite/negative); `evaluate(actual, policy)` → `DurationReport` compared in integer frame space with **one frame of quantization slack on the upper edge only** (documented); `impossible_options(actual=None)` — the user-approved ways forward when a strict target cannot be met (ReelForge never auto-trims user narration or silently ships a different length).
+- **`reelforge/edl.py`**: `fit_to_budget(edl, *, fmt, source_duration, policy=None)` → `FitResult(edl|None, ok, steps, reason, options)`. Deterministic — no randomness, no LLM. Strict window = policy band ∩ format envelope (incompatible window → clean `ok=False` + options); over budget: drop the lowest-score clip only while the remainder stays ≥ lo, else trim clip ends from the edit tail backwards respecting the min-clip floor (`min(min_clip, 1.0)`) and source bounds; under budget: extend the tail clip into free source time (bounded by max_clip), then extend the head clip's start backwards (preserves ordering/disjointness); sections re-anchored monotonically and in range via `_rebase_sections`. Raises `ValueError` on invalid inputs. Nothing silently dropped or trimmed — every edit is an audited `step`.
+- **`reelforge/engine/qa.py`**: `check_duration(video, *, policy)` — video-stream duration (format duration carries AAC priming overhead); no policy → no-op PASS; strict outside band → FAIL (blocks ship); flexible → WARN. Wired into `run_qa`.
+- **`reelforge/pipeline.py`**: `run_short` builds a strict policy (`requested=fmt.target` for short formats), `run_longform` a flexible one; both run `fit_to_budget` **after plan, before captions/TTS/render**, log every repair step, record `job.detail("duration", {requested, mode, tolerance, fps, planned_seconds, repairs})`, and raise `PipelineError` with reason + options when the target is unreachable. The policy flows `_finish → _qa_gate → run_qa`, so QA verifies the final rendered container against the same band. Dry runs record `job.detail("estimate", {planned_seconds, clips, note})`. `run_motion` gains `strict_duration=False`: post-synthesis it records requested vs actual duration with deviation; a strict miss raises `PipelineError` with `impossible_options`. Bounded script repair deliberately NOT auto-run — modifying generated content needs explicit owner approval, so options are surfaced instead.
+
+### Evidence
+
+- New tests: `tests/unit/test_duration.py` (15), `tests/unit/test_edl_budget.py` (14), `tests/unit/test_qa.py` +6 (no-op PASS, strict pass/fail, flexible WARN, probe failure, run_qa no-ship on strict miss).
+- `uv run pytest -q --tb=short` → **603 passed, 3 skipped** (exit 0). Integration `test_run_short_end_to_end` now exercises the strict-fit path end to end (5.7 s plan trimmed into the 5.25 s band edge) and passes the QA duration gate on the rendered file.
 
 ## RF-03 — Cache integrity/memory/races — DONE (2026-12-19)
 
