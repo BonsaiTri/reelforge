@@ -11,10 +11,11 @@ manifest.json (PLAN §10). Stages are cached via the engine cache, so a
 re-run resumes from the first stage that is not already complete.
 """
 from __future__ import annotations
-
+import hashlib
 import json
 import os
 import signal
+import shutil
 import threading
 import sys
 import time
@@ -46,6 +47,7 @@ from .engine.media import Media
 from .edl import Edl
 from .logging import get_logger
 from . import logging as logging_mod
+from .build_info import get_build_info
 
 PIPELINE_VERSION = "1"
 
@@ -168,6 +170,7 @@ class Job:
             "error": self.error,
             "created": self.created,
             "updated": self.updated,
+            "build": get_build_info(),
         }
 
     def save(self) -> None:
@@ -625,7 +628,7 @@ def run_short(
             log(f"candidates {len(cands)} windows")
             if not cands:
                 raise PipelineError("no clip candidates — nothing to cut")
-            llm = llm or LLM(llm_url=llm_url or getattr(settings, "llm_url", None))
+            llm = llm or LLM(llm_url=llm_url or getattr(settings, "llm_url", None), stream=getattr(settings, "llm_stream", False), llm_secondary_url=getattr(settings, 'llm_secondary_url', None) if not llm_url else None)
             edl = director.plan_short(
                 media=m,
                 candidates=cands,
@@ -773,7 +776,7 @@ def run_longform(
                     log(f"silence {len(silence)} dead-air span(s) ({overall:.0%} speech)")
                 else:
                     log(f"silence skipped (only {overall:.0%} speech)")
-            llm = llm or LLM(llm_url=llm_url or getattr(settings, "llm_url", None))
+            llm = llm or LLM(llm_url=llm_url or getattr(settings, "llm_url", None), stream=getattr(settings, "llm_stream", False), llm_secondary_url=getattr(settings, 'llm_secondary_url', None) if not llm_url else None)
             edl = director.plan_longform(
                 media=m,
                 transcript=tr,
@@ -944,15 +947,79 @@ def run_motion(
     llm_url: str | None = None,
     quiet: bool = False,
     cancel_event: "threading.Event | None" = None,
+    script_text: str | None = None,
+    voice_backend: str | None = None,
+    ref_text: str | None = None,
 ) -> tuple[None, Job]:
-    """Prompt -> script -> Ming TTS narration -> HyperFrames motion film -> muxed MP4.
+    """Prompt -> script -> TTS narration -> HyperFrames motion film -> muxed MP4.
 
     Unlike `run_short`/`run_longform` there is no source media and no EDL, so
     the first return element is None. Stage order differs from the edit
     pipeline: the voice is synthesized *before* the composition is built, so
     scene windows (and the film's total duration) follow the measured
     narration instead of a fixed timeline.
+
+    *script_text* bypasses LLM generation — pass a pre-written script directly.
+    *voice_backend* selects "auto", "windows", "ming" (remote TTS endpoint), or "ming-local" (local Ming TTS).
     """
+    # ---- Validate voice_backend --------------------------------------------------
+    _valid_backends = ("auto", "windows", "ming", "ming-local")
+    if voice_backend is not None and voice_backend not in _valid_backends:
+        raise PipelineError(
+            f"invalid voice_backend: {voice_backend!r} "
+            f"(expected one of {', '.join(_valid_backends)})"
+        )
+
+    # ---- Validate prompt / script_text (exactly one non-blank) -------------------
+    _has_prompt = bool(prompt and prompt.strip())
+    _has_script = script_text is not None
+    if _has_prompt and _has_script:
+        raise PipelineError(
+            "provide exactly one of prompt or script_text, not both"
+        )
+    if not _has_prompt and not _has_script:
+        raise PipelineError("prompt or script_text is required")
+
+    # ---- ming-local backend constraints (before dirs) ----------------------------
+    _use_ming_local = voice_backend == "ming-local" or (
+        voice_backend in (None, "auto")
+        and not tts_url
+        and os.environ.get("REELFORGE_MOTION_VOICE") == "ming"
+    )
+    if voice_backend == "ming-local":
+        if tts_url:
+            raise PipelineError(
+                "ming-local backend does not support a custom TTS endpoint (tts_url)"
+            )
+
+
+    # ---- Windows backend constraints (including dry-run) -------------------------
+    _use_windows = voice_backend == "windows" or (
+        voice_backend in (None, "auto")
+        and os.name == "nt"
+        and _has_script
+        and not tts_url
+        and not vo_ref
+        and not _use_ming_local
+    )
+    if _use_windows:
+        if tts_url:
+            raise PipelineError(
+                "Windows SAPI backend does not support a custom TTS endpoint (tts_url)"
+            )
+        if vo_ref:
+            raise PipelineError(
+                "Windows SAPI backend does not support voice cloning (vo_ref)"
+            )
+
+    # ---- Parse script_text before work dir; map ValueError -> PipelineError ------
+    script = None
+    if _has_script:
+        try:
+            script = motion.script_from_text(script_text)
+        except ValueError as exc:
+            raise PipelineError(f"invalid script_text: {exc}") from exc
+
     out = Path(output).expanduser()
     if aspect not in motion.ASPECT_SIZES:
         raise PipelineError(
@@ -966,7 +1033,7 @@ def run_motion(
     job = Job(
         job_dir=job_dir,
         mode="motion",
-        source=prompt.strip()[:300],
+        source="Pasted script" if _has_script else prompt.strip()[:300],
         output=str(out),
         preset=style or "auto",
         dry_run=dry_run,
@@ -974,28 +1041,43 @@ def run_motion(
     )
     job.save()
     log = get_logger("motion")
-    log(f"motion: {prompt.strip()[:120]!r} — {aspect}, target {target_seconds:.0f}s")
+    if _has_script:
+        log(f"motion: pasted script — {aspect}")
+    else:
+        log(f"motion: {prompt.strip()[:120]!r} — {aspect}, target {target_seconds:.0f}s")
 
     with CancelController(cancel_event) as cancel:
         try:
-            # 1. Script: the LLM turns the prompt into timed scenes.
-            llm = llm or LLM(llm_url=llm_url)
-            script = motion.generate_script(prompt, llm, target_seconds)
+            if not dry_run:
+                ok, detail = motion.prerequisites()
+                log(f"hyperframes runtime: {detail}")
+                if not ok:
+                    raise PipelineError(
+                        f"hyperframes prerequisites not met: {detail}"
+                    )
+            # 1. Script: LLM turns the prompt into timed scenes, or use parsed text.
+            if script is None:
+                if llm is None:
+                    _fs = FeatureSettings.from_env()
+                    llm = LLM(llm_url=llm_url or _fs.llm_url, stream=_fs.llm_stream, llm_secondary_url=_fs.llm_secondary_url if not llm_url else None)
+                script = motion.generate_script(prompt, llm, target_seconds)
             script_path = job_dir / "script.json"
             _write_json_atomic(script_path, script.to_dict())
-            log(f"script: {script.title!r} — {len(script.scenes)} scenes")
-            job.detail(
-                "script",
-                {"title": script.title, "scenes": len(script.scenes),
-                 "target_seconds": target_seconds},
-            )
+            if _has_script:
+                log(f"pasted script: {len(script.scenes)} scenes")
+                job.detail("script", {"scenes": len(script.scenes)})
+            else:
+                log(f"script: {script.title!r} — {len(script.scenes)} scenes")
+                job.detail(
+                    "script",
+                    {"title": script.title, "scenes": len(script.scenes),
+                     "target_seconds": target_seconds},
+                )
             job.stage_done("script")
             cancel.check()
 
             # 2. Voice: synthesize first, then let the measured audio define
             #    the scene windows (the film ends when the voice ends).
-            tts_settings = tts_mod.tts_settings(base_url=tts_url, ref_audio=vo_ref)
-            tts = tts_mod.TTS(tts_settings)
             wavs: list[Path] = []
             if dry_run:
                 for i, s in enumerate(script.scenes):
@@ -1006,17 +1088,56 @@ def run_motion(
                     )
                 log(f"dry run: estimating durations from {len(script.scenes)} scenes")
             else:
-                if not tts.available():
-                    raise motion.MotionError(
-                        f"Ming TTS endpoint not reachable at {tts_settings.base_url} "
-                        "(set REELFORGE_TTS_URL or ~/.config/reelforge/tts.json, "
-                        "or send a custom TTS endpoint)"
-                    )
+                if _use_ming_local:
+                    log("voice: local Ming TTS selected")
+                    tts = tts_mod.LocalMingTTS(log=log)
+                    if not tts.available():
+                        raise PipelineError(
+                            "Local Ming TTS is not ready. "
+                            "Open ReelForge with Ming TTS (Local) and try again."
+                        )
+                elif _use_windows:
+                    from .engine.windows_voice import WindowsVoiceSynthesizer
+                    tts = WindowsVoiceSynthesizer()
+                else:
+                    tts_settings = tts_mod.tts_settings(base_url=tts_url, ref_audio=vo_ref)
+                    tts = tts_mod.TTS(tts_settings)
+                    if not tts.available():
+                        raise motion.MotionError(
+                            "Ming TTS endpoint not reachable "
+                            "(set REELFORGE_TTS_URL or ~/.config/reelforge/tts.json, "
+                            "or send a custom TTS endpoint)"
+                        )
+                _ref_bytes: bytes | None = None
+                if vo_ref is not None and _use_ming_local:
+                    _ref_bytes = Path(vo_ref).read_bytes()
+                _backend_name = "ming-local" if _use_ming_local else "windows-sapi" if _use_windows else "ming-tts"
+                if _use_ming_local:
+                    _settings_fp = tts.settings.fingerprint()
+                elif _use_windows:
+                    _settings_fp = "windows-sapi-default"
+                else:
+                    _settings_fp = tts_settings.fingerprint()
+                _ref_sha256 = hashlib.sha256(_ref_bytes).hexdigest() if _ref_bytes else None
+                tts_cache = Cache(work)
                 for i, s in enumerate(script.scenes):
                     cancel.check()
                     wav = job_dir / f"scene-{i:02d}.wav"
                     log(f"voice scene {i + 1}/{len(script.scenes)} ({len(s.text)} chars)")
-                    tts.synthesize(s.text, wav)
+                    _params = {"backend": _backend_name, "text": s.text, "settings": _settings_fp, "ref_sha256": _ref_sha256, "ref_text": ref_text or ""}
+                    _entry = tts_cache.dir_for("motion-tts", _params) / "scene.wav"
+                    if Cache.hit(_entry):
+                        shutil.copyfile(_entry, wav)
+                        log(f"voice scene {i + 1}: cache hit")
+                    else:
+                        if _use_ming_local:
+                            tts.synthesize(s.text, wav, reference=_ref_bytes, ref_text=ref_text)
+                        else:
+                            tts.synthesize(s.text, wav)
+                        try:
+                            tts_cache.write_atomic(_entry, wav.read_bytes())
+                        except OSError as exc:
+                            log(f"voice scene {i + 1}: cache store failed ({exc})")
                     dur = tts_mod.wav_duration(wav)
                     s.duration = dur + (
                         motion.OUTRO_TAIL_SECONDS
@@ -1029,15 +1150,18 @@ def run_motion(
             _write_json_atomic(script_path, script.to_dict())
             job.detail(
                 "voice",
-                {"backend": "ming-tts", "seconds": round(script.total_seconds, 1),
-                 "cloned": bool(vo_ref), "endpoint": str(tts_settings.base_url),
-                 "estimated": dry_run},
+                {"backend": ("ming-local" if _use_ming_local else "windows-sapi" if _use_windows else "ming-tts"),
+                 "seconds": round(script.total_seconds, 1),
+                 "cloned": bool(vo_ref),
+                 "estimated": dry_run,
+                 **({"ref_sha256": hashlib.sha256(_ref_bytes).hexdigest(),
+                    "ref_text": ref_text or ""} if _use_ming_local and vo_ref else {})},
             )
             job.stage_done("voice")
             cancel.check()
 
             # 3. HyperFrames: write the deterministic composition, render it.
-            palette_key = motion.pick_palette(style, prompt)
+            palette_key = motion.pick_palette(style, script.title if _has_script else prompt)
             html_text = motion.composition_html(
                 script, width, height, palette_key=palette_key
             )
@@ -1055,10 +1179,24 @@ def run_motion(
                      "palette": palette_key},
                 )
             else:
-                ok, detail = motion.prerequisites()
-                log(f"hyperframes runtime: {detail}")
+
                 video = job_dir / "video.mp4"
-                motion.render_video(project, video, log=log)
+                _render_params = {
+                    "html_sha256": hashlib.sha256(html_text.encode("utf-8")).hexdigest(),
+                    "wav_sha256": [hashlib.sha256(p.read_bytes()).hexdigest() for p in wavs],
+                    "width": width,
+                    "height": height,
+                }
+                _render_entry = Cache(work).dir_for("motion-render", _render_params) / "video.mp4"
+                if Cache.hit(_render_entry):
+                    shutil.copyfile(_render_entry, video)
+                    log("hyperframes render: cache hit")
+                else:
+                    motion.render_video(project, video, log=log)
+                    try:
+                        Cache(work).write_atomic(_render_entry, video.read_bytes())
+                    except OSError as exc:
+                        log(f"hyperframes render: cache store failed ({exc})")
                 job.detail(
                     "hyperframes",
                     {"renderer": "hyperframes", "palette": palette_key,
@@ -1084,7 +1222,7 @@ def run_motion(
                     {"output": str(out), "audio_codec": "aac"},
                 )
             job.stage_done("render")
-            if run_qa:
+            if run_qa and not dry_run:
                 _qa_gate(out, None, job, log)
             job.complete()
             return None, job
@@ -1094,6 +1232,7 @@ def run_motion(
         except Exception as exc:
             job.fail(exc)
             raise
+
 
 
 def run(

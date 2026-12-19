@@ -249,6 +249,10 @@ def build_parser() -> argparse.ArgumentParser:
     scf.add_argument("value", nargs="?")
     scf.set_defaults(func="cmd_config")
 
+    stv = sub.add_parser("tts-voices", help="Native Ming voice catalog (requires GET /voices; does not verify audio transport)")
+    stv.add_argument("--tts-url", default=None, help="TTS base URL (default: REELFORGE_TTS_URL or tts.json)")
+    stv.set_defaults(func="cmd_tts_voices")
+
     sv = sub.add_parser("serve", help="local web job API (127.0.0.1 only)")
     sv.add_argument("--host", default="127.0.0.1", help="must be a loopback address")
     sv.add_argument("--port", type=int, default=8000)

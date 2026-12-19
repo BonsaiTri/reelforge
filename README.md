@@ -10,6 +10,12 @@ touches ASR or the LLM.
 Works on Windows, macOS (Apple Silicon and Intel), and Linux.
 Speech recognition is **Voxtral** (Mistral), run locally through
 Transformers; any OpenAI-compatible LLM endpoint can be used for planning.
+## Script to video
+
+Motion → **Script to video** → paste plain text → choose aspect ratio and style → Generate motion. Each newline separates a scene; every word in the script is used for narration, and the runtime follows the voice-over length. Limits: 6 000 characters, 80 scenes. The output is animated text and graphics — not sourced footage.
+
+On Windows the Auto path uses an installed local voice; no Ming or LLM is required on the Windows script path. A Ming option needs a compatible audio-return service with transport — the current native API does not work for this. Node/HyperFrames and FFmpeg are needed as described in Requirements below; this is not a strictly offline dependency setup. Plan-only mode does not produce an MP4. The script is plain-text narration — no Markdown or script-parsing extensions.
+
 
 ## Requirements
 
@@ -108,7 +114,40 @@ Configuration (environment variables; CLI flags always win):
 | `REELFORGE_HF_CACHE` | Hugging Face cache location |
 
 See `.env.example` for a starter file. Keys are never printed or written
-into caches or manifests.
+See [.env.example](.env.example) for a starter file. Do not embed credentials in service URLs.
+
+### Saved LLM endpoints
+
+```bash
+reelforge config set llm_url http://127.0.0.1:8080/v1
+reelforge config set llm_secondary_url http://127.0.0.1:11434/v1
+reelforge config set llm_stream true
+```
+
+A saved secondary endpoint can be selected when the primary fails model
+discovery; there is no automatic replay after a failed generation. Use
+`run --llm` and `motion --llm-url` to isolate per-job overrides.
+`config show` redacts the primary and secondary URL values.
+
+Specifying `reelforge motion --dry-run` still plans over the configured LLM, then
+skips TTS, render, and QA. A full Motion run requires audio bytes (the native
+Ming path-only mode is not usable on Windows), Node/HyperFrames with
+Chromium, and may download npm packages or CDN assets; the first ASR call can
+fetch the model — strict offline operation is not proven.
+
+### Native Ming voice catalog
+
+```bash
+reelforge tts-voices --tts-url http://127.0.0.1:8765
+```
+
+Replace the URL with your actual TTS host. The command issues `GET /voices` and prints a JSON object to stdout:
+
+```json
+{"voices": [{"id": "US_Emma", "name": "US_Emma", "language": "en"}]}
+```
+
+No credentials are sent by this command. The catalog lists available voices; it is not narration and does not prove WAV delivery. A native path-only service does **not** qualify as a compatible audio-byte backend.
 
 ## Features
 
@@ -551,7 +590,26 @@ Building is **never** cross-compiled: each installer runs on its own OS. The
 `.github/workflows/gui-release.yml` workflow therefore builds and verifies all
 three on real runners — including a full edit through the packaged binary
 (`scripts/gui_smoke.py`) — and attaches the artifacts to the GitHub release on a
-`v*` tag.
+
+### Windows build with optional AI packages
+
+Prerequisites: Git and [Inno Setup 6](https://jrsoftware.org/isdl.php). Release provenance requires a Git checkout.
+
+From the project root, install all optional extras so PyInstaller collects them into the bundle at build time:
+
+```bash
+uv sync --locked --extra all --extra package
+uv run --no-sync python -m reelforge.package windows
+```
+
+These Python optional packages (alignment, diarization, audio cleanup, auto-reframe, ASR) are bundled into the frozen installation at build time; they are not installed via pip into the end-user's environment.
+
+Notes:
+
+- **Ming TTS** remains external and unconfigured; no TTS endpoint is bundled or started by the installer.
+- **pyannote 3.1 diarization** requires the user to accept both the segmentation and diarization model agreements on Hugging Face and provide a personal `HF_TOKEN`; this profile bundles Python code only — the existing WhisperX/pyannote authentication call must be validated against the locked Hub client before claiming diarization works. Model weights are separate downloads at runtime, not shipped in the bundle.
+- Renderer dependencies (Node/Chromium for HyperFrames) and any LLM service are external prerequisites, not bundled.
+- Do not promote public redistribution of the Windows installer without a YOLO (ultralytics) licensing review — the `reframe` extra pulls AGPL-licensed code.
 
 ### Verified platforms
 

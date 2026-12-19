@@ -124,18 +124,6 @@ def kill_tree(pid: int) -> None:
             pass
 
 
-def kill_stale_app() -> None:
-    """Remove leftover ReelForge processes from an earlier build/test."""
-    name = APP_NAME + (".exe" if os.name == "nt" else "")
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/F", "/T", "/IM", name], capture_output=True)
-    else:
-        # -x matches the exact process name, not the full command line: `pkill -f
-        # ReelForge` would also kill an unrelated process that merely mentions
-        # ReelForge in its argv (an editor, a test harness, ...).
-        subprocess.run(["pkill", "-x", name], capture_output=True)
-
-
 def run(cmd: list[str], **kw) -> None:
     log("$ " + " ".join(cmd))
     try:
@@ -148,43 +136,34 @@ def run(cmd: list[str], **kw) -> None:
         raise PackageError(f"command failed ({proc.returncode}): {' '.join(cmd)}")
 
 
-def _pyinstaller() -> str:
-    """PyInstaller from the *active* interpreter, never a global one.
+def _pyinstaller() -> list[str]:
+    """PyInstaller argv from the *active* interpreter, never a global one.
 
     `shutil.which("pyinstaller")` finds whatever is first on PATH, which on
     Windows was a system-wide Python with none of the app's dependencies — the
     build then produced a bundle with no fastapi and failed self-test.
     """
-    local = Path(sys.executable).parent / ("pyinstaller.exe" if os.name == "nt" else "pyinstaller")
-    if local.is_file():
-        return str(local)
-    try:
-        import PyInstaller  # noqa: F401
-    except ImportError:
-        pass
-    else:
-        # Importable but with no console script next to the interpreter (a
-        # `pip install --user` layout, or a venv whose Scripts dir is not on
-        # PATH): returning a path that does not exist turned into
-        # FileNotFoundError instead of a build.
-        return f"{sys.executable} -m PyInstaller"
-    exe = shutil.which("pyinstaller")
-    if exe:
-        return exe
-    raise PackageError(
-        "pyinstaller is not installed for THIS interpreter (uv pip install pyinstaller)"
-    )
+    import importlib.util
+    if importlib.util.find_spec("PyInstaller") is None:
+        raise PackageError(
+            "pyinstaller is not installed for THIS interpreter (uv pip install pyinstaller)"
+        )
+    return [sys.executable, "-m", "PyInstaller"]
 
 
 # --------------------------------------------------------------------------
 # PyInstaller
 # --------------------------------------------------------------------------
 def build_app(*, onefile: bool = False) -> Path:
-    """Build the bundle. Returns the executable path."""
+    """Build the bundle. Returns the executable path.
+
+    A locked staging directory must be freed by closing its staged instance;
+    never kill processes or delete other directories automatically.
+    """
     spec = ROOT / "reelforge-gui.spec"
     if not spec.is_file():
         raise PackageError(f"missing spec: {spec}")
-    kill_stale_app()  # a leftover process makes the COLLECT step fail on Windows
+    # Never stop installed or user-run instances to build a package.
     DIST.mkdir(exist_ok=True)
     # PyInstaller rejects --onefile when a .spec is given ("makespec options not
     # valid when a .spec file is given"), so the onefile variant is expressed in
@@ -192,7 +171,7 @@ def build_app(*, onefile: bool = False) -> Path:
     env = dict(os.environ)
     if onefile:
         env["REELFORGE_ONEFILE"] = "1"
-    args = [_pyinstaller(), str(spec), "--noconfirm", "--distpath", str(DIST), "--workpath", str(BUILD)]
+    args = [*_pyinstaller(), str(spec), "--noconfirm", "--distpath", str(DIST), "--workpath", str(BUILD)]
     run(args, cwd=str(ROOT), env=env)
     exe_name = APP_NAME + (".exe" if os.name == "nt" else "")
     exe = DIST / exe_name if onefile else DIST / APP_NAME / exe_name
@@ -451,23 +430,152 @@ def fetch_ffmpeg(dest: Path | None = None) -> Path:
     return target_bin
 
 
+def verify_bundled_tools(bundle_dir: Path) -> None:
+    """Fail closed if bundled ffmpeg/ffprobe are missing, broken, or lack ASS.
+
+    Checks both ``bin`` (Windows/Linux) and ``Contents/Resources/bin`` (macOS
+    .app).  Rejects symlinks that escape the bundle directory.  Runs each tool
+    with a bounded subprocess timeout, verifies the version banner starts with
+    ``ffmpeg`` / ``ffprobe``, and confirms ffmpeg has the ``ass`` filter by
+    splitting the ``--filters`` output on whitespace (not substring match).
+    """
+    if bundle_dir.suffix == ".app":
+        bin_dir = bundle_dir / "Contents" / "Resources" / "bin"
+    else:
+        bin_dir = bundle_dir / "bin"
+
+    suffix = ".exe" if os.name == "nt" else ""
+    resolved_bundle = bundle_dir.resolve()
+
+    resolved: dict[str, Path] = {}
+    for name in ("ffmpeg", "ffprobe"):
+        tool = bin_dir / (name + suffix)
+        if not tool.is_file():
+            raise PackageError(f"bundled {name} missing: {tool}")
+        try:
+            real = tool.resolve()
+        except OSError as exc:
+            raise PackageError(f"cannot resolve {tool}: {exc}") from exc
+        if not real.is_relative_to(resolved_bundle):
+            raise PackageError(
+                f"{name} resolves outside bundle ({real}): symlink escape rejected"
+            )
+        resolved[name] = real
+
+    for name, path in resolved.items():
+        try:
+            proc = subprocess.run(
+                [str(path), "-version"],
+                capture_output=True, text=True, timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise PackageError(f"bundled {name} not functional: {exc}") from exc
+        if proc.returncode != 0:
+            raise PackageError(
+                f"bundled {name} exited {proc.returncode}: {(proc.stderr or '')[:500]}"
+            )
+        first_line = (proc.stdout or "").split("\n", 1)[0].strip()
+        if not first_line.startswith(name + " version "):
+            raise PackageError(
+                f"bundled {name} wrong executable: '{first_line}' "
+                f"(expected version line starting with '{name}')"
+            )
+
+    # ASS filter check — exact column match via split, not substring bypass.
+    try:
+        proc = subprocess.run(
+            [str(resolved["ffmpeg"]), "-filters"],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise PackageError(f"cannot query ffmpeg filters: {exc}") from exc
+    if proc.returncode != 0:
+        raise PackageError(
+            f"ffmpeg -filters exited {proc.returncode}: {(proc.stderr or '')[:500]}"
+        )
+    found_ass = False
+    for line in (proc.stdout or "").splitlines():
+        cols = line.split()
+        if (len(cols) >= 3 and cols[1] == "ass" and cols[2] == "V->V"
+                and len(cols[0]) in (2, 3)
+                and all(c in ".TSC" for c in cols[0])):
+            found_ass = True
+            break
+    if not found_ass:
+        raise PackageError(
+            "bundled ffmpeg lacks the 'ass' filter (subtitle burn-in will fail)"
+        )
+    log(f"bundled tools verified in {bin_dir}")
+
 # --------------------------------------------------------------------------
 # platform wrappers
 # --------------------------------------------------------------------------
+def _windows_build_id(exe_dir: Path) -> str:
+    """Read the build stamp from a PyInstaller onedir bundle.
+
+    Returns ``VERSION+<commit>`` or ``VERSION+<commit>.dirty``, falling back to
+    ``VERSION+unknown`` when the metadata file is absent, corrupt, oversized,
+    or fails validation.
+    """
+    import json
+    import re
+
+    fallback = f"{VERSION}+unknown"
+    try:
+        root = exe_dir.resolve()
+        p = (root / "_internal" / "reelforge" / "_build_info.json").resolve()
+        if not p.is_relative_to(root):
+            return fallback
+        with p.open("rb") as fh:
+            raw = fh.read(8193)
+        if len(raw) > 8192:
+            return fallback
+        data = json.loads(raw)
+    except (OSError, ValueError, RuntimeError):
+        return fallback
+    if not isinstance(data, dict):
+        return fallback
+    if data.get("version") != VERSION:
+        return fallback
+    commit = data.get("commit")
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{12,64}", commit):
+        return fallback
+    dirty = data.get("dirty")
+    if not isinstance(dirty, bool):
+        return fallback
+    return VERSION + "+" + commit + (".dirty" if dirty else "")
+
+
 def make_windows_installer(exe_dir: Path) -> Path:
     iss = ROOT / "packaging" / "windows" / "reelforge.iss"
     if not iss.is_file():
         raise PackageError(f"missing Inno Setup script: {iss}")
+    build_id = _windows_build_id(exe_dir)
+    if build_id == f"{VERSION}+unknown":
+        raise PackageError(
+            "cannot determine build provenance (build_id is 'unknown'); "
+            "build from a Git checkout with Git on PATH"
+        )
+    # Copy the two fixed Ming helper scripts into bundle_dir/tools/ so the
+    # Inno Setup installer ships them without manual copying.
+    _ming_tools = ("ming_local_server.py", "start_reelforge_with_ming.ps1")
+    _tools_src = ROOT / "tools"
+    _tools_dst = exe_dir / "tools"
+    _tools_dst.mkdir(parents=True, exist_ok=True)
+    for _name in _ming_tools:
+        shutil.copy2(_tools_src / _name, _tools_dst / _name)
     iscc = shutil.which("iscc") or shutil.which("ISCC")
     if not iscc:
         cand = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Inno Setup 6" / "ISCC.exe"
         iscc = str(cand) if cand.is_file() else None
     if not iscc:
         raise PackageError("Inno Setup not found (winget install JRSoftware.InnoSetup)")
-    run([iscc, f"/DAppVersion={VERSION}", f"/DSourceDir={exe_dir}", f"/DOutputDir={DIST}", str(iss)])
-    out = DIST / f"ReelForge-Setup-{VERSION}.exe"
+    base_name = f'ReelForge-Setup-{build_id}'
+    run([iscc, f"/DAppVersion={VERSION}", f"/DSourceDir={exe_dir}", f"/DOutputDir={DIST}", f"/DOutputBaseFilename={base_name}", str(iss)])
+    out = DIST / f'{base_name}.exe'
     if not out.is_file():
         raise PackageError(f"Inno Setup did not produce {out}")
+    out.with_suffix('.exe.sha256').write_text(f'{sha256(out)}  {out.name}\n', encoding='ascii', newline='\n')
     return out
 
 
@@ -662,6 +770,14 @@ def main(argv: list[str] | None = None) -> int:
         target = args.target
         artifacts: list[Path] = []
 
+        _INSTALLER_TARGETS = {"windows", "macos", "linux", "all"}
+        if args.skip_ffmpeg and target in _INSTALLER_TARGETS:
+            raise PackageError(
+                "--skip-ffmpeg is not allowed for installer targets "
+                f"({', '.join(sorted(_INSTALLER_TARGETS))}); "
+                "use 'app' or 'onefile' for a developer build without bundled FFmpeg"
+            )
+
         if target == "ffmpeg":
             fetch_ffmpeg()
             return 0
@@ -684,15 +800,16 @@ def main(argv: list[str] | None = None) -> int:
                     verify_endpoints(exe)
                 artifacts.append(exe)
                 if not args.skip_ffmpeg:
-                    try:
-                        fetch_ffmpeg()
-                    except (PackageError, OSError) as exc:
-                        log(f"FFmpeg staging skipped: {exc}")
+                    fetch_ffmpeg()
+
 
         # `all` means "everything this host can build" — running the macOS
         # branch on Windows just raised "must run on macOS" after a 10-minute
         # build, losing the Windows installer it had already produced.
         wanted = {host_target()} if target == "all" else {target}
+        if wanted & {"windows", "macos", "linux"}:
+            verify_bundled_tools(app_dir(exe))
+
         if "windows" in wanted:
             win = make_windows_installer(app_dir(exe))
             artifacts.append(win)

@@ -58,6 +58,7 @@ class WebJob:
     error: str | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
     args: dict = field(default_factory=dict)
+    llm_endpoint: str | None = None
     progress: float = 0.0
     started: float = field(default_factory=time.monotonic)
     #: monotonic stamp when the job reached a terminal state. Without it,
@@ -93,7 +94,11 @@ class WebJob:
                 # The UI shows these instead of guessing from log text.
                 "progress": self.progress,
                 "elapsed": round(self.elapsed, 1),
-                "args": {k: v for k, v in self.args.items() if k != "work_dir"},
+                "llm_endpoint": self.llm_endpoint,
+                "args": {
+                    **{k: v for k, v in self.args.items() if k not in ("work_dir", "llm_url", "tts_url", "script_text")},
+                    **({"script_input": bool(self.args.get("script_text"))} if self.args.get("kind") == "motion" else {}),
+                },
                 # A dry run completes with an EDL and no media; the UI must not
                 # offer a video that will 404.
                 "has_video": self.has_video,
@@ -257,9 +262,36 @@ def _route_progress(stage: str, msg: str) -> None:
         # Deliberately NOT `job.stage = stage`: pipeline log lines are all
         # tagged "run", and that overwrote the real stage label ("transcribe",
         # "render") that _route_stage derives from Job.stage_done().
+        if stage == "llm-endpoint":
+            job.llm_endpoint = msg
         job.log.append(f"[{stage}] {msg}")
         if len(job.log) > 500:
             del job.log[: len(job.log) - 500]
+
+
+def _validate_url(name: str, value: str | None) -> None:
+    """Validate that *value* is a well-formed http(s) URL; raise 400 otherwise."""
+    from urllib.parse import urlsplit
+
+    raw = (value or '').strip(' ')
+    if not raw:
+        return
+    try:
+        if '?' in raw or '#' in raw:
+            raise ValueError
+        for c in raw:
+            if c.isspace() or ord(c) < 33 or ord(c) == 127 or c == '\\':
+                raise ValueError
+        parsed = urlsplit(raw)
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+            raise ValueError
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError
+        _ = parsed.port  # raises ValueError on malformed port
+        if parsed.port == 0:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(400, f'{name} must be a valid http(s) URL') from None
 
 
 def _validate_form(
@@ -330,11 +362,7 @@ def _validate_form(
     # Per-job endpoint overrides (GUI "Custom endpoints"): when set, they win
     # over env/tts.json/settings for this job; must be absolute http(s) URLs.
     for name, value in (("llm_url", llm_url), ("tts_url", tts_url)):
-        value = (value or "").strip()
-        if value and not value.startswith(("http://", "https://")):
-            raise HTTPException(
-                400, f"{name} must be a http(s) URL, got {value!r}"
-            )
+        _validate_url(name, value)
     # Boolean switches: the GUI sends "1"/"true" and "0"/"false"; reject
     # anything that isn't a recognizable spelling.
     for name, value in (
@@ -365,8 +393,15 @@ def _worker(job: WebJob, registry: "JobRegistry") -> None:
             return
         try:
             if job.args.get("kind") == "motion":
-                # Motion jobs have no source media: the prompt IS the input,
-                # and the pipeline builds the composition + narration itself.
+                # Motion jobs have no source media: the input is a prompt or
+                # pasted narration, and the pipeline builds composition + voice.
+                _motion_kw = {}
+                if job.args.get("script_text"):
+                    _motion_kw["script_text"] = job.args["script_text"]
+                if job.args.get("voice_backend"):
+                    _motion_kw["voice_backend"] = job.args["voice_backend"]
+                if job.args.get("ref_text"):
+                    _motion_kw["ref_text"] = job.args["ref_text"]
                 result = pipeline.run_motion(
                     job.args["prompt"],
                     job.output,
@@ -379,6 +414,7 @@ def _worker(job: WebJob, registry: "JobRegistry") -> None:
                     tts_url=job.args.get("tts_url"),
                     llm_url=job.args.get("llm_url"),
                     cancel_event=job.cancel,
+                    **_motion_kw,
                 )
             else:
                 result = pipeline.run(
@@ -469,6 +505,24 @@ def create_app(
 
     _ensure_listener()
     registry = JobRegistry(max_workers)
+    from .history import load_history
+    _t0 = time.monotonic()
+    for _i, _saved in enumerate(load_history(work_root, registry.keep)):
+        _completed = _saved["status"] == "completed"
+        _job = WebJob(
+            id=_saved["id"],
+            status=_saved["status"],
+            stage="done" if _completed else _saved["status"],
+            input_path=Path(_saved["input"]) if _saved.get("input") else None,
+            manifest=Path(_saved["manifest"]),
+            output=Path(_saved["output"]) if _completed and _saved.get("output") else None,
+            edl=Path(_saved["edl"]) if _completed and _saved.get("edl") else None,
+            args={"mode": _saved["mode"], **({"kind": "motion"} if _saved["mode"] == "motion" else {})},
+            progress=1.0 if _completed else 0.0,
+            started=_t0 + _i * 1e-6,
+            finished=_t0 + _i * 1e-6,
+        )
+        registry.add(_job)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -717,7 +771,7 @@ def create_app(
 
     @app.post("/motion")
     def create_motion(
-        prompt: str = Form(...),
+        prompt: str | None = Form(None),
         aspect: str | None = Form(None),
         target: str | None = Form(None),
         style: str | None = Form(None),
@@ -725,17 +779,38 @@ def create_app(
         vo_ref: UploadFile | None = Form(None),
         tts_url: str | None = Form(None),
         llm_url: str | None = Form(None),
+        script_text: str | None = Form(None),
+        voice_backend: str | None = Form(None),
+        ref_text: str | None = Form(None),
     ) -> dict:
-        """Prompt -> LLM script -> Ming TTS narration -> HyperFrames render -> mp4.
-
-        No source media: the prompt is the whole input. The job dir doubles
-        as the HyperFrames project dir, and output lands in it as output.mp4.
-        """
-        prompt = (prompt or "").strip()
-        if len(prompt) < 12:
-            raise HTTPException(
-                400, "prompt must be at least 12 characters — give the film a subject and a vibe"
-            )
+        """Render a prompt or pasted narration as a narrated motion-graphics MP4."""
+        if voice_backend is not None:
+            voice_backend = voice_backend.strip().lower() or None
+        _VOICE_BACKENDS = ("auto", "windows", "ming", "ming-local")
+        if voice_backend and voice_backend not in _VOICE_BACKENDS:
+            raise HTTPException(400, f"invalid voice_backend: {voice_backend!r} (expected one of {', '.join(_VOICE_BACKENDS)})")
+        if script_text is not None:
+            if prompt and prompt.strip():
+                raise HTTPException(400, "provide either prompt or script_text, not both")
+            try:
+                motion_engine.script_from_text(script_text)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from None
+            llm_url = None
+        else:
+            prompt = (prompt or "").strip()
+            if len(prompt) < 12:
+                raise HTTPException(
+                    400, "prompt must be at least 12 characters — give the film a subject and a vibe"
+                )
+        if voice_backend == "windows":
+            if tts_url:
+                raise HTTPException(400, "voice_backend 'windows' cannot be combined with tts_url")
+            if vo_ref is not None:
+                raise HTTPException(400, "voice_backend 'windows' cannot be combined with vo_ref")
+        if voice_backend == "ming-local":
+            if tts_url:
+                raise HTTPException(400, "voice_backend 'ming-local' cannot be combined with tts_url")
         aspect = aspect or "9:16"
         if aspect not in _MOTION_ASPECTS:
             raise HTTPException(
@@ -753,9 +828,7 @@ def create_app(
                 400, f"invalid style: {style!r} (expected one of {', '.join(motion_engine.PALETTES)})"
             )
         for name, value in (("llm_url", llm_url), ("tts_url", tts_url)):
-            value = (value or "").strip()
-            if value and not value.startswith(("http://", "https://")):
-                raise HTTPException(400, f"{name} must be a http(s) URL, got {value!r}")
+            _validate_url(name, value)
         if dry_run is not None and dry_run != "" and dry_run not in _TRUE and dry_run not in _FALSE:
             raise HTTPException(400, f"dry_run must be a true/false switch, got {dry_run!r}")
 
@@ -804,7 +877,7 @@ def create_app(
             args={
                 "kind": "motion",
                 "mode": "motion",
-                "prompt": prompt,
+                "prompt": prompt or "",
                 "aspect": aspect,
                 "target_seconds": target_s,
                 "style": style,
@@ -813,6 +886,9 @@ def create_app(
                 "vo_ref": vo_ref_path,
                 "tts_url": (tts_url or "").strip() or None,
                 "llm_url": (llm_url or "").strip() or None,
+                **({"script_text": script_text} if script_text else {}),
+                **({"voice_backend": voice_backend} if voice_backend else {}),
+                **({"ref_text": ref_text} if ref_text else {}),
             },
         )
         registry.add(job)

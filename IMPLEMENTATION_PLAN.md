@@ -1,123 +1,30 @@
-# ReelForge — Implementation Plan
+# ReelForge December review — release roadmap
 
-Companion to AUDIT_REPORT.md. Phases map to the mission phases.
+Source: `C:\Users\BonsaiWindow\Desktop\ReelForge-Review.md` (December 17, 2026, baseline `af44d56`) and `ReelForge-Master-Prompt.md`. Agent A = `192.168.68.100:8080/v1`; B = `100.91.60.109:8080/v1`. Approvals require supervisor diff review plus actual tests; no artifact is approved for distribution until release acceptance passes. The [previous implementation plan](IMPLEMENTATION_PLAN.pre-review.md) is preserved separately.
 
-## Phase 2 — Word alignment
+| ID | Priority / reference | Owner / dependencies | Scope and acceptance | State |
+|---|---|---|---|---|
+| RF-01 | P0 §1 | B | `reelforge/package.py`, release workflow, tests: fail closed for missing/nonworking bundle tools and missing ASS; verify no-build and negative CI. Build final setup; fresh and upgrade validation without system FFmpeg, caption render and QA. | Source integrated; rebuilt frozen app passed Forge QA without PATH FFmpeg; installed fresh/upgrade gates open |
+| RF-02 | P0 §1 | A | `reelforge/engine/llm.py`, regression tests: explicit endpoint before discovery; safe failures and no cloud fallback; independent concurrent jobs; actual Forge/Motion calls. | Source and frozen Forge confirmed; frozen Motion dry-run confirmed; narrated Motion still open |
+| RF-03 | P1 §§1,11 | B after RF-01 | Build version + short commit in packaging, Environment, manifests, checksums; upgrade shortcut and build identity verified. | Build ID verified in frozen Environment API and manifests; Windows filename and SHA-256 verified; installed upgrade remains open |
+| RF-04 | P1 §§1,4,9 | B after RF-01; E2E after RF-02, RF-07 | Offline Motion schema, markup escaping, timing, dimensions, cancellation, dependency/speech/QA failures; opt-in licensed fixture short/long/Motion runs, durations/device/peak memory/output/QA recorded. | Source Forge short/long and frozen short passed technical QA; Motion planning and silent HyperFrames render verified; ten offline Motion composition cases pass. Frozen long-form also passed technical QA. Real narrated Motion, wider fixtures, cancellation and dependency-failure coverage remain open. |
+| RF-05 | P1 §§1,4,6 | A after RF-02/RF-06 | `config.py`, `doctor.py`, desktop: per-workflow preflight, download sizes, devices, selected endpoint/data disclosure, opt-in cloud, strict offline with pinned/provisioned browser and GSAP assets; blocked-network tests. | Workflow dependency summaries and explicit model preflight implemented. Desktop presentation, provisioning, cloud consent and strict offline remain open. |
+| RF-06 | P1 Master §§6,8 | A after RF-02; B UI after RF-07 | Configurable primary/secondary/model, limits and streaming, readiness and failover policy, persistence and secret redaction. Actual structured inference from both local bases. | Opt-in streaming and saved primary/secondary preflight failover integrated and tested with real inference; completion retry policy, request limits, selectable model, settings UI and secure credentials remain open. |
+| RF-07 | P1 Master §§7–8; review §§4,7 | A/B split adapter vs UI | `tts.py`, Motion, provider settings: verify actual API, voice/language/preview, validated and cached narration, measured timing and captions, graceful recovery, consent, real render. Existing OpenAI-compatible service compatibility. | Native Ming catalog CLI verified against actual `/voices`; health and synthesis metadata verified separately. Blocking dependency for narration: a documented way to transfer WAV bytes from the Ming host. |
+| RF-08 | P1 §§1,5,8 | B after RF-03 | `web/server.py`, desktop/manifest, UI: restore interrupted jobs, retry, retention cleanup/cache accounting, validated local source selection and relink, configurable uploads; restart and large-source tests. | Local history restoration implemented in the API and desktop job views; retry, native source selection, relink, retention and large-library performance remain open |
+| RF-09 | P2 §§1,5,7–8,10 | B following RF-08 | Split views/styles/controls/API without framework; share CLI/API re-render preparation and QA; surface degraded features, backend and timing provenance; parity and bundled resource tests. | Queued |
+| RF-10 | P2 §§1,6–11 | A after related fixes | README, release docs: Motion, dependencies/models/devices/formats, download/privacy/voice consent, re-render transcription, dry run, QA exit codes, honest timing/benchmark claims; exact reproducible commands. | Saved endpoints, Motion dry runs and qualified offline notes updated; broader architecture, release and benchmark docs still open |
+| RF-11 | Roadmap phase 2 §§3,9,12 | A, licensed annotated fixtures and evaluator needed | Benchmark gameplay, interview, commentary/long take; recall@24, duplicates, hook, boundaries, human approval. Ablate keyframes, events, emotion/reaction cues, semantic dedup/context. Alternatives and regenerate around approved/rejected moments; held-out uplift before rollout. | Deferred pending fixtures and baseline; feature expansion before measurement would be untestable |
+| RF-12 | Roadmap phase 3 §§5,8,12 | B after RF-08/09 | Minimal EDL review and synchronized transcript first, then trim/reorder/delete/split/preview/undo/redo, waveforms/inspector/captions/chapters, relink and versioned portable projects, per-clip suggestions; multitrack only after single-track round trip. | Deferred until job persistence and EDL editing foundations are validated |
+| RF-13 | Roadmap phase 4 §§4,12 | A/B after RF-04/07/09 | Validated storyboard vocabulary, 30–50 useful layouts including charts, diagrams, maps, product visuals and B-roll; brand kits/audio/effects/camera, per-scene regeneration retaining locked scenes; visual overflow/safe margins/contrast/readability and timing tests. | Deferred behind working narration and renderer baseline |
+| RF-14 | Roadmap phase 5 §§8,12 | B after RF-08/12 | Resource-aware batch/watch queues, GPU encode with measured quality/software fallback, multi-ratio/platform variants, thumb/title/description/presets, local model management and documented extension boundary. | Deferred behind stable queue, source and project lifecycle |
 
-- Files: `reelforge/engine/alignment.py`, `reelforge/doctor.py`, `reelforge/engine/transcribe.py`.
-- Install `align`/`asr` extras (torch 2.15.0 CPU, transformers, soundfile) via uv from lock.
-- Keep the existing engine (Wav2Vec2-CTC + Viterbi window DP) — it is sound; the problem was
-  availability, not algorithm. Changes:
-  - doctor align check → `find_spec(torch) & find_spec(transformers) & find_spec(soundfile)`
-    (mirrors `Wav2Vec2Aligner.available()`), plus honest model-cache status line.
-  - `refine_words`/`Wav2Vec2Aligner` error messages: actionable install hint
-    (`pip install "reelforge[align]"`), missing-model message (HF fetch + size),
-    device fallback (cpu).
-  - Verify word timestamps are actually rewritten (median boundary precision < 30 ms target,
-    `report.aligned == True`, `report.model == wav2vec2 id`) on real + synthetic audio.
-- Fallback: coarse ASR timestamps remain the documented path when align stack or model
-  is unavailable (`report.aligned == False`, reason surfaced in doctor/UI).
+## Release gates still open and why
 
-## Phase 3 — Speaker diarization
+- **RF-01/RF-03: install and upgrade.** The current Windows account already has the same Inno AppId registered; Windows Sandbox is unavailable. Validate a fresh setup and an upgrade from the prior installer in a disposable Windows VM or a separately authorized isolated account. Confirm shortcut target, build ID, FFmpeg path, fresh captioned render, and data preservation before distribution.
+- **RF-04/RF-07: narrated Motion.** Native Ming’s verified synthesis response names a WAV on the server but does not deliver bytes to this client. Require a documented audio-byte endpoint or authorized read-only shared directory before adding transport, caching, consent, voice selection, timing/captions, and real mux/QA. Silent video and estimated scripts do not satisfy this gate. Additional failure/cancellation fixtures and peak-memory measurements are not claimed by current smoke tests.
+- **RF-05/RF-06/RF-10: privacy, model/dependency settings, documentation.** A strict offline control needs local provisioning of renderer assets and model files plus an actual blocked-network test. A settings UI should expose a consistent precedence and safe storage/consent model rather than label the existing hybrid path offline or put secrets in another JSON file. Completion retries need an explicit budget and policy because a timed-out POST may already have transmitted private input or spent compute. Finish dependency/download/device, model/request, consent and support documentation alongside those controls.
+- **RF-08/RF-09: durable editing foundations.** Do not auto-rerun recovered manifests without reliable source identity, relinking, and reusable-stage validation. Do not delete old artifacts before distinguishing project-owned data from disposable cache. Split bundled frontend resources with parity checks before changing view/navigation or adding a timeline; this revision only restores existing views and previews.
+- **RF-11–RF-14: editorial and professional roadmap.** Require licensed, human-annotated footage and a held-out benchmark before changing ranking; stabilize the single-track EDL/project lifecycle before complex timeline or batch work; validate the renderer/audio baseline before expanding layout, branding or regeneration; compare software/GPU output quality before GPU defaults or parallel scheduling.
 
-- Install `diarize` extra (whisperx latest + pyannote chain) after lock upgrade.
-- Verify `import whisperx`, `whisperx.load_model("small", compute_type="int8")` (open model),
-  `DiarizationPipeline` construction, and the **gated** step: no token → precise
-  `DiarizationError`/status `no-token` with license URL + `HF_TOKEN` instructions.
-- Keep `engine/diarization.py` contract (statuses ok/disabled/no-diarizer/no-token/failed;
-  cache dir `diarize`; `normalise_turns`; `provenance == "measured@SPEAKER_xx"`).
-- doctor: OK only when whisperx importable **and** token present (else WARN with exact
-  requirement) — no false availability.
-- E2E on real media: NOT TESTED end-to-end without a token (documented limitation);
-  all code paths up to the license gate verified.
-
-## Phase 4 — Noise suppression
-
-- Install `clean` extra (deepfilternet 0.5.6 + deps: torch, scipy, numba, ...).
-- Verify `from df import enhance, init_df`, model files shipped in the wheel
-  (`df/preprocessed/...`); if wheel lacks models, download into user data dir.
-- `engine/audio_clean.py`: keep 16 kHz mono contract, PCM_16 output, never-raise design;
-  add/verify: progress callback, error status, output-differs check in tests
-  (SNR/RMS delta between in/out), original audio preserved (input untouched).
-- Settings: `--clean-audio` / `REELFORGE_AUDIO_CLEAN` → `settings.clean_audio` →
-  `stages.prepare(clean=...)`. Verify the flag actually changes pipeline behavior.
-
-## Phase 5 — Auto-reframe / YOLO
-
-- Install `reframe` extra (ultralytics + torchvision + polars + matplotlib...).
-- `engine/reframe.py`: add `ensure_weights(model, log)` — resolve local file →
-  `$REELFORGE_WEIGHTS_DIR` / user-data `models/` → download
-  `https://github.com/ultralytics/assets/releases/download/v8.3.0/yolov8n.pt` (atomic tmp→rename,
-  size check, progress log) → return path. `plan()`/`detect()` use it.
-- Verify on real frames: person bbox found, crop track status `ok`, per-clip crop filter
-  string valid for ffmpeg (`crop=w:h:x:y, scale=...`), smooth window 3, quantise 0.25 s.
-- Multi-person: `best()` picks highest-conf person centre (existing); verify no wild
-  jumps (smooth + quantise). No-person videos: status `no-subject` (static centred crop).
-- Settings: `--auto-reframe` / `REELFORGE_AUTO_REFRAME`; conf threshold `MIN_CONFIDENCE=0.25`.
-
-## Phase 6 — Windows dependency management
-
-- venv = `uv sync --all-extras` from repaired lock (reproducible).
-- `pyproject.toml`: keep extras; ensure `align`/`asr` lists match reality
-  (transformers, torch, soundfile). No unrelated downgrades.
-- `reelforge-gui.spec`: collect installed AI stacks:
-  `collect_all` for torch, torchaudio, torchvision (if present), transformers,
-  whisperx, ultralytics, deepfilternet (module `df`), soundfile, safetensors,
-  numba, pyannote.audio/core/pipeline, scipy (data); keep existing exclusions
-  (matplotlib, pytest, IPython, torch_xla); **do not bundle** HF cache / weights.
-- FFmpeg: already staged into `dist/ReelForge/bin` by `package.py fetch_ffmpeg`;
-  doctor must locate bundled `bin/ffmpeg` first (verify `engine.ffmpeg._find` order in
-  packaged exe — REELFORGE_FFMPEG override, bundled, PATH).
-- Model cache in packaged app: HF cache → `%LOCALAPPDATA%\ReelForge\cache\huggingface`
-  (via `default_hf_cache()` / `REELFORGE_HF_CACHE`); YOLO weights →
-  `%LOCALAPPDATA%\ReelForge\models`. First-run downloads logged with progress;
-  doctor reports cache state.
-- CPU inference: torch is CPU on Windows PyPI — everything (aligner, voxtral fallback,
-  whisperx, ultralytics) runs on CPU; verify no hard CUDA assumption (search
-  `cuda` in engine/ — only `platform_info()` GPU hint + transcribe device setting).
-
-## Phase 7 — Settings audit
-
-- Build full matrix (setting × default × CLI × env × UI × pipeline effect × invalid input).
-- For each: trace flag → `FeatureSettings` → stage call → observable output.
-- Repairs expected: any flag that is parsed but never consumed (to verify: none known;
-  `hyperframes_cli` consumed by hyperframes engine; `REELFORGE_ASR_DTYPE` etc.).
-- UI: `/api/doctor` must show the same statuses as CLI doctor after fixes.
-
-## Phase 8 — E2E + regression tests
-
-- New tests under `tests/` (pytest):
-  - `test_alignment_e2e`: synthetic + real short audio → `aligned=True`, precision < 30 ms,
-    word boundaries shift toward measured frames; missing-model path raises meaningful error.
-  - `test_diarization`: import + open model load; no-token path returns `no-token` status
-    (no exception leak); assign_speakers merges turns, provenance tag.
-  - `test_audio_clean`: noise synth → enhanced output differs (energy/SNR), clean input
-    passes through, failure path returns `failed` not exception.
-  - `test_reframe`: weight download (mocked URL + real once), person frame → ok track;
-    no-person → no-subject; ffmpeg filter string syntax check.
-  - settings matrix test: each flag toggles the expected stage (inspect manifest/stage calls).
-- Real-media E2E: `python -m reelforge run media/... --mode short --asr-backend faster-whisper
-  --alignment fine --clean-audio --auto-reframe -o out.mp4` → verify output.mp4,
-  subtitles, manifest details, re-open project (work dir persistence).
-
-## Phase 9 — Installer rebuild
-
-1. `git` checkpoint. 2. Back up existing `dist/ReelForge-Setup-0.1.0.exe`
-   → `dist/backup/ReelForge-Setup-0.1.0.exe.bak-<date>` (+ SHA256).
-3. Clean `build/`, old `dist/ReelForge*` artifacts (keep backup).
-4. `python -m reelforge.package windows` (full: pyinstaller → self-tests → ffmpeg → Inno).
-5. Install into clean temp dir; run installed exe; doctor (all four features OK);
-   short real-media job in the installed app; verify model downloads/caching + CPU.
-6. Record sizes/hashes in BUILD_REPORT.md.
-
-## Risks & mitigations
-
-- **whisperx/transformers 5.x API drift**: if whisperx breaks under transformers 5.22,
-  pin whisperx-compatible transformers within lock (do NOT downgrade torch/safetensors
-  blindly); verify with import + open-model load test before declaring Phase 3 done.
-- **DeepFilterNet 0.5.6 (2023) under torch 2.15**: verify `init_df`/`enhance` smoke test;
-  if broken, document limitation and keep CLI `deep-filter` fallback documented.
-- **Installer size**: torch CPU wheel ~200-400 MB + deps; onedir ~1-2 GB is acceptable;
-  do NOT bundle HF weights (first-run download, user-facing progress).
-- **GPU busy (vLLM)**: CPU torch avoids CUDA contention entirely.
-- **HF gate**: diarization E2E NOT TESTED without token — report honestly, never fake.
+A deferral is not a completion claim. Existing untracked workspace files and installed app are not release inputs. Use isolated worktrees for proposals and validation; do not publish or replace the real installation as part of source verification.

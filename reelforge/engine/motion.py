@@ -23,11 +23,13 @@ stay reproducible. All injected text is HTML-escaped.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -155,7 +157,7 @@ _SCRIPT_SYSTEM = (
     "simple geometric motion). "
     "Return ONLY a JSON object with exactly this shape:\n"
     '{"title": "short punchy film title (5-12 words)",\n'
-    ' "scenes": [{"text": "one narration sentence for this scene (8-18 words, spoken in ~3-6 seconds)",\n'
+    ' "scenes": [{"text": "one narration sentence for this scene (brief phrase or sentence fitting the narration budget)",\n'
     '             "visual": "the on-screen headline for this scene (2-6 words)",\n'
     '             "kind": "title" | "beat" | "outro"}]}\n'
     "Rules: the first scene has kind \"title\" (its visual is the film title), "
@@ -170,10 +172,13 @@ _SCRIPT_SYSTEM = (
 def generate_script(prompt: str, llm, target_seconds: float = 30.0) -> MotionScript:
     """Ask the LLM for a scene script shaped to `target_seconds`."""
     n = max(3, min(12, int(round(target_seconds / 4))))
+    tail = (n - 1) * TAIL_SECONDS + OUTRO_TAIL_SECONDS
+    char_budget = max(8 * n, round((target_seconds - tail) * DEFAULT_CHARS_PER_SEC))
     user = (
         f"Prompt: {prompt.strip()}\n"
         f"Target length: about {target_seconds:.0f} seconds, so use exactly {n} scenes. "
-        f"Aim for a total narration of roughly {int(target_seconds * DEFAULT_CHARS_PER_SEC)} characters."
+        f"Aim for a total narration of roughly {char_budget} characters across all scenes excluding scene holds. "
+        f"For clips under ten seconds use only a short phrase for each scene."
     )
     obj = llm.json(
         [
@@ -185,6 +190,149 @@ def generate_script(prompt: str, llm, target_seconds: float = 30.0) -> MotionScr
         temperature=0.7,
     )
     return obj
+
+
+MAX_SCRIPT_CHARS = 6000
+MAX_TTS_CHUNK = 400
+
+
+def _speakable_lines(text: str) -> list[str]:
+    """Drop markup/code lines that must never be narrated aloud.
+
+    Keeps prose (including flag explanations like '-d runs it detached...').
+    Drops: fenced code blocks (``` ... ```, including ```bash), bare language
+    headers ('Bash', 'Shell:', ...), '[Visual]:' stage directions, shell
+    command lines (first token a known command, or a '$ ' prompt), and
+    flag-only lines ('--name my-web', '-p 8080:80'). A leading 'Title: '
+    prefix is stripped and the remainder kept as prose. A line wrapped in
+    double quotes has the outer quotes removed. Unbalanced fences swallow
+    the rest of the input (treated as code).
+    """
+    import re as _re
+    _commands = {
+        "docker", "docker-compose", "git", "curl", "wget", "npm", "pip",
+        "pip3", "python", "python3", "node", "npx", "brew", "apt", "apt-get",
+        "yarn", "pnpm", "kubectl", "helm", "aws", "az", "gcloud", "ssh",
+        "scp", "rsync", "cd", "ls", "pwd", "mkdir", "rm", "cp", "mv", "cat",
+        "echo", "export", "source", "chmod", "kill", "ps", "killall",
+        "systemctl", "service", "df", "du", "top", "htop", "grep", "sed",
+        "awk", "find", "tar", "zip", "unzip", "lsb_release", "which", "env",
+    }
+    _languages = {"bash", "shell", "terminal", "python", "javascript",
+                  "typescript", "json", "yaml", "yml", "code", "sh", "zsh"}
+    out: list[str] = []
+    in_fence = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        m = _re.match(r"(?i)^title:\s*(.+)$", line)
+        if m:
+            # Title remainder is prose (e.g. 'Docker in 5 Minutes'); bypass
+            # the command/language filters below.
+            out.append(m.group(1).strip())
+            continue
+        if _re.match(r"(?i)^\[visual\]", line):
+            continue
+        if _re.fullmatch(r"(?i)[a-z][a-z0-9]*:?", line) and line.rstrip(":").lower() in _languages:
+            continue
+        if line.startswith("$ "):
+            continue
+        first = line.split(None, 1)[0].lower()
+        if first in _commands or (first.startswith("sudo") and len(line.split()) > 1 and line.split()[1].lower() in _commands):
+            continue
+        if _re.fullmatch(r"--?[a-zA-Z][\w-]*(\s+\S+)?", line):
+            continue
+        if len(line) > 1 and line.startswith('"') and line.endswith('"'):
+            line = line[1:-1].strip()
+        if line:
+            out.append(line)
+    return out
+
+def script_from_text(text: str) -> MotionScript:
+    """Build a MotionScript from raw narration text.
+
+    Splits on sentence boundaries and newlines, then greedily chunks to
+    MAX_TTS_CHUNK characters. First scene is title, last is outro (if multi).
+    Raises ValueError with fixed messages; never echoes input text.
+    """
+    import re
+
+    if not isinstance(text, str):
+        raise ValueError("text must be a string")
+    if len(text) > MAX_SCRIPT_CHARS:
+        raise ValueError(f"text exceeds {MAX_SCRIPT_CHARS} characters")
+    if not any(c.isalnum() for c in text):
+        raise ValueError("text must contain at least one alphanumeric character")
+
+    chunks: list[str] = []
+    all_tokens: list[str] = []
+    current: list[str] = []
+    current_len = 0
+
+    def _flush():
+        nonlocal current, current_len
+        if current:
+            chunks.append(" ".join(current))
+            current = []
+            current_len = 0
+
+    for line in _speakable_lines(text):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        for piece in re.split(r'(?<=[.!?…])\s+', stripped):
+            for word in piece.split():
+                if len(word) > MAX_TTS_CHUNK:
+                    raise ValueError(f"token exceeds {MAX_TTS_CHUNK} characters")
+                all_tokens.append(word)
+                space = 1 if current else 0
+                if current and current_len + space + len(word) > MAX_TTS_CHUNK:
+                    _flush()
+                current.append(word)
+                current_len += (1 if len(current) > 1 else 0) + len(word)
+            if current_len >= 100:
+                _flush()
+        _flush()
+
+    if not all_tokens:
+        raise ValueError("text contains no words")
+    # Merge short chunks to cut per-call TTS overhead: two adjacent
+    # chunks both under 120 chars combine when the result stays within
+    # MAX_TTS_CHUNK. Long chunks (the visual focus of their scene) are
+    # never merged, either side.
+    merged: list[str] = []
+    for chunk in chunks:
+        if (merged and len(merged[-1]) < 120 and len(chunk) < 120
+                and len(merged[-1]) + 1 + len(chunk) <= MAX_TTS_CHUNK):
+            merged[-1] = merged[-1] + " " + chunk
+        else:
+            merged.append(chunk)
+    chunks = merged
+    if len(chunks) > 80:
+        raise ValueError("too many scenes (maximum 80)")
+
+    scenes: list[MotionScene] = []
+    n = len(chunks)
+    for i, chunk in enumerate(chunks):
+        words = chunk.split()
+        visual = " ".join(words[:5])
+        if len(visual) > 42:
+            visual = visual[:42].rsplit(" ", 1)[0] if " " in visual[:42] else visual[:42]
+        kind = "title" if i == 0 else ("outro" if i == n - 1 and n > 1 else "beat")
+        scenes.append(MotionScene(text=chunk, visual=visual, kind=kind))
+
+    title_words = all_tokens[:5]
+    title = " ".join(title_words)
+    if len(title) > 42:
+        title = title[:42].rsplit(" ", 1)[0] if " " in title[:42] else title[:42]
+
+    return MotionScript(title=title, scenes=scenes)
 
 
 # ---------------------------------------------------------------------------
@@ -202,7 +350,7 @@ def pick_palette(style: str | None, seed: str) -> str:
     if style and style in PALETTES:
         return style
     keys = sorted(PALETTES)
-    return keys[abs(hash(seed)) % len(keys)]
+    return keys[int(hashlib.sha256(seed.encode("utf-8")).hexdigest(), 16) % len(keys)]
 
 
 def _scene_background(i: int, accent: str) -> str:
@@ -403,7 +551,21 @@ def prerequisites(timeout: float = 180.0) -> tuple[bool, str]:
     the npx cache; the first run downloads it). `--version` is not guaranteed
     on every CLI build, so a non-zero exit is not an automatic failure —
     the render itself would still work.
+
+    Results are cached per-process for 300 seconds, keyed by timeout.
     """
+    now = time.monotonic()
+    with _PREREQ_LOCK:
+        cached = _PREREQ_CACHE.get(timeout)
+        if cached is not None and now - cached[0] < _PREREQ_TTL:
+            return cached[1]
+    result = _probe_prerequisites(timeout)
+    with _PREREQ_LOCK:
+        _PREREQ_CACHE[timeout] = (now, result)
+    return result
+
+
+def _probe_prerequisites(timeout: float) -> tuple[bool, str]:
     npx = _npx()
     if not npx:
         return False, "no-node: npx not found on PATH (install Node.js 20+)"
@@ -422,6 +584,15 @@ def prerequisites(timeout: float = 180.0) -> tuple[bool, str]:
         return True, f"npx found but version probe failed: {exc}"
 
 
+_PREREQ_CACHE: dict[float, tuple[float, tuple[bool, str]]] = {}
+_PREREQ_LOCK = threading.Lock()
+_PREREQ_TTL = 300.0
+
+
+def _reset_prerequisites_cache() -> None:
+    """Clear the prerequisites result cache (for tests)."""
+    with _PREREQ_LOCK:
+        _PREREQ_CACHE.clear()
 def render_video(
     project: Path,
     out_mp4: Path,
@@ -434,6 +605,8 @@ def render_video(
     npx = _npx()
     if not npx:
         raise MotionError("npx not found on PATH — install Node.js 20+ for HyperFrames")
+    project = project.resolve()
+    out_mp4 = out_mp4.resolve()
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         npx, "--yes", "hyperframes", "render", str(project),
@@ -448,14 +621,14 @@ def render_video(
         proc = subprocess.run(
             cmd,
             capture_output=True, text=True, timeout=timeout, cwd=str(project),
+            encoding="utf-8", errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         )
     except subprocess.TimeoutExpired as exc:
         raise MotionError(f"hyperframes render timed out after {timeout:.0f}s") from exc
     if proc.returncode != 0 or not out_mp4.is_file():
-        tail = "\n".join(
-            "\n".join((proc.stderr or "") + "\n" + (proc.stdout or "")).strip().splitlines()[-15:]
-        )
+        combined = (proc.stderr or "") + "\n" + (proc.stdout or "")
+        tail = "\n".join(combined.strip().splitlines()[-15:])
         raise MotionError(f"hyperframes render failed (exit {proc.returncode}):\n{tail}")
     return out_mp4
 
@@ -506,17 +679,20 @@ def mux(video: Path, audio: Path, out_mp4: Path, *, log=None,
         lufs: float | None = None) -> Path:
     """Copy the rendered video and mux the narration as AAC.
 
-    lufs: when set, the narration runs through single-pass loudnorm to this
-    integrated target first (the same -14 LUFS house target as the footage
-    render path) — so the QA gate loudness check is meaningful for motion
-    films too. None = mux the narration untouched (legacy behaviour).
+    lufs: when set, the narration is normalised to this integrated loudness
+    target via the shared `_loudnorm_filter` helper (which measures whether
+    precompression is needed), then resampled to 48 kHz stereo for AAC output.
+    None = mux the narration untouched (legacy behaviour).
     """
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     args = ["-i", str(video), "-i", str(audio), "-map", "0:v:0"]
     if lufs is not None:
+        from .render import _loudnorm_filter
+        af = _loudnorm_filter(audio, lufs, preview=False)
         args += [
-            "-filter_complex", f"[1:a]loudnorm=I={lufs}:TP=-1.5:LRA=11[a]",
+            "-filter_complex", f"[1:a]{af}[a]",
             "-map", "[a]",
+            "-ar", "48000", "-ac", "2",
         ]
     else:
         args += ["-map", "1:a:0"]

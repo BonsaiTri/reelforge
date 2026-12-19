@@ -13,6 +13,7 @@ Two rules learned from these servers:
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -26,6 +27,7 @@ from pathlib import Path
 
 from .. import config as _config
 from ..logging import get_logger as _get_logger
+from .openai_stream import parse_sse_stream
 
 
 @dataclass
@@ -59,6 +61,30 @@ class LLMError(RuntimeError):
     pass
 
 
+def _endpoint_origin(url: str) -> str:
+    """Return scheme://host[:port] or '[unavailable]' for safe logging."""
+    from urllib.parse import urlsplit
+    try:
+        if not isinstance(url, str):
+            return "[unavailable]"
+        if any(ord(c) < 32 or ord(c) == 127 for c in url):
+            return "[unavailable]"
+        parsed = urlsplit(url)
+        if parsed.scheme not in ("http", "https"):
+            return "[unavailable]"
+        host = parsed.hostname
+        if host is None or not re.fullmatch(r"[a-zA-Z0-9.:-]+", host):
+            return "[unavailable]"
+        if ':' in host:
+            host = f'[{host}]'
+        origin = f"{parsed.scheme}://{host}"
+        if parsed.port is not None:
+            origin += f":{parsed.port}"
+        return origin
+    except (ValueError, TypeError):
+        return "[unavailable]"
+
+
 class LLM:
     def __init__(
         self,
@@ -68,6 +94,8 @@ class LLM:
         work_dir: str | Path | None = None,
         discover: bool | None = None,
         llm_url: str | None = None,
+        stream: bool = False,
+        llm_secondary_url: str | None = None,
     ) -> None:
         # Explicit providers win and disable discovery entirely (tests,
         # hermetic callers). Otherwise discovery runs on the first call.
@@ -76,6 +104,8 @@ class LLM:
         self.timeout = timeout
         self.work_dir = Path(work_dir).expanduser() if work_dir else None
         self.llm_url = llm_url
+        self.llm_secondary_url = llm_secondary_url
+        self.stream = stream
         # `discover=None` -> discover unless providers were injected;
         # `discover=True` -> always discover (used when a caller wants the
         # local endpoints even though it also passed a provider list);
@@ -96,49 +126,82 @@ class LLM:
         return cls(**kw)
 
     def _ensure_providers(self) -> None:
-        """Lazy discovery: never contacts the network at construction time.
-
-        Resolution order (plan rev-18 §3.1): explicit CLI/env > local probe
-        (llama.cpp -> Ollama -> vLLM -> LM Studio) > cloud API fallbacks.
-        """
+        """Lazy provider resolution: never contacts the network at construction time."""
         if self._discovered:
             return
         with self._lock:
-            if self._discovered or not self._discover_enabled:
+            if self._discovered:
                 return
-            # Block other callers until discovery has actually populated
-            # self.providers — a racing caller proceeding with [] would
-            # poison available()'s liveness cache ("no LLM reachable").
-            self.providers = discover_providers(self.work_dir)
+            if self.llm_url and not self._explicit:
+                self.providers = [Provider(name="explicit", base_url=self.llm_url, timeout=self.timeout)]
+                if (self.llm_secondary_url
+                        and self.llm_secondary_url.rstrip("/") != self.llm_url.rstrip("/")):
+                    self.providers.append(
+                        Provider(name="secondary", base_url=self.llm_secondary_url, timeout=self.timeout)
+                    )
+                self._discovered = True
+                return
+            if self._discover_enabled:
+                self.providers = discover_providers(self.work_dir)
             self._discovered = True
-            if self.llm_url:
-                # The settings-layer endpoint (--llm / $REELFORGE_LLM_URL) wins,
-                # with discovery's fallbacks still reachable behind it.
-                self.providers = [
-                    Provider(name="explicit", base_url=self.llm_url, timeout=240.0),
-                    *self.providers,
-                ]
 
     def invalidate_discovery(self) -> None:
         """Drop the cached endpoint (connection error on the active one)."""
         with self._lock:
             self._discovered = False
-            self.providers = []
+            if not self._explicit:
+                self.providers = []
             self._alive = None
             self._dead.clear()
             self._model_cache.clear()
-        clear_discovery_cache(self.work_dir)
+        if not self.llm_url and not self._explicit:
+            clear_discovery_cache(self.work_dir)
 
     def _post(self, provider: Provider, path: str, payload: dict, timeout: float) -> dict:
         body = json.dumps(payload).encode()
         headers = {"Content-Type": "application/json"}
+        if self.stream:
+            headers["Accept"] = "text/event-stream, application/json"
         if provider.api_key:
             headers["Authorization"] = f"Bearer {provider.api_key}"
         req = urllib.request.Request(provider.url(path), data=body, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode())
+            if not self.stream:
+                return json.loads(resp.read().decode())
+            content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            _ALLOWED_MIME = {
+                "text/event-stream",
+                "application/json",
+            }
+            if content_type not in _ALLOWED_MIME:
+                raise LLMError("unsupported response type") from None
+            try:
+                max_bytes = 8 * 1024 * 1024
+                if content_type == "text/event-stream":
+                    return parse_sse_stream(resp, max_bytes)
+                raw = resp.read(max_bytes + 1)
+                if len(raw) > max_bytes:
+                    raise LLMError("stream too large") from None
+                data = json.loads(raw.decode())
+                if not isinstance(data, dict):
+                    raise LLMError("invalid response format") from None
+                if "error" in data:
+                    raise LLMError("invalid response format") from None
+                choices = data.get("choices")
+                if not isinstance(choices, list) or not choices:
+                    raise LLMError("invalid response format") from None
+                first = choices[0]
+                if not isinstance(first, dict):
+                    raise LLMError("invalid response format") from None
+                msg = first.get("message")
+                if not isinstance(msg, dict):
+                    raise LLMError("invalid response format") from None
+                return data
+            except (OSError, http.client.HTTPException, UnicodeError, ValueError) as exc:
+                raise LLMError(f"stream read failed ({type(exc).__name__})") from None
 
     def _get(self, provider: Provider, path: str, timeout: float = 10.0) -> dict:
+        timeout = min(timeout, self.timeout)
         headers = {}
         if provider.api_key:
             headers["Authorization"] = f"Bearer {provider.api_key}"
@@ -146,21 +209,34 @@ class LLM:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode())
 
-    def model_for(self, provider: Provider) -> str:
+    def model_for(self, provider: Provider, *, timeout: float = 10.0) -> str:
         if provider.model:
             return provider.model
         if provider.name in self._model_cache:
             return self._model_cache[provider.name]
-        data = self._get(provider, "/models")
+        try:
+            data = self._get(provider, "/models", timeout=timeout)
+        except (OSError, ValueError, LLMError):
+            raise LLMError(f"{provider.name}: model lookup failed") from None
+
+        if not isinstance(data, dict):
+            raise LLMError(f"{provider.name}: unexpected /models response format")
         models = data.get("data") or data.get("models") or []
-        if not models:
+        if not isinstance(models, list) or not models:
             raise LLMError(f"{provider.name}: no models advertised")
-        # llama.cpp reports the gguf path; that is a valid model id here.
-        mid = models[0].get("id") or models[0].get("model") or models[0].get("name")
+        mid = None
+        for entry in models:
+            if not isinstance(entry, dict):
+                continue
+            raw = entry.get("id") or entry.get("model") or entry.get("name")
+            if isinstance(raw, str) and raw.strip():
+                mid = raw.strip()
+                break
         if not mid:
             raise LLMError(f"{provider.name}: could not read a model id")
         self._model_cache[provider.name] = mid
         return mid
+
 
     def available(self) -> list[Provider]:
         """Providers that answered since the last connection error.
@@ -175,6 +251,11 @@ class LLM:
         WITHOUT caching it, so the next call re-probes once discovery lands.
         Caching ``[]`` there would make every later call fail with "no LLM
         reachable" until a manual invalidate.
+
+        Limitation (legacy/injected providers only): liveness is determined by a bare GET /models probe;
+        model_for() is not called here, so a provider whose /models returns malformed data will still
+        appear alive until chat() fails on it.
+
         """
         log = _get_logger("llm")
         self._ensure_providers()
@@ -187,11 +268,15 @@ class LLM:
                     if p.name in self._dead:
                         continue
                     try:
-                        self._get(p, "/models", timeout=4.0)
+                        if self.llm_url and not self._explicit:
+                            self.model_for(p, timeout=4.0)
+                        else:
+                            self._get(p, "/models", timeout=4.0)
+
                         alive.append(p)
-                    except (urllib.error.URLError, OSError, ValueError, LLMError) as exc:
+                    except (OSError, ValueError, LLMError) as exc:
                         self._dead.add(p.name)
-                        log.warn(f"provider {p.name} unavailable: {exc}")
+                        log.warn(f"provider {p.name} unavailable ({type(exc).__name__})")
                 self._alive = alive
             return [p for p in self._alive if p.name not in self._dead]
 
@@ -213,10 +298,12 @@ class LLM:
         self._ensure_providers()
         provider = attempt_provider or (self.available() or [None])[0]
         if provider is None:
+            if self.llm_url and not self._explicit:
+                raise LLMError(
+                    "Explicit LLM endpoint unreachable. Check the configured URL and its /models response."
+                )
             raise LLMError(
-                "no LLM reachable. Start llama.cpp (:8080), Ollama (:11434), "
-                "vLLM (:8000) or LM Studio (:1234), set REELFORGE_LLM_URL, or "
-                "export OPENAI_API_KEY / OPENROUTER_API_KEY."
+                "no LLM endpoint available. Check REELFORGE_LLM_URL or start a local server."
             )
         model = self.model_for(provider)
 
@@ -225,7 +312,7 @@ class LLM:
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
-            "stream": False,
+            "stream": self.stream,
         }
         # Ask reasoning models to skip the think block. Two spellings because
         # there is no standard: `chat_template_kwargs.enable_thinking=false` is
@@ -237,17 +324,15 @@ class LLM:
         payload["think"] = False
         payload["reasoning_effort"] = "low"
 
+        _get_logger("llm-endpoint")(_endpoint_origin(provider.base_url))
         t0 = time.perf_counter()
         try:
             data = self._post(
                 provider, "/chat/completions", payload, provider.timeout or self.timeout
             )
         except (urllib.error.URLError, OSError) as exc:
-            # The endpoint we cached is gone (server restarted, laptop slept).
-            # Mark it dead so the retry loop picks another one instead of
-            # retrying the same dead port three times.
             self.mark_dead(provider)
-            raise LLMError(f"{provider.name} unreachable: {exc}") from exc
+            raise LLMError(f"{provider.name} unreachable ({type(exc).__name__})") from exc
         elapsed = time.perf_counter() - t0
 
         choice = (data.get("choices") or [{}])[0]

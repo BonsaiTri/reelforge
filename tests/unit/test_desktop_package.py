@@ -339,7 +339,9 @@ def test_all_is_scoped_to_this_host(monkeypatch, tmp_path):
     for name in ("make_windows_installer", "make_macos_dmg", "make_linux_bundles"):
         monkeypatch.setattr(package, name, _fake(name))
 
-    assert package.main(["all", "--skip-test", "--skip-ffmpeg"]) == 0
+    monkeypatch.setattr(package, "verify_bundled_tools", lambda d: None)
+    assert package.main(["all", "--skip-test"]) == 0
+
     expected = {
         "windows": "make_windows_installer",
         "macos": "make_macos_dmg",
@@ -449,7 +451,9 @@ def test_no_build_reuses_the_bundle(monkeypatch, tmp_path):
     monkeypatch.setattr(package, "make_macos_dmg", lambda *a, **k: art)
     monkeypatch.setattr(package, "make_windows_installer", lambda *a, **k: art)
 
-    assert package.main([package.host_target(), "--no-build", "--skip-ffmpeg", "--skip-test"]) == 0
+    monkeypatch.setattr(package, "verify_bundled_tools", lambda d: None)
+    assert package.main([package.host_target(), "--no-build", "--skip-test"]) == 0
+
 
 
 def test_applescript_quoting_is_valid_applescript():

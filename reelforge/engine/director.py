@@ -258,16 +258,25 @@ def plan_longform(
     dropped = 0
     if fmt.max_total and total > fmt.max_total:
         ranked = sorted(segs, key=lambda s: (quality_of(s), s.duration))
-        keep = set(id(s) for s in segs)
+        keep_ids = set(id(s) for s in segs)
+        replacements: dict[int, Span] = {}
         for s in ranked:
-            if total <= fmt.target or total <= fmt.min_total:
+            if total <= fmt.target:
                 break
-            if id(s) not in keep:
+            sid = id(s)
+            if sid not in keep_ids:
                 continue
-            keep.discard(id(s))
-            total -= s.duration
-            dropped += 1
-        segs = [s for s in segs if id(s) in keep]
+            if len(keep_ids) > 1 and total - s.duration >= fmt.target:
+                keep_ids.discard(sid)
+                total -= s.duration
+                dropped += 1
+            else:
+                cut = min(total - fmt.target, s.duration - fmt.min_clip)
+                if cut <= 0:
+                    continue
+                replacements[sid] = Span(s.start, s.end - cut)
+                total -= cut
+        segs = [replacements.get(id(s), s) for s in segs if id(s) in keep_ids]
     elif fmt.max_total and total < fmt.min_total and verbose:
         print(
             f"  [plan] warning: only {total:.0f}s of usable footage "
