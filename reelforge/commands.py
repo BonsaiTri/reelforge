@@ -753,6 +753,25 @@ def cmd_run(args) -> int:
     return 0
 
 
+def cmd_resume(args) -> int:
+    """Explicit resume of an interrupted/failed/cancelled job (RF-06)."""
+    from . import pipeline
+
+    result = pipeline.resume_job(
+        args.job_dir,
+        output=Path(args.output).expanduser().resolve() if args.output else None,
+    )
+    edl, job = result  # (Edl, Job) for short/longform, (None, Job) for motion
+    print()
+    if edl is not None:
+        from .edl import outline
+        print(outline(edl))
+    print(f"job:    {_rel(job.job_dir)} (attempt {job.attempts}, status {job.status})")
+    if job.status == "completed" and job.output:
+        print(f"output: {_rel(Path(job.output))}")
+    return 0
+
+
 # --------------------------------------------------------------------------
 # motion (prompt -> script -> HyperFrames motion graphics + Ming TTS voice-over)
 # --------------------------------------------------------------------------

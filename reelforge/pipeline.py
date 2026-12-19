@@ -26,10 +26,12 @@ from pathlib import Path
 from . import duration as dur_mod
 from . import edl as edl_mod
 from . import format as fmt_mod
+from . import jobs
 from .config import FeatureSettings, default_work_dir
 from .engine import captions as cap
 from .engine import candidates as cand_mod
 from .engine import director
+from .engine import ffmpeg as ff_mod
 from .engine import llm as llm_mod
 from .engine import media as media_mod
 from .engine import motion
@@ -61,6 +63,24 @@ class Cancelled(PipelineError):
     """User cancelled (Ctrl+C / SIGTERM). Job is marked interrupted."""
 
 
+class _BridgedEvent(threading.Event):
+    """An Event that also reports an external cancel source (web jobs).
+
+    The render layer polls ``cancel_event.is_set()`` inside the FFmpeg loop;
+    web jobs signal cancel through their own event, so the controller's
+    event forwards both its own signal-set state and the external source.
+    """
+
+    def __init__(self, external: "threading.Event | None" = None) -> None:
+        super().__init__()
+        self._external = external
+
+    def is_set(self) -> bool:
+        if super().is_set():
+            return True
+        return self._external is not None and self._external.is_set()
+
+
 class CancelController:
     """Catches SIGINT/SIGTERM once; raises Cancelled on the next check().
 
@@ -73,10 +93,22 @@ class CancelController:
     def __init__(self, external: "threading.Event | None" = None) -> None:
         self.cancelled = False
         self._external = external
+        self._event = _BridgedEvent(external)
         self._installed = False
 
+    @property
+    def event(self) -> threading.Event:
+        """Cancel event handed to the render/FFmpeg layer (RF-06)."""
+        return self._event
+
+    @property
+    def externally_cancelled(self) -> bool:
+        """True when the stop came from an external source (web job), not a
+        terminal signal — the manifest records ``cancelled`` vs ``interrupted``."""
+        return self._external is not None and self._external.is_set()
+
     def check(self) -> None:
-        if self.cancelled or (self._external is not None and self._external.is_set()):
+        if self.cancelled or self._event.is_set():
             raise Cancelled()
 
     def _handler(self, signum, frame):  # noqa: ARG002
@@ -88,6 +120,7 @@ class CancelController:
                     pass
             raise KeyboardInterrupt
         self.cancelled = True
+        self._event.set()
         print(
             "\ninterrupt received — finishing current step, then stopping "
             "(Ctrl+C again to force)",
@@ -142,7 +175,7 @@ class Job:
     output: str
     preset: str
     dry_run: bool
-    status: str = "running"
+    status: str = jobs.STATUS_QUEUED
     completed_stages: list[str] = field(default_factory=list)
     edl: str | None = None
     error: str | None = None
@@ -150,15 +183,36 @@ class Job:
     updated: str = ""
     #: per-stage reporting (backend, model, alignment, clean, diarization, …)
     details: dict = field(default_factory=dict)
+    # --- RF-06 additive manifest fields (schema v2) -------------------------
+    attempts: int = 1
+    resumed_from: str | None = None
+    finished: str = ""
+    qa_disposition: str | None = None
+    error_id: str | None = None
+    error_stage: str | None = None
+    input: dict | None = None
+    settings_fingerprint: str | None = None
+    artifacts: dict = field(default_factory=dict)
 
     @property
     def manifest_path(self) -> Path:
         return self.job_dir / "manifest.json"
 
+    @property
+    def session(self) -> str | None:
+        """Web session id for the <work>/<session-12hex>/jobs/job-NNN layout."""
+        if self.job_dir.parent.name == "jobs":
+            sess = self.job_dir.parent.parent
+            if jobs._SESSION_RE.fullmatch(sess.name):
+                return sess.name
+        return None
+
     def _state(self) -> dict:
         return {
-            "schema_version": 1,
+            "schema_version": jobs.MANIFEST_SCHEMA_VERSION,
             "pipeline_version": PIPELINE_VERSION,
+            "job_id": self.job_dir.name,
+            "session": self.session,
             "mode": self.mode,
             "status": self.status,
             "source": self.source,
@@ -166,6 +220,15 @@ class Job:
             "preset": self.preset,
             "edl": self.edl,
             "dry_run": self.dry_run,
+            "attempts": self.attempts,
+            "resumed_from": self.resumed_from,
+            "finished": self.finished,
+            "qa_disposition": self.qa_disposition,
+            "error_id": self.error_id,
+            "error_stage": self.error_stage,
+            "input": self.input,
+            "settings_fingerprint": self.settings_fingerprint,
+            "artifacts": dict(self.artifacts),
             "completed_stages": list(self.completed_stages),
             "details": dict(self.details),
             "error": self.error,
@@ -193,19 +256,52 @@ class Job:
         self.details[key] = value
         self.save()
 
+    def begin(self) -> None:
+        """queued -> running: the job was accepted, work is starting (RF-06)."""
+        jobs.validate_transition(self.status, jobs.STATUS_RUNNING)
+        self.status = jobs.STATUS_RUNNING
+        self.save()
+
     def fail(self, exc: Exception) -> None:
-        if self.status == "running":
-            self.status = "failed"
+        if self.status == jobs.STATUS_RUNNING:
+            self.status = jobs.STATUS_FAILED
+            self.error_id = jobs.error_id_for(exc)
+            self.error_stage = self.completed_stages[-1] if self.completed_stages else None
         self.error = f"{type(exc).__name__}: {exc}"
         self.save()
 
     def interrupt(self) -> None:
-        if self.status == "running":
-            self.status = "interrupted"
+        if self.status == jobs.STATUS_RUNNING:
+            self.status = jobs.STATUS_INTERRUPTED
+            self.error_id = self.error_id or "interrupted"
         self.save()
 
+    def cancel(self) -> None:
+        """User-initiated stop (web Stop button / external event) -> cancelled."""
+        if self.status in (jobs.STATUS_QUEUED, jobs.STATUS_RUNNING):
+            self.status = jobs.STATUS_CANCELLED
+            self.error_id = self.error_id or "cancelled"
+            self.error = self.error or "Cancelled: stop requested"
+        self.save()
+
+    def record_artifacts(self) -> None:
+        """Fingerprint the outputs this job produced (RF-06)."""
+        for key, path_str in (("output", self.output), ("edl", self.edl)):
+            if not path_str:
+                continue
+            p = Path(path_str)
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            self.artifacts[key] = {"path": str(p), "bytes": st.st_size,
+                                   "mtime_ns": st.st_mtime_ns}
+
     def complete(self) -> None:
-        self.status = "completed"
+        jobs.validate_transition(self.status, jobs.STATUS_COMPLETED)
+        self.status = jobs.STATUS_COMPLETED
+        self.finished = _iso()
+        self.record_artifacts()
         self.save()
 
 
@@ -348,23 +444,28 @@ def _render(
         log(f"  clip {done}/{total} ({'cached' if cached else 'cut'})")
         cancel.check()
 
-    stats = render_mod.render_edl(
-        source=source,
-        edl=edl,
-        out=out,
-        cache=cache,
-        aspect=aspect,
-        crf=crf,
-        ass=tracks or None,
-        preview=preview,
-        progress=progress,
-        vf_for_clip=vf_for_clip,
-        overlay_graph=overlay_graph,
-        overlay_inputs=overlay_inputs,
-        overlay_key=overlay_key,
-        tts_tracks=tts_tracks,
-        vo_mode=vo_mode,
-    )
+    try:
+        stats = render_mod.render_edl(
+            source=source,
+            edl=edl,
+            out=out,
+            cache=cache,
+            aspect=aspect,
+            crf=crf,
+            ass=tracks or None,
+            preview=preview,
+            progress=progress,
+            vf_for_clip=vf_for_clip,
+            overlay_graph=overlay_graph,
+            overlay_inputs=overlay_inputs,
+            overlay_key=overlay_key,
+            tts_tracks=tts_tracks,
+            vo_mode=vo_mode,
+            cancel_event=cancel.event,
+        )
+    except ff_mod.FFCancelled as exc:
+        # A mid-render stop is a cancellation, not a render failure (RF-06).
+        raise Cancelled() from exc
     log(f"render {time.monotonic() - t0:.1f}s -> {out.name} {stats.get('size', [])}")
     return stats
 
@@ -400,11 +501,17 @@ def _qa_gate(out: Path, edl, job: Job, log, *, loudness_required: bool = True,
     job.stage_done("qa")
     job.detail("qa", result.as_dict())
     if not result.ok:
+        # Disposition is recorded BEFORE the raise so the manifest always
+        # tells a reviewer (and the web layer) the artifact is a draft (RF-06).
+        job.qa_disposition = jobs.QA_NO_SHIP
+        job.save()
         raise PipelineError(
             "QA gate failed: "
             + "; ".join(f"{c.name}: {c.detail}" for c in result.fails)
             + f" — {out} is not cleared to ship (report: {job.job_dir / 'qa_report.json'})"
         )
+    job.qa_disposition = jobs.QA_SHIP
+    job.save()
     log(f"qa {result.verdict}")
 
 
@@ -454,6 +561,7 @@ def _finish(
             "clips": len(edl.clips),
             "note": "estimate only — dry run skips TTS/render/QA",
         })
+        job.qa_disposition = jobs.QA_SKIPPED
         job.complete()
         log(f"dry-run: EDL written, no render (job: {job.job_dir})")
         return
@@ -525,6 +633,13 @@ def _finish(
         })
         log(f"voice-over {len(tts_tracks)} segment(s), mode={vo_mode}")
 
+    # RF-06: recoverable precondition — check the output volume BEFORE the
+    # expensive stages, so a full disk fails fast with a resumable error id.
+    try:
+        jobs.check_disk_space(out)
+    except jobs.InsufficientDiskSpace as exc:
+        raise PipelineError(str(exc)) from exc
+
     stats = _render(
         source, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf, preview=False, log=log,
         cancel=cancel, vf_for_clip=vf_for_clip, overlay_graph=overlay_graph,
@@ -541,6 +656,8 @@ def _finish(
         narration_end = max(off + tts_mod.wav_duration(wav) for off, wav in tts_tracks)
     if run_qa:
         _qa_gate(out, edl, job, log, policy=policy, narration_end=narration_end)
+    else:
+        job.qa_disposition = jobs.QA_SKIPPED
     job.complete()
 
 
@@ -580,6 +697,7 @@ def run_short(
     tts_url: str | None = None,
     llm_url: str | None = None,
     run_qa: bool = True,
+    job_dir: str | Path | None = None,
 ) -> tuple[Edl, Job]:
     """Highlight pipeline: probe -> transcribe -> proxy -> signals -> scenes
     -> candidates -> LLM plan -> EDL -> captions -> voice-over -> render."""
@@ -597,7 +715,27 @@ def run_short(
     aspect = aspect or fmt.aspect
     out_w, out_h = render_mod.output_size(m.width, m.height, aspect)
 
-    job_dir = _next_job_dir(work)
+    # RF-06: an explicit resume re-queues the SAME job dir (attempts+1);
+    # a fresh run allocates a new one.
+    prev = None
+    if job_dir is not None:
+        job_dir = Path(job_dir).expanduser()
+        prev = jobs.read_manifest(job_dir)
+        if prev is None:
+            raise PipelineError(f"resume rejected: no readable manifest in {job_dir}")
+        if prev.get("status") not in jobs.RESUMABLE_STATUSES:
+            raise PipelineError(
+                f"resume rejected: job status {prev.get('status')!r} is not resumable "
+                f"(expected one of {', '.join(sorted(jobs.RESUMABLE_STATUSES))})"
+            )
+        attempts = int(prev.get("attempts", 1)) + 1
+        resumed_from = job_dir.name
+        created = prev.get("created") or _iso()
+    else:
+        job_dir = _next_job_dir(work)
+        attempts = 1
+        resumed_from = None
+        created = _iso()
     job = Job(
         job_dir=job_dir,
         mode=fmt.name,
@@ -605,9 +743,21 @@ def run_short(
         output=str(out),
         preset=style_name,
         dry_run=dry_run,
-        created=_iso(),
+        created=created,
+        attempts=attempts,
+        resumed_from=resumed_from,
+    )
+    job.input = jobs.input_fingerprint(m.path)
+    job.settings_fingerprint = jobs.settings_fingerprint(
+        settings, mode=fmt.name, profile=profile, aspect=aspect,
+        target=fmt.target, crf=crf, no_captions=no_captions,
+        subtitle_engine=subtitle_engine, auto_reframe=auto_reframe,
     )
     job.save()
+    job.begin()
+    if prev is not None and jobs.input_changed(prev.get("input"), m.path):
+        job.detail("input_changed", True)
+        log("resume: input changed since the last attempt — affected stages recompute")
     log(f"probe {m.width}x{m.height} {m.duration:.1f}s {m.fps_float:.2f}fps")
     job.stage_done("probe")
 
@@ -720,7 +870,8 @@ def run_short(
             )
             return edl, job
         except Cancelled:
-            job.interrupt()
+            # Signal stop -> interrupted; external (web) stop -> cancelled (RF-06).
+            (job.cancel() if cancel.externally_cancelled else job.interrupt())
             raise
         except Exception as exc:
             job.fail(exc)
@@ -762,6 +913,7 @@ def run_longform(
     tts_url: str | None = None,
     llm_url: str | None = None,
     run_qa: bool = True,
+    job_dir: str | Path | None = None,
 ) -> tuple[Edl, Job]:
     """Longform pipeline: probe -> transcribe -> proxy -> signals -> silence
     analysis -> LLM outline plan -> EDL -> chapters/captions -> voice-over -> render."""
@@ -781,7 +933,27 @@ def run_longform(
     aspect = aspect or fmt.aspect
     out_w, out_h = render_mod.output_size(m.width, m.height, aspect)
 
-    job_dir = _next_job_dir(work)
+    # RF-06: an explicit resume re-queues the SAME job dir (attempts+1);
+    # a fresh run allocates a new one.
+    prev = None
+    if job_dir is not None:
+        job_dir = Path(job_dir).expanduser()
+        prev = jobs.read_manifest(job_dir)
+        if prev is None:
+            raise PipelineError(f"resume rejected: no readable manifest in {job_dir}")
+        if prev.get("status") not in jobs.RESUMABLE_STATUSES:
+            raise PipelineError(
+                f"resume rejected: job status {prev.get('status')!r} is not resumable "
+                f"(expected one of {', '.join(sorted(jobs.RESUMABLE_STATUSES))})"
+            )
+        attempts = int(prev.get("attempts", 1)) + 1
+        resumed_from = job_dir.name
+        created = prev.get("created") or _iso()
+    else:
+        job_dir = _next_job_dir(work)
+        attempts = 1
+        resumed_from = None
+        created = _iso()
     job = Job(
         job_dir=job_dir,
         mode=fmt.name,
@@ -789,9 +961,21 @@ def run_longform(
         output=str(out),
         preset=style_name,
         dry_run=dry_run,
-        created=_iso(),
+        created=created,
+        attempts=attempts,
+        resumed_from=resumed_from,
+    )
+    job.input = jobs.input_fingerprint(m.path)
+    job.settings_fingerprint = jobs.settings_fingerprint(
+        settings, mode=fmt.name, retain=retain, aspect=aspect,
+        crf=crf, no_captions=no_captions,
+        subtitle_engine=subtitle_engine, auto_reframe=auto_reframe,
     )
     job.save()
+    job.begin()
+    if prev is not None and jobs.input_changed(prev.get("input"), m.path):
+        job.detail("input_changed", True)
+        log("resume: input changed since the last attempt — affected stages recompute")
     log(f"probe {m.width}x{m.height} {m.duration:.1f}s {m.fps_float:.2f}fps")
     job.stage_done("probe")
 
@@ -890,7 +1074,8 @@ def run_longform(
             )
             return edl, job
         except Cancelled:
-            job.interrupt()
+            # Signal stop -> interrupted; external (web) stop -> cancelled (RF-06).
+            (job.cancel() if cancel.externally_cancelled else job.interrupt())
             raise
         except Exception as exc:
             job.fail(exc)
@@ -962,7 +1147,9 @@ def render_from_edl(
         edl=str(edl_path),
         created=_iso(),
     )
+    job.input = jobs.input_fingerprint(src)
     job.save()
+    job.begin()
 
     with CancelController(cancel_event) as cancel:
         try:
@@ -995,7 +1182,8 @@ def render_from_edl(
                 _qa_gate(out, edl, job, log, narration_end=narration_end)
             job.complete()
         except Cancelled:
-            job.interrupt()
+            # Signal stop -> interrupted; external (web) stop -> cancelled (RF-06).
+            (job.cancel() if cancel.externally_cancelled else job.interrupt())
             raise
         except Exception as exc:
             job.fail(exc)
@@ -1023,6 +1211,8 @@ def run_motion(
     script_text: str | None = None,
     voice_backend: str | None = None,
     ref_text: str | None = None,
+    script: "motion.MotionScript | None" = None,
+    job_dir: str | Path | None = None,
 ) -> tuple[None, Job]:
     """Prompt -> script -> TTS narration -> HyperFrames motion film -> muxed MP4.
 
@@ -1033,6 +1223,8 @@ def run_motion(
     narration instead of a fixed timeline.
 
     *script_text* bypasses LLM generation — pass a pre-written script directly.
+    *script* is a pre-parsed MotionScript (resume path) — bypasses generation
+    and parsing, preserving the original scene windows exactly.
     *voice_backend* selects "auto", "windows", "ming" (remote TTS endpoint), or "ming-local" (local Ming TTS).
     """
     # ---- Validate voice_backend --------------------------------------------------
@@ -1043,14 +1235,19 @@ def run_motion(
             f"(expected one of {', '.join(_valid_backends)})"
         )
 
-    # ---- Validate prompt / script_text (exactly one non-blank) -------------------
+    # ---- Validate prompt / script_text / script (exactly one non-blank) --------
     _has_prompt = bool(prompt and prompt.strip())
     _has_script = script_text is not None
-    if _has_prompt and _has_script:
+    _has_script_obj = script is not None  # resume path: pre-parsed MotionScript
+    if _has_prompt and (_has_script or _has_script_obj):
         raise PipelineError(
             "provide exactly one of prompt or script_text, not both"
         )
-    if not _has_prompt and not _has_script:
+    if _has_script and _has_script_obj:
+        raise PipelineError(
+            "provide exactly one of prompt or script_text, not both"
+        )
+    if not (_has_prompt or _has_script or _has_script_obj):
         raise PipelineError("prompt or script_text is required")
 
     # ---- ming-local backend constraints (before dirs) ----------------------------
@@ -1070,7 +1267,7 @@ def run_motion(
     _use_windows = voice_backend == "windows" or (
         voice_backend in (None, "auto")
         and os.name == "nt"
-        and _has_script
+        and (_has_script or _has_script_obj)
         and not tts_url
         and not vo_ref
         and not _use_ming_local
@@ -1102,19 +1299,48 @@ def run_motion(
     width, height = motion.ASPECT_SIZES[aspect]
     work = Path(work_dir).expanduser() if work_dir else default_work_dir()
 
-    job_dir = _next_job_dir(work)
+    # RF-06: explicit resume re-queues the SAME job dir (attempts+1).
+    if job_dir is not None:
+        job_dir = Path(job_dir).expanduser()
+        prev = jobs.read_manifest(job_dir)
+        if prev is None:
+            raise PipelineError(f"resume rejected: no readable manifest in {job_dir}")
+        if prev.get("status") not in jobs.RESUMABLE_STATUSES:
+            raise PipelineError(
+                f"resume rejected: job status {prev.get('status')!r} is not resumable "
+                f"(expected one of {', '.join(sorted(jobs.RESUMABLE_STATUSES))})"
+            )
+        attempts = int(prev.get("attempts", 1)) + 1
+        resumed_from = job_dir.name
+        created = prev.get("created") or _iso()
+        source = prev.get("source") or "Pasted script"
+    else:
+        job_dir = _next_job_dir(work)
+        attempts = 1
+        resumed_from = None
+        created = _iso()
+        source = "Pasted script" if _has_script else prompt.strip()[:300]
     job = Job(
         job_dir=job_dir,
         mode="motion",
-        source="Pasted script" if _has_script else prompt.strip()[:300],
+        source=source,
         output=str(out),
         preset=style or "auto",
         dry_run=dry_run,
-        created=_iso(),
+        created=created,
+        attempts=attempts,
+        resumed_from=resumed_from,
+    )
+    job.settings_fingerprint = jobs.settings_fingerprint(
+        None, mode="motion", aspect=aspect, target_seconds=target_seconds,
+        style=style, strict_duration=strict_duration, voice_backend=voice_backend,
     )
     job.save()
+    job.begin()
     log = get_logger("motion")
-    if _has_script:
+    if _has_script_obj:
+        log(f"motion: resumed saved script — {aspect}")
+    elif _has_script:
         log(f"motion: pasted script — {aspect}")
     else:
         log(f"motion: {prompt.strip()[:120]!r} — {aspect}, target {target_seconds:.0f}s")
@@ -1260,7 +1486,7 @@ def run_motion(
                 )
 
             # 3. HyperFrames: write the deterministic composition, render it.
-            palette_key = motion.pick_palette(style, script.title if _has_script else prompt)
+            palette_key = motion.pick_palette(style, script.title if (_has_script or _has_script_obj) else prompt)
             html_text = motion.composition_html(
                 script, width, height, palette_key=palette_key
             )
@@ -1323,10 +1549,13 @@ def run_motion(
             job.stage_done("render")
             if run_qa and not dry_run:
                 _qa_gate(out, None, job, log)
+            else:
+                job.qa_disposition = jobs.QA_SKIPPED
             job.complete()
             return None, job
         except Cancelled:
-            job.interrupt()
+            # Signal stop -> interrupted; external (web) stop -> cancelled (RF-06).
+            (job.cancel() if cancel.externally_cancelled else job.interrupt())
             raise
         except Exception as exc:
             job.fail(exc)
@@ -1372,6 +1601,7 @@ def run(
     tts_url: str | None = None,
     llm_url: str | None = None,
     run_qa: bool = True,
+    job_dir: str | Path | None = None,
 ):
     """Dispatch by mode. Returns (Edl, Job) for run pipelines, Path for renders."""
     # None = "not given": resolve against the feature-settings layer
@@ -1424,6 +1654,7 @@ def run(
             tts_url=tts_url,
             llm_url=llm_url,
             run_qa=run_qa,
+            job_dir=job_dir,
         )
     if mode == "longform":
         return run_longform(
@@ -1460,5 +1691,99 @@ def run(
             tts_url=tts_url,
             llm_url=llm_url,
             run_qa=run_qa,
+            job_dir=job_dir,
         )
     raise PipelineError(f"unknown mode: {mode!r} (expected short|longform)")
+
+
+def resume_job(job_dir: str | Path, *,
+               output: str | Path | None = None,
+               work_dir: str | Path | None = None,
+               settings=None,
+               cancel_event: "threading.Event | None" = None):
+    """Explicitly resume an interrupted/failed/cancelled job (RF-06).
+
+    NEVER automatic: only an explicit call (CLI ``resume``, web ``POST
+    /resume``) reaches this function. The SAME job directory is re-queued
+    with attempts+1; completed upstream stages are reused through the engine
+    cache (fingerprints unchanged), invalidated stages recompute. A changed
+    input is NOT rejected — it triggers reprocessing and is recorded as
+    ``input_changed``. Motion resumes from the saved ``script.json``, so the
+    original scene windows are preserved exactly.
+    """
+    job_dir = Path(job_dir).expanduser()
+    rejection = jobs.resume_rejection(job_dir)
+    if rejection:
+        raise PipelineError(f"resume rejected: {rejection}")
+    data = jobs.read_manifest(job_dir)
+    mode = data.get("mode")
+    log = get_logger("resume")
+
+    if settings is None:
+        settings = FeatureSettings.from_env()
+    prev_fp = data.get("settings_fingerprint")
+    cur_fp = jobs.settings_fingerprint(settings, mode=mode or "?")
+    if prev_fp and cur_fp != prev_fp:
+        log("settings changed since the last attempt — stages whose "
+            "fingerprints differ will recompute")
+
+    if mode in ("short", "longform"):
+        src = data.get("source")
+        if not src:
+            raise PipelineError("resume rejected: manifest records no source input")
+        src_path = Path(src)
+        if not src_path.is_file():
+            raise PipelineError(f"resume rejected: input no longer exists: {src_path}")
+        out = Path(output) if output else Path(
+            data.get("output") or str(src_path.with_suffix(".mp4")))
+        work = Path(work_dir) if work_dir else job_dir.parent.parent
+        common = dict(
+            settings=settings, work_dir=work, job_dir=job_dir,
+            subtitle_engine=settings.subtitle_engine,
+            auto_reframe=settings.auto_reframe,
+            clean_audio=settings.clean_audio,
+            diarize=settings.diarize,
+            asr_quality=settings.asr_quality,
+            asr_backend=settings.asr_backend,
+            reframe_stride=settings.reframe_stride,
+            reframe_confidence=settings.reframe_confidence,
+            reframe_model=settings.reframe_model,
+            llm_url=settings.llm_url or None,
+            cancel_event=cancel_event,
+        )
+        if mode == "short":
+            return run_short(src_path, out, **common)
+        return run_longform(src_path, out, **common)
+
+    if mode == "motion":
+        script_path = job_dir / "script.json"
+        if not script_path.is_file():
+            raise PipelineError(
+                "resume rejected: motion job has no script.json to resume from")
+        try:
+            script = motion._normalize_script(
+                json.loads(script_path.read_text(encoding="utf-8")))
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            raise PipelineError(
+                f"resume rejected: unreadable script.json ({exc})") from exc
+        out = Path(output) if output else Path(
+            data.get("output") or str(job_dir / "motion.mp4"))
+        work = Path(work_dir) if work_dir else job_dir.parent.parent
+        details = data.get("details") or {}
+        _vb = (details.get("voice") or {}).get("backend")
+        voice_backend = {"ming-local": "ming-local", "windows-sapi": "windows",
+                         "ming-tts": "ming"}.get(_vb)
+        _strict = (details.get("duration") or {}).get("mode") == "strict"
+        return run_motion(
+            "", out,
+            script=script,
+            job_dir=job_dir,
+            work_dir=work,
+            voice_backend=voice_backend,
+            strict_duration=_strict,
+            tts_url=getattr(settings, "tts_url", None) or None,
+            llm_url=settings.llm_url or None,
+            cancel_event=cancel_event,
+        )
+
+    raise PipelineError(f"resume rejected: unknown mode {mode!r}")

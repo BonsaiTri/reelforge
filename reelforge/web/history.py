@@ -8,9 +8,14 @@ _SESSION_RE = re.compile(r"[0-9a-f]{12}")
 _JOB_RE = re.compile(r"job-[0-9]{3,}")
 _VALID_MODES = frozenset({"short", "longform", "motion", "render"})
 _VALID_STATUSES = frozenset(
-    {"completed", "failed", "cancelled", "running", "interrupted"}
+    {"completed", "failed", "cancelled", "running", "interrupted", "queued"}
 )
-_STATUS_MAP = {"running": "interrupted"}
+# A job left queued/running by a crashed previous process never completed:
+# history must not misrepresent it as done (RF-06).
+_STATUS_MAP = {"running": "interrupted", "queued": "interrupted"}
+# Manifest schema versions this loader understands (2 adds the RF-06 fields;
+# 1 is the legacy shape, still accepted so old history restores safely).
+_VALID_SCHEMA_VERSIONS = frozenset({1, 2})
 _MAX_MANIFEST_BYTES = 1 << 20
 
 
@@ -22,7 +27,8 @@ def _resolve_child(child: Path, jobs: Path) -> bool:
         return False
 
 
-def _artifact(data: dict, key: str, workspace: Path) -> Path | None:
+def _artifact(data: dict, key: str, workspace: Path,
+              artifacts: dict | None = None) -> Path | None:
     """Return resolved artifact path within workspace if file exists."""
     val = data.get(key)
     if not isinstance(val, str) or not val:
@@ -35,13 +41,26 @@ def _artifact(data: dict, key: str, workspace: Path) -> Path | None:
             return None
         if key == "edl" and p.suffix.lower() != ".json":
             return None
+        # RF-06: withhold stale artifacts — when the manifest recorded the
+        # artifact's size, the file on disk must still match, or it is
+        # partial/truncated/edited since the job finished.
+        if artifacts:
+            rec = artifacts.get(key)
+            if isinstance(rec, dict):
+                want = rec.get("bytes")
+                if isinstance(want, int) and p.stat().st_size != want:
+                    return None
         return p
     except (OSError, RuntimeError, ValueError):
         return None
 
 
-def load_history(work_root: Path, limit: int) -> list[dict]:
-    """Load latest valid session manifests from work_root."""
+def load_history(work_root: Path, limit: int, offset: int = 0) -> list[dict]:
+    """Load latest valid session manifests from work_root.
+
+    ``offset`` skips the newest ``offset`` entries (bounded pagination — the
+    intake never grows with the number of sessions on disk).
+    """
     if limit <= 0:
         return []
     try:
@@ -81,7 +100,7 @@ def load_history(work_root: Path, limit: int) -> list[dict]:
             if not isinstance(data, dict):
                 continue
             sv = data.get("schema_version")
-            if type(sv) is not int or sv != 1:
+            if type(sv) is not int or sv not in _VALID_SCHEMA_VERSIONS:
                 continue
             mode = data.get("mode")
             status = data.get("status")
@@ -97,16 +116,29 @@ def load_history(work_root: Path, limit: int) -> list[dict]:
             prev = seen.get(child.name)
             if prev is not None and prev[0] >= mtime:
                 continue
+            completed = status == "completed"
+            disp = data.get("qa_disposition")
+            artifacts = data.get("artifacts")
+            artifacts = artifacts if isinstance(artifacts, dict) else None
             entry = {
                 "id": child.name,
                 "mode": mode,
                 "status": status,
                 "manifest": str(mf),
                 "input": _artifact(data, "source", child) if mode != "motion" else None,
-                "output": _artifact(data, "output", child),
-                "edl": _artifact(data, "edl", child),
+                # RF-06: a release output is exposed only for completed jobs;
+                # a QA-rejected render is exposed separately as an explicitly
+                # labelled draft, never as completed output.
+                "output": (_artifact(data, "output", child, artifacts)
+                           if completed else None),
+                "draft_output": (_artifact(data, "output", child, artifacts)
+                                 if disp == "no-ship" else None),
+                "qa_disposition": disp if isinstance(disp, str) else None,
+                "edl": _artifact(data, "edl", child, artifacts) if completed else None,
             }
             seen[child.name] = (mtime, entry)
     entries = list(seen.values())
     entries.sort(key=lambda t: (t[0], t[1]["id"]), reverse=True)
-    return [e for _, e in entries[:limit]][::-1]
+    start = max(0, offset)
+    window = entries[start:start + limit]
+    return [e for _, e in window][::-1]

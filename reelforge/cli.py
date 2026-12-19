@@ -128,6 +128,12 @@ def build_parser() -> argparse.ArgumentParser:
     _add_vo(sp)
     sp.set_defaults(func="cmd_run")
 
+    srz = sub.add_parser("resume",
+                         help="re-queue an interrupted/failed/cancelled job (explicit only — never automatic)")
+    srz.add_argument("job_dir", help="job directory to resume (e.g. work/jobs/job-003)")
+    srz.add_argument("-o", "--output", default=None, help="override the output mp4 path")
+    srz.set_defaults(func="cmd_resume")
+
     sm = sub.add_parser("motion", help="prompt -> script -> motion graphic video (HyperFrames + Ming TTS)")
     sm.add_argument("prompt", help="what the film should be about (one or more sentences)")
     sm.add_argument("-o", "--output", default=None, help="output mp4 (default <work>/motion-<timestamp>.mp4)")

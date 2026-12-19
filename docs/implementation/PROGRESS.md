@@ -28,8 +28,8 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 | RF-02 Duration + EDL integrity | P0 | DONE | duration.py (policy/evaluate/quantize) + edl.fit_to_budget (deterministic drop/trim/extend, section rebase) + QA duration gate wired into run_qa/_finish; run_motion strict_duration; 35 new tests; suite 603 passed |
 | RF-03 Cache integrity/memory/races | P0 | DONE | schema v2 commit protocol + owner-PID locks + streaming writes; Windows lock-release deadlock root-caused & fixed; full suite 568 passed |
 | RF-04 Dependencies + truthful readiness | P0 | DONE | doctor UNVERIFIED state (align/reframe/clean no longer false-green); private paths sanitized; DeepFilterNet model-asset probe; lock-boundary regression tests; full suite 621 passed |
-| RF-05 Loudness + audio | P0 | PENDING | |
-| RF-06 Resilient jobs + checkpoint recovery | P0 | PENDING | |
+| RF-05 Loudness + audio | P0 | DONE | true-peak/sync/narration QA gates on final encoded file; single-measurement render seam; 27 new tests (10 real-FFmpeg fixtures); -14±0.7 retained; suite 648 passed |
+| RF-06 Resilient jobs + checkpoint recovery | P0 | DONE | jobs.py lifecycle contract + manifest v2 + bounded startup recovery + explicit CLI/web resume + draft preview gating; cancel-aware FFmpeg with bounded child cleanup; 27 new tests; suite 675 passed |
 | RF-07 Incremental scene render | P1 | PENDING | |
 | RF-08 Hardware encoders + proxies | P1 | PENDING | |
 | RF-09 Scheduler + retention | P1 | PENDING | |
@@ -221,4 +221,54 @@ Listening assessment with authorized real speech: no authorized speech asset shi
 
 - `uv run pytest tests/integration/test_qa_audio.py tests/unit/test_qa.py tests/unit/test_render_loudness.py -q --tb=short` → **68 passed** (27 new: 10 integration + 13 qa unit + 4 render-loudness unit).
 - Full suite `uv run pytest -q` → **648 passed, 3 skipped** (prior 621 passed, 3 skipped).
+
+## RF-06 — Resilient jobs + checkpoint recovery — DONE (2026-12-19)
+
+### Changes made this task
+
+**`reelforge/jobs.py` (new)** — single source of truth for the manifest lifecycle, import-safe (pipeline imports it, never the reverse):
+- Statuses `queued → running → completed|failed|cancelled|interrupted`; `TRANSITIONS` table; `validate_transition`; terminal states exit only through explicit, validated resume (`RESUMABLE_STATUSES = {interrupted, failed, cancelled}`).
+- Technical completion vs QA disposition are separate axes: `qa_disposition` ∈ {ship, no-ship, skipped}; a rendered-but-rejected file is a no-ship draft, never a completed release.
+- `MANIFEST_SCHEMA_VERSION = 2`; `READABLE_SCHEMA_VERSIONS = (1, 2)` — legacy history stays restorable.
+- Bounded, race-safe `read_manifest` (1 MiB cap, schema + status gates) and atomic `write_manifest_atomic`.
+- Fingerprints: `input_fingerprint` (path+size+mtime_ns — stat-based, no whole-file hashing) / `input_changed` (a changed input is NOT a rejection — it triggers reprocessing, recorded as `input_changed` detail); `settings_fingerprint` is secret-free (LLM/TTS URLs reduced to scheme+host+port via `_sanitize_url`).
+- Error taxonomy `error_id_for`: timeout / disk-full / ffmpeg-failed / qa-no-ship / input-missing / input-invalid / stage-error.
+- `check_disk_space` floor (default 512 MiB, `REELFORGE_MIN_FREE_MB` override) raising `InsufficientDiskSpace` with recoverable framing ("free space, then resume the job").
+- `recover_stale(work_root)`: bounded startup recovery (session_limit=500, job_limit=500), covers CLI layout `<root>/jobs/job-NNN` and web session layout `<root>/<session-12hex>/jobs/job-NNN`; marks stale running/queued → interrupted; NEVER re-runs a job, never contacts a provider, never deletes.
+- `resume_rejection(job_dir)` — why a resume must be rejected (unreadable manifest / non-resumable status).
+
+**`reelforge/engine/ffmpeg.py` + `engine/render.py`** — cancel-aware subprocess execution with bounded cleanup:
+- `FFTimeout` / `FFCancelled` exception types; `run(..., cancel_event=...)` polls the event inside the FFmpeg loop (POLL_INTERVAL 0.2 s).
+- `_terminate(proc)`: terminates exactly the child this invocation started — terminate → 5 s grace → kill → bounded wait; never kills by process name, never touches other jobs.
+- `_measure_loudnorm`/`cut_clip` accept `cancel_event`; FFCancelled is re-raised, never swallowed into "no measurement".
+
+**`reelforge/pipeline.py`** — lifecycle + resume:
+- `Job` extended: `attempts`, `resumed_from`, `finished`, `qa_disposition`, `error_id`, `error_stage`, `input`, `settings_fingerprint`, `artifacts`, `session` property; `begin()/fail()/interrupt()/cancel()/complete()/record_artifacts()` with validated transitions; manifest v2 written atomically at every transition.
+- `run_short`/`run_longform` accept `job_dir`: an explicit resume re-queues the SAME directory with attempts+1 (a fresh run allocates a new one); completed upstream stages reuse through the engine cache (fingerprints unchanged), invalidated stages recompute; disk-space check before render; QA no-ship records disposition BEFORE raising so the manifest always tells a reviewer the artifact is a draft.
+- `resume_job(job_dir, ...)`: explicit only (CLI `resume` / web `POST /resume`); validates manifest status; short/longform resume from the recorded source (missing input → rejection); motion resumes from the saved `script.json` via `motion._normalize_script` so original scene windows are preserved exactly; unknown mode → rejection. Fixed a real defect found by tests: `settings.tts_url` AttributeError (FeatureSettings has no tts_url → `getattr`).
+
+**`reelforge/web/server.py`**:
+- `WebJob.qa_disposition`; snapshot exposes `qa_disposition` + `resumable`.
+- `_adopt_from_manifest` (bounded, newest manifest wins): failure paths adopt the manifest's QA disposition; a no-ship render also adopts its output path so the draft can be previewed.
+- `_worker_resume` mirrors `_worker` via `pipeline.resume_job(job_dir)`.
+- `POST /jobs/{id}/resume`: 404 unknown job; 409 when status not failed/cancelled/interrupted; 409 when manifest missing; resets state with a BRAND-NEW cancel token (a stop aimed at the previous attempt cannot kill the new one).
+- `/preview/{id}` gating: completed+QA-validated artifacts serve as releases; a no-ship render is served only as an explicitly labelled draft (`DRAFT-` filename + `X-Reelforge-Draft: true` header); anything else 404 — partial/stale output is never presented as completed.
+- Startup calls `jobs.recover_stale` (wrapped so recovery can never block startup) and reports the marked count; history adoption carries `qa_disposition` into restored sessions.
+
+**`reelforge/web/history.py`**:
+- `queued` mapped to `interrupted` (a job left queued/running by a crashed process is never misrepresented as done); schemas 1 AND 2 accepted; artifact size validated against the manifest `artifacts` record — stale/truncated/edited files withheld; `output`/`edl` exposed only for completed jobs; `draft_output` + `qa_disposition` surfaced for no-ship; bounded pagination `offset` parameter.
+
+**`reelforge/cli.py` + `commands.py`**: `resume` subcommand (job_dir positional, `-o/--output`) → `pipeline.resume_job`.
+
+### Evidence
+
+- `tests/unit/test_jobs_lifecycle.py` (new, 21 tests): recovery both layouts + session/job bounds + unreadable manifests skipped; resume validation per status; manifest schema/status gates (v3 refused, v1 readable, corrupt JSON refused); fingerprint stability + secret-free URLs + settings sensitivity; input-change detection (missing/size/mtime); error taxonomy mapping; disk floor (raise + recoverable framing + env default); Job transitions (complete-from-queued → InvalidTransition; completed job immune to cancel/fail); v2 manifest fields; resume wiring (same job_dir re-queued, motion script reuse with voice-backend + strict-duration mapping, all rejection paths).
+- `tests/test_web_resume.py` (new, 6 tests): resume rejects completed (409) / missing manifest (409) / unknown (404); failed job re-queues the SAME job dir and completes; QA-rejected render previewed as labelled draft (`X-Reelforge-Draft: true`, `DRAFT-` filename) while the listing keeps it failed; failed job without a draft withheld (404). Race documented: `_settle` precedes adoption, tests poll via `_wait_adopted`.
+- `uv run pytest tests/unit/test_jobs_lifecycle.py tests/test_web_resume.py -q` → **27 passed**.
+- Full suite `uv run pytest -q` → **675 passed, 3 skipped** (prior 648 passed, 3 skipped).
+
+### Not covered (documented)
+
+- A full crash-at-each-stage integration run (kill a real pipeline mid-render and resume) needs real FFmpeg/model workloads; the resume wiring, cache-reuse fingerprints, and rejection paths are covered by unit tests, and cache reuse itself is covered by RF-03 tests. Owner-gated for a live end-to-end run.
+- "No external request during startup recovery" is structural (recover_stale imports no provider code and performs no I/O beyond bounded manifest reads) rather than network-isolated by test.
 - Delivery profile unchanged: `-14 LUFS ±0.7` retained (no owner-approved change existed to justify altering it).

@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -62,6 +63,22 @@ def _bundled_candidates(name: str) -> list[Path]:
 
 class FFError(RuntimeError):
     """An ffmpeg/ffprobe invocation failed, or the binary is unusable."""
+
+
+class FFTimeout(FFError):
+    """The invocation exceeded its timeout and was terminated (spec RF-06:
+    timeouts must be recoverable and carry a meaningful error id)."""
+
+
+class FFCancelled(FFError):
+    """The invocation was cancelled via its cancel_event and the child was
+    terminated — no child process is left running (spec RF-06)."""
+
+
+#: Bounded cleanup grace: terminate, then kill if the child ignores it.
+TERMINATE_GRACE_SECONDS = 5.0
+#: Poll interval for cancel-aware runs (responsive, cheap).
+POLL_INTERVAL = 0.2
 
 
 def _find(name: str) -> str:
@@ -141,36 +158,100 @@ def has_filter(name: str) -> bool:
     return name in filters()
 
 
+def _terminate(proc: "subprocess.Popen[str]") -> None:
+    """Bounded cleanup of exactly the child we started (spec RF-06).
+
+    Never kills by process name and never touches other jobs: only this
+    Popen object's PID is signalled. terminate -> bounded wait -> kill.
+    """
+    try:
+        proc.terminate()
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=TERMINATE_GRACE_SECONDS)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=TERMINATE_GRACE_SECONDS)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
 def run(
     cmd,
     *,
     cwd: str | Path | None = None,
     timeout: float | None = DEFAULT_TIMEOUT,
+    cancel_event=None,
 ) -> subprocess.CompletedProcess[str]:
     argv = [str(c) for c in cmd]
+    if cancel_event is None:
+        try:
+            proc = subprocess.run(
+                argv,
+                cwd=str(cwd) if cwd else None,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            # A hung ffmpeg (bad filtergraph, or a `movie=` source that never
+            # ends) used to block the pipeline indefinitely. Fail loudly.
+            joined = " ".join(argv[:6])
+            raise FFTimeout(
+                f"command timed out after {timeout:.0f}s: {joined} ... "
+                "(nested movie/overlay filters can deadlock; check the graph)"
+            ) from exc
+        if proc.returncode != 0:
+            tail = (proc.stderr or "").strip().splitlines()[-18:]
+            raise FFError(
+                f"command failed (exit {proc.returncode}):\n  {' '.join(argv[:6])} ...\n"
+                + "\n".join("  " + line for line in tail)
+            )
+        return proc
+
+    # Cancel-aware path (spec RF-06): poll the exact child we own; on cancel
+    # or timeout, terminate it with bounded cleanup so no child leaks.
+    proc = subprocess.Popen(
+        argv,
+        cwd=str(cwd) if cwd else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.monotonic() + timeout if timeout is not None else None
     try:
-        proc = subprocess.run(
-            argv,
-            cwd=str(cwd) if cwd else None,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired as exc:
-        # A hung ffmpeg (bad filtergraph, or a `movie=` source that never ends)
-        # used to block the pipeline indefinitely. Fail loudly instead.
-        joined = " ".join(argv[:6])
-        raise FFError(
-            f"command timed out after {timeout:.0f}s: {joined} ... "
-            "(nested movie/overlay filters can deadlock; check the graph)"
-        ) from exc
+        while proc.poll() is None:
+            if cancel_event.is_set():
+                _terminate(proc)
+                proc.communicate()  # drain pipes so nothing deadlocks
+                raise FFCancelled("command cancelled: stop requested")
+            if deadline is not None and time.monotonic() > deadline:
+                _terminate(proc)
+                proc.communicate()
+                joined = " ".join(argv[:6])
+                raise FFTimeout(
+                    f"command timed out after {timeout:.0f}s: {joined} ... "
+                    "(nested movie/overlay filters can deadlock; check the graph)"
+                )
+            time.sleep(POLL_INTERVAL)
+    finally:
+        if proc.poll() is None:
+            _terminate(proc)
+    out, err = proc.communicate()
     if proc.returncode != 0:
-        tail = (proc.stderr or "").strip().splitlines()[-18:]
+        tail = (err or "").strip().splitlines()[-18:]
         raise FFError(
             f"command failed (exit {proc.returncode}):\n  {' '.join(argv[:6])} ...\n"
             + "\n".join("  " + line for line in tail)
         )
-    return proc
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
 def ffmpeg(
@@ -179,13 +260,17 @@ def ffmpeg(
     cwd: str | Path | None = None,
     loglevel: str = "error",
     timeout: float | None = DEFAULT_TIMEOUT,
+    cancel_event=None,
 ) -> subprocess.CompletedProcess[str]:
     """Run ffmpeg with sane defaults. `cwd` matters: burning a .ass needs a
-    relative path because ffmpeg filter-graph escaping of absolute paths is hell."""
+    relative path because ffmpeg filter-graph escaping of absolute paths is hell.
+    `cancel_event` (any object with .is_set()) makes the run cancellable: the
+    child is terminated with bounded cleanup instead of running to completion."""
     return run(
         [ffmpeg_bin(), "-hide_banner", "-nostdin", "-y", "-loglevel", loglevel, *args],
         cwd=cwd,
         timeout=timeout,
+        cancel_event=cancel_event,
     )
 
 

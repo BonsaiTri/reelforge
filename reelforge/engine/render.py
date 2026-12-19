@@ -93,7 +93,8 @@ _PRECOMPRESS_AF = "acompressor=threshold=0.12:ratio=4:attack=5:release=80,"
 
 
 def _measure_loudnorm(joined: Path, target_lufs: float,
-                      tp_limit: float = -1.5) -> dict | None:
+                      tp_limit: float = -1.5,
+                      cancel_event=None) -> dict | None:
     """One loudnorm analysis pass over the joined audio.
 
     Returns {input_i, input_tp, output_i} (LUFS/dBTP) or None on any error
@@ -111,6 +112,7 @@ def _measure_loudnorm(joined: Path, target_lufs: float,
                 "-f", "null", "-",
             ],
             loglevel="info",
+            cancel_event=cancel_event,
         )
         # loudnorm JSON is emitted on the last lines of stderr (loglevel=info)
         text = proc.stderr or ""
@@ -124,6 +126,10 @@ def _measure_loudnorm(joined: Path, target_lufs: float,
             "input_tp": float(data["input_tp"]),
             "output_i": float(data.get("output_i", data["input_i"])),
         }
+    except ff.FFCancelled:
+        # A cancel must never be swallowed into "no measurement": the job is
+        # stopping, not continuing with degraded audio info (spec RF-06).
+        raise
     except (ff.FFError, KeyError, ValueError, TypeError):
         return None
 
@@ -210,6 +216,7 @@ def cut_clip(
     vf: str,
     crf: int,
     preset: str,
+    cancel_event=None,
 ) -> Path:
     """Extract one clip. `-ss` before `-i` is the fast path and still frame-accurate
     when re-encoding, because ffmpeg decodes from the preceding keyframe and trims."""
@@ -230,17 +237,19 @@ def cut_clip(
             out,
         ],
         loglevel="warning",
+        cancel_event=cancel_event,
     )
     return out
 
 
-def concat(parts: list[Path], out: Path) -> Path:
+def concat(parts: list[Path], out: Path, *, cancel_event=None) -> Path:
     listing = out.with_suffix(".txt")
     listing.write_text("".join(f"file '{p.as_posix()}'\n" for p in parts))
     try:
         ff.ffmpeg(
             ["-f", "concat", "-safe", "0", "-i", listing, "-c", "copy", "-movflags", "+faststart", out],
             loglevel="warning",
+            cancel_event=cancel_event,
         )
     finally:
         # Build scratch: the concat listing is removed once the mux is done so
@@ -337,6 +346,7 @@ def render_edl(
     tts_tracks: list[tuple[float, str | Path]] | None = None,
     vo_mode: str = "duck",
     vo_vol: float = 1.0,
+    cancel_event=None,
 ) -> dict:
     """Cut every clip, join them, then burn captions + normalise loudness once.
 
@@ -429,21 +439,22 @@ def render_edl(
         cached = Cache.hit(p, min_bytes=1000)
         if not cached:
             clip_vf = vf_for_clip(i, clip, vf) if vf_for_clip else vf
-            cut_clip(source, clip.start, clip.end, p, vf=clip_vf, crf=crf, preset=preset)
+            cut_clip(source, clip.start, clip.end, p, vf=clip_vf, crf=crf,
+                     preset=preset, cancel_event=cancel_event)
         parts.append(p)
         if progress:
             progress(i + 1, len(edl.clips), cached)
 
     joined = d / "joined.mp4"
     if not Cache.hit(joined, min_bytes=1000):
-        concat(parts, joined)
+        concat(parts, joined, cancel_event=cancel_event)
 
     # One loudnorm analysis pass: feeds the precompression decision AND the
     # recorded measurement (spec RF-05 — record measurement and applied
     # processing). None when loudness normalisation is off or in preview.
     audio_info: dict | None = None
     if target_lufs is not None and not preview:
-        audio_info = _measure_loudnorm(joined, target_lufs)
+        audio_info = _measure_loudnorm(joined, target_lufs, cancel_event=cancel_event)
         if audio_info is not None:
             audio_info["precompression_needed"] = _needs_precompression(
                 joined, target_lufs, measurement=audio_info)
@@ -486,7 +497,7 @@ def render_edl(
             args += ["-filter_complex", chain + ";" + overlay_graph + ";" + ";".join(tts_chains),
                      "-map", "[outv]", "-map", audio_map]
             args += codectail
-            ff.ffmpeg(args, cwd=cwd, loglevel="warning")
+            ff.ffmpeg(args, cwd=cwd, loglevel="warning", cancel_event=cancel_event)
         else:
             args += ["-filter_complex", chain + ";" + overlay_graph,
                      # video comes from the graph; audio is passed through from the
@@ -498,7 +509,7 @@ def render_edl(
                                      precompressed=(audio_info or {}).get("precompression_needed"))
                 args += ["-af", af]
             args += codectail
-            ff.ffmpeg(args, cwd=cwd, loglevel="warning")
+            ff.ffmpeg(args, cwd=cwd, loglevel="warning", cancel_event=cancel_event)
     elif tts_files:
         # Voice-over without overlays: one filter_complex for the audio mix
         # (and the ASS burn-in if any), video mapped from the graph or raw.
@@ -517,7 +528,7 @@ def render_edl(
             video_map = "0:v"
         args += ["-filter_complex", graph, "-map", video_map, "-map", audio_map]
         args += codectail
-        ff.ffmpeg(args, cwd=cwd, loglevel="warning")
+        ff.ffmpeg(args, cwd=cwd, loglevel="warning", cancel_event=cancel_event)
     else:
         args = ["-i", joined]
         if ass_list:
@@ -527,7 +538,7 @@ def render_edl(
                                  precompressed=(audio_info or {}).get("precompression_needed"))
             args += ["-af", af]
         args += codectail
-        ff.ffmpeg(args, cwd=cwd, loglevel="warning")
+        ff.ffmpeg(args, cwd=cwd, loglevel="warning", cancel_event=cancel_event)
 
     total = sum(c.duration for c in edl.clips)
     return {

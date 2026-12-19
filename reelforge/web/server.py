@@ -15,6 +15,7 @@ Run:  python -m reelforge.web.server  (or import create_app() from a host)
 
 from __future__ import annotations
 
+import json
 import mimetypes
 import os
 import shutil
@@ -27,7 +28,7 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
-from .. import pipeline
+from .. import jobs, pipeline
 from ..engine import motion as motion_engine
 from ..logging import on_progress, on_stage
 from ..pipeline import Cancelled, PipelineError
@@ -56,6 +57,10 @@ class WebJob:
     edl: Path | None = None
     manifest: Path | None = None
     error: str | None = None
+    #: RF-06: QA disposition of the produced artifact, independent of the
+    #: technical completion status — "no-ship" means the MP4 exists but is a
+    #: labelled draft, never release output.
+    qa_disposition: str | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
     args: dict = field(default_factory=dict)
     llm_endpoint: str | None = None
@@ -102,6 +107,10 @@ class WebJob:
                 # A dry run completes with an EDL and no media; the UI must not
                 # offer a video that will 404.
                 "has_video": self.has_video,
+                # RF-06: the UI shows QA disposition and whether an explicit
+                # resume is allowed (failed/cancelled/interrupted only).
+                "qa_disposition": self.qa_disposition,
+                "resumable": self.status in ("failed", "cancelled", "interrupted"),
             }
 
 
@@ -379,6 +388,60 @@ def _validate_form(
         raise HTTPException(400, f"{name} must be a true/false switch, got {value!r}")
 
 
+def _adopt_from_manifest(job: WebJob) -> None:
+    """Adopt the pipeline manifest's QA disposition on failure paths (RF-06).
+
+    A QA-rejected render leaves the file on disk and the manifest records
+    ``qa_disposition: no-ship``; the web job must label it a draft so the
+    preview endpoint serves it clearly marked — never as completed output.
+    Bounded: scans one job-directory level, newest manifest wins.
+    """
+    if job.work_dir is None:
+        return
+    jobs_root = job.work_dir / "jobs"
+    if not jobs_root.is_dir():
+        return
+    best: Path | None = None
+    best_mtime = -1.0
+    try:
+        candidates = sorted(jobs_root.iterdir())
+    except OSError:
+        return
+    for jd in candidates:
+        mf = jd / "manifest.json"
+        try:
+            if not mf.is_file():
+                continue
+            mt = mf.stat().st_mtime
+        except OSError:
+            continue
+        if mt > best_mtime:
+            best_mtime, best = mt, mf
+    if best is None:
+        return
+    try:
+        data = json.loads(best.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict):
+        return
+    with job.lock:
+        job.manifest = best
+        disp = data.get("qa_disposition")
+        if isinstance(disp, str) and disp:
+            job.qa_disposition = disp
+        # RF-06: a QA-rejected render leaves the MP4 on disk and the job
+        # failed — the web layer must still be able to PREVIEW it as a
+        # labelled draft (never as completed output). Adopt the manifest's
+        # output path only for the no-ship disposition.
+        if disp == jobs.QA_NO_SHIP and job.output is None:
+            out_val = data.get("output")
+            if isinstance(out_val, str) and out_val:
+                out_path = Path(out_val)
+                if out_path.is_file():
+                    job.output = out_path
+
+
 def _worker(job: WebJob, registry: "JobRegistry") -> None:
     _tls.job = job
     try:
@@ -425,12 +488,15 @@ def _worker(job: WebJob, registry: "JobRegistry") -> None:
                 )
         except Cancelled:
             _settle(job, "cancelled", stage="cancelled")
+            _adopt_from_manifest(job)
             return
         except PipelineError as exc:
             _settle(job, "failed", error=str(exc))
+            _adopt_from_manifest(job)
             return
         except Exception as exc:  # noqa: BLE001
             _settle(job, "failed", error=f"{type(exc).__name__}: {exc}")
+            _adopt_from_manifest(job)
             return
         if isinstance(result, tuple):  # (Edl, Job)
             _edl_obj, pj = result
@@ -439,6 +505,9 @@ def _worker(job: WebJob, registry: "JobRegistry") -> None:
                 job.manifest = (
                     Path(pj.manifest_path) if getattr(pj, "manifest_path", None) else None
                 )
+                if getattr(pj, "output", None):
+                    job.output = Path(pj.output)
+                job.qa_disposition = getattr(pj, "qa_disposition", None)
         else:  # render-only path returned a Path
             with job.lock:
                 job.output = Path(result)
@@ -446,6 +515,54 @@ def _worker(job: WebJob, registry: "JobRegistry") -> None:
     finally:
         # The pool threads are long-lived: without this, `_tls.job` kept every
         # finished job and its log alive for the life of the process.
+        _tls.job = None
+        registry.prune()
+
+
+def _worker_resume(job: WebJob, registry: "JobRegistry", job_dir: Path) -> None:
+    """Re-run an explicitly resumed job from its existing job directory (RF-06).
+
+    The pipeline reuses valid upstream stages through the engine cache; only
+    missing/invalidated stages recompute. Never automatic — only the
+    /resume endpoint (or the CLI ``resume`` command) reaches this.
+    """
+    _tls.job = job
+    try:
+        with job.lock:
+            if job.status == "queued":
+                job.status = "running"
+            cancelled_early = job.cancel.is_set()
+        if cancelled_early:
+            _settle(job, "cancelled", stage="cancelled")
+            return
+        try:
+            result = pipeline.resume_job(job_dir)
+        except Cancelled:
+            _settle(job, "cancelled", stage="cancelled")
+            return
+        except PipelineError as exc:
+            _settle(job, "failed", error=str(exc))
+            _adopt_from_manifest(job)
+            return
+        except Exception as exc:  # noqa: BLE001
+            _settle(job, "failed", error=f"{type(exc).__name__}: {exc}")
+            _adopt_from_manifest(job)
+            return
+        if isinstance(result, tuple):  # (Edl, Job)
+            _edl_obj, pj = result
+            with job.lock:
+                job.edl = Path(pj.edl) if pj.edl else None
+                job.manifest = (
+                    Path(pj.manifest_path) if getattr(pj, "manifest_path", None) else None
+                )
+                if getattr(pj, "output", None):
+                    job.output = Path(pj.output)
+                job.qa_disposition = getattr(pj, "qa_disposition", None)
+        else:
+            with job.lock:
+                job.output = Path(result)
+        _settle(job, "completed", stage="done", progress=1.0)
+    finally:
         _tls.job = None
         registry.prune()
 
@@ -504,6 +621,16 @@ def create_app(
     work_root.mkdir(parents=True, exist_ok=True)
 
     _ensure_listener()
+    # RF-06: after a crash/restart, manifests left in queued/running are
+    # marked interrupted so history tells the truth and the jobs become
+    # explicitly resumable. Bounded scan, no network calls, never re-runs.
+    try:
+        _recovered = jobs.recover_stale(work_root)
+        if _recovered["marked"]:
+            print(f"recovery: marked {_recovered['marked']} stale job(s) "
+                  f"interrupted (scanned {_recovered['scanned']})")
+    except Exception:  # noqa: BLE001 - recovery must never block startup
+        pass
     registry = JobRegistry(max_workers)
     from .history import load_history
     _t0 = time.monotonic()
@@ -515,8 +642,10 @@ def create_app(
             stage="done" if _completed else _saved["status"],
             input_path=Path(_saved["input"]) if _saved.get("input") else None,
             manifest=Path(_saved["manifest"]),
-            output=Path(_saved["output"]) if _completed and _saved.get("output") else None,
+            output=(Path(_saved["output"]) if _completed and _saved.get("output")
+                    else Path(_saved["draft_output"]) if _saved.get("draft_output") else None),
             edl=Path(_saved["edl"]) if _completed and _saved.get("edl") else None,
+            qa_disposition=_saved.get("qa_disposition"),
             args={"mode": _saved["mode"], **({"kind": "motion"} if _saved["mode"] == "motion" else {})},
             progress=1.0 if _completed else 0.0,
             started=_t0 + _i * 1e-6,
@@ -921,6 +1050,34 @@ def create_app(
             job.stage = "cancelling"
         return {"id": job_id, "status": "cancelling"}
 
+    @app.post("/jobs/{job_id}/resume")
+    def resume_job_endpoint(job_id: str) -> dict:
+        """Explicit resume of a failed/cancelled/interrupted job (RF-06).
+
+        Never automatic. Valid upstream stages are reused through the engine
+        cache; the job re-queues in the SAME job directory with attempts+1.
+        """
+        job = registry.get(job_id)
+        if job is None:
+            raise HTTPException(404, f"unknown job: {job_id}")
+        with job.lock:
+            if job.status not in ("failed", "cancelled", "interrupted"):
+                raise HTTPException(409, f"job is {job.status}, not resumable")
+            if job.manifest is None or not job.manifest.is_file():
+                raise HTTPException(409, "job manifest missing — nothing to resume from")
+            job_dir = job.manifest.parent
+            # Reset for a fresh attempt; a brand-new cancel token so a stop
+            # aimed at the previous attempt cannot kill the new one.
+            job.status = "queued"
+            job.stage = "queued"
+            job.error = None
+            job.finished = None
+            job.progress = 0.0
+            job.started = time.monotonic()
+            job.cancel = threading.Event()
+        registry.executor.submit(_worker_resume, job, registry, job_dir)
+        return {"id": job_id, "status": "queued", "job_dir": str(job_dir)}
+
     @app.get("/edl/{job_id}")
     def get_edl(job_id: str) -> FileResponse:
         job = registry.get(job_id)
@@ -938,8 +1095,21 @@ def create_app(
         out = job.output
         if out is None or not Path(out).is_file():
             raise HTTPException(404, "preview not available yet")
+        # RF-06: only completed, QA-validated artifacts are served as
+        # releases. A QA-rejected render stays previewable but is explicitly
+        # labelled a draft — never presented as completed output, and a
+        # partial/stale file is withheld entirely.
+        draft = job.qa_disposition == jobs.QA_NO_SHIP
+        if job.status != "completed" and not draft:
+            raise HTTPException(404, "preview not available: job is not completed")
         mime = mimetypes.guess_type(out.name)[0] or "application/octet-stream"
-        return FileResponse(out, media_type=mime, filename=out.name)
+        response = FileResponse(
+            out, media_type=mime,
+            filename=("DRAFT-" + out.name) if draft else out.name,
+        )
+        if draft:
+            response.headers["X-Reelforge-Draft"] = "true"
+        return response
 
     return app
 
