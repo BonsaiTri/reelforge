@@ -345,9 +345,9 @@ class FeatureSettings:
     # RF-09 cache retention: eviction only runs under an owner-set policy.
     # None = retention off. free_floor_bytes guards against filling the disk;
     # retention_days ages out entries before they are evictable.
-    cache_max_bytes: int | None = 8 * (1 << 30)
-    cache_free_floor_bytes: int | None = 2 * (1 << 30)
-    cache_retention_days: int | None = 30
+    cache_max_bytes: int | None = None
+    cache_free_floor_bytes: int | None = None
+    cache_retention_days: int | None = None
     # RF-15 editorial QA: advisory review after the technical QA gate. The
     # review never flips ship/no-ship; repair is opt-in and bounded.
     editorial_review: bool = True
@@ -465,11 +465,11 @@ class FeatureSettings:
             sched_memory_ceiling_mb=number(
                 "sched_memory_ceiling_mb", 0, int, "REELFORGE_SCHED_MEMORY_CEILING_MB"
             ),
-            cache_max_bytes=optional_int("cache_max_bytes", "REELFORGE_CACHE_MAX_BYTES", 8 * (1 << 30)),
+            cache_max_bytes=optional_int("cache_max_bytes", "REELFORGE_CACHE_MAX_BYTES", None),
             cache_free_floor_bytes=optional_int(
-                "cache_free_floor_bytes", "REELFORGE_CACHE_FREE_FLOOR_BYTES", 2 * (1 << 30)
+                "cache_free_floor_bytes", "REELFORGE_CACHE_FREE_FLOOR_BYTES", None
             ),
-            cache_retention_days=optional_int("cache_retention_days", "REELFORGE_CACHE_RETENTION_DAYS", 30),
+            cache_retention_days=optional_int("cache_retention_days", "REELFORGE_CACHE_RETENTION_DAYS", None),
             editorial_review=bool_default("editorial_review", "REELFORGE_EDITORIAL_REVIEW", True),
             repair_enabled=boolean("repair_enabled", "REELFORGE_REPAIR"),
             repair_attempts=number("repair_attempts", 1, int, "REELFORGE_REPAIR_ATTEMPTS"),

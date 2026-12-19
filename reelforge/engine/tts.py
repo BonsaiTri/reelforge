@@ -41,6 +41,7 @@ from pathlib import Path
 
 from .. import config as _config
 from ..logging import get_logger as _get_logger
+from . import network
 from .cache import Cache
 
 USER_CONFIG_DIR = _config.USER_CONFIG_DIR
@@ -272,7 +273,13 @@ class TTS:
             opener = urllib.request.build_opener(
                 urllib.request.ProxyHandler({}), _NoRedirect()
             ).open
-        self._open = opener
+        self._transport = opener
+
+    def _open(self, req: urllib.request.Request, *, timeout: float):
+        pin = network.parse_mode_pin(os.environ.get(network.MODE_ENV))
+        if pin in (network.NetworkMode.STRICT_OFFLINE, network.NetworkMode.APPROVED_LAN):
+            return network.open_restricted_service(req, timeout=timeout)
+        return self._transport(req, timeout=timeout)
 
     # -- liveness ---------------------------------------------------------
     def available(self) -> bool:
@@ -360,6 +367,8 @@ class TTS:
                 with self._open(req, timeout=self.settings.timeout) as resp:
                     data, content_type = self._read_bounded(resp, cancel_event=cancel_event)
                 break
+            except network.EndpointPolicyError as exc:
+                raise TtsError(str(exc)) from exc
             except urllib.error.HTTPError as exc:
                 if exc.code in (429, 503) and attempt < 2:
                     _sleep_cancelling(0.5 * (attempt + 1), cancel_event)

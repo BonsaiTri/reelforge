@@ -164,20 +164,25 @@ def test_http_429_transient_budget_is_bounded(monkeypatch):
     assert len(calls) == 1 + llm_mod._TRANSIENT_MAX_RETRIES
 
 
-def test_ambiguous_failure_never_replayed_never_failed_over(monkeypatch):
+@pytest.mark.parametrize(('error', 'message'), [
+    (OSError('connection reset mid-body'), 'request failed (OSError)'),
+    (urllib.error.URLError(ConnectionResetError('reset')), 'ambiguous transport error'),
+    (urllib.error.URLError(TimeoutError('timed out')), 'ambiguous transport error'),
+])
+def test_ambiguous_failure_never_replayed_never_failed_over(monkeypatch, error, message):
     calls = []
 
     def post(p, payload):
         calls.append(p.name)
         if p.name == "primary":
-            raise OSError("connection reset mid-body")
+            raise error
         return _OK
 
     secondary = Provider(name="secondary", base_url="http://127.0.0.1:2/v1")
     llm = _llm(monkeypatch, [_primary(), secondary], post)
     with pytest.raises(LLMError) as ei:
         llm.chat(_MSGS)
-    assert "request failed (OSError)" in str(ei.value)
+    assert message in str(ei.value)
     assert calls == ["primary"]  # no duplicate POST for the ambiguous response
 
 
@@ -187,7 +192,7 @@ def test_urlerror_still_fails_over_to_secondary(monkeypatch):
     def post(p, payload):
         calls.append(p.name)
         if p.name == "primary":
-            raise urllib.error.URLError("connection refused")
+            raise urllib.error.URLError(ConnectionRefusedError("connection refused"))
         return _OK
 
     secondary = Provider(name="secondary", base_url="http://127.0.0.1:2/v1")

@@ -221,13 +221,19 @@ def test_write_atomic_survives_a_failed_write(tmp_path, monkeypatch):
     assert not list(tmp_path.rglob("*.tmp"))
 
 
-def test_cleanup_temps_removes_stale_tmp_files(tmp_path):
+def test_cleanup_temps_removes_stale_tmp_files(tmp_path, monkeypatch):
+    from reelforge.engine import cache as cache_mod
+
     cache = Cache(tmp_path / "cache")
-    (cache.root / "a.tmp").write_text("x", encoding="utf-8")
-    (cache.root / "sub").mkdir()
-    (cache.root / "sub" / "b.tmp").write_text("x", encoding="utf-8")
-    assert cache.cleanup_temps() == 2
-    assert not list(cache.root.rglob("*.tmp"))
+    monkeypatch.setattr(cache_mod, "_pid_alive", lambda pid: pid != 4242)
+    old = cache.root / f"a.bin.4242.{'1' * 32}.tmp"
+    fresh = cache.root / f"b.bin.4242.{'2' * 32}.tmp"
+    for path in (old, fresh):
+        path.write_text("x", encoding="utf-8")
+    cache_mod.os.utime(old, (1, 1))
+    assert cache.cleanup_temps() == 1
+    assert not old.exists()
+    assert fresh.exists()
 
 
 # --------------------------------------------------------------------------
@@ -408,9 +414,10 @@ def test_lock_serializes_two_producers(tmp_path):
     assert order[0].split("-")[0] == "enter" and order[1].split("-")[0] == "exit"
     assert order[2].split("-")[0] == "enter" and order[3].split("-")[0] == "exit"
     assert order[0][6:] == order[1][5:] or order[2][6:] == order[3][5:]
-    # The lock file must be released cleanly — a leaked lock file stalls
-    # every later producer until the stale-age window expires.
-    assert not (cache.root / "stage-transcribe-x.lock").exists()
+    # The coordination inode persists; actual ownership was released.
+    assert len(list((cache.root / ".locks").glob("*.lock"))) == 2
+    with cache.lock("stage-transcribe-x", timeout=0):
+        pass
 
 
 def test_unlink_retry_rides_out_transient_open_handle(tmp_path):
@@ -448,19 +455,19 @@ def test_lock_timeout_raises(tmp_path):
                 pass
 
 
-def test_cleanup_temps_keeps_fresh_writer_temp(tmp_path):
-    """cleanup_temps must not delete a live writer's fresh temp."""
+def test_cleanup_temps_keeps_old_live_writer_and_unknown_temp(tmp_path):
+    """Age alone is never proof that a temp has no writer."""
+    import os
     cache = Cache(tmp_path / "cache")
     target = tmp_path / "out.bin"
     fresh = cache._unique_tmp(target)
     fresh.write_bytes(b"in-flight")
-    assert cache.cleanup_temps() == 0
-    assert fresh.exists()
-    # A legacy (ownerless) temp is stale by definition and gets removed.
+    os.utime(fresh, (1, 1))
     legacy = cache.root / "legacy.tmp"
-    legacy.write_text("x", encoding="utf-8")
-    assert cache.cleanup_temps() == 1
-    assert not legacy.exists()
+    legacy.write_text("unknown writer", encoding="utf-8")
+    os.utime(legacy, (1, 1))
+    assert cache.cleanup_temps() == 0
+    assert fresh.exists() and legacy.exists()
 
 
 def test_quarantine_moves_corrupt_artifact(tmp_path):

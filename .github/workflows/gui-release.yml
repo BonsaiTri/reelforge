@@ -7,7 +7,7 @@ name: GUI release
 #
 # This is the only honest way to claim "works on macOS and Linux": those
 # artifacts cannot be produced or run on a Windows machine, so they are built
-# and smoke-tested in CI and the results are attached to the release.
+# and smoke-tested in CI and retained as workflow artifacts for owner review.
 #
 # Manual run:  Actions -> GUI release -> Run workflow
 # Tag run:     git tag v0.1.0 && git push --tags
@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   PYTHONIOENCODING: "utf-8"
@@ -186,22 +186,5 @@ jobs:
             dist/SHA256SUMS.txt
           retention-days: 30
 
-  release:
-    name: attach artifacts to the release
-    needs: gui
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            artifacts/reelforge-windows/*.exe
-            artifacts/reelforge-windows/*.exe.sha256
-            artifacts/reelforge-macos/*.dmg
-            artifacts/reelforge-linux/*.deb
-            artifacts/reelforge-linux/*.tar.gz
-            artifacts/reelforge-*/*SHA256SUMS.txt
-          fail_on_unmatched_files: false
+  # No automatic publication. The owner must review evidence; a future
+  # publishing workflow must enforce an all-PASS release gate for its SHA.

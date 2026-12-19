@@ -697,7 +697,22 @@ class _WhisperCTranslateBackend:
             else:
                 from faster_whisper import WhisperModel
 
-                self._model = WhisperModel(self.model_id, device=device, compute_type=compute)
+                from . import network
+
+                offline = network.current_mode() is not network.NetworkMode.EXTERNAL
+                cache_dir = _config.default_hf_cache()
+                try:
+                    self._model = WhisperModel(
+                        self.model_id, device=device, compute_type=compute,
+                        download_root=str(cache_dir), local_files_only=offline,
+                    )
+                except (OSError, ValueError) as exc:
+                    if not offline:
+                        raise
+                    raise TranscribeError(
+                        f"faster-whisper model {self.model_id!r} could not load locally from {cache_dir}; "
+                        "provision the converted model before running in restricted mode"
+                    ) from exc
         detected: str | None = None
         if self.name == "whisperx":
             raw = self._model.transcribe(str(audio_path), language=language)

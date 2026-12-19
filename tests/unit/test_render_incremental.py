@@ -342,7 +342,9 @@ def test_divergent_part_signatures_force_reencode(tmp_path, harness):
     _render(tmp_path, cache, src, edl, tmp_path / "a.mp4")
 
     part_dirs = sorted((tmp_path / "cache").glob("render-part-*"))
-    _write_media(part_dirs[1] / "part.mp4", 2.0, codec="hevc")  # diverge
+    replacement = part_dirs[1] / "part.mp4"
+    _write_media(replacement, 2.0, codec="hevc")  # divergent but valid producer output
+    cache.complete_stage(replacement.parent, stage="render-part", outputs={replacement.name: replacement})
     # Invalidate the join so the compatibility decision is re-made.
     joined = next((tmp_path / "cache").glob("render-*/joined.mp4"))
     joined.write_bytes(b"garbage" * 400)

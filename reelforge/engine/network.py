@@ -41,6 +41,7 @@ import os
 from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import urlparse
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 class NetworkMode(str, enum.Enum):
@@ -188,6 +189,50 @@ def current_mode(
         allow_cloud_fallback=bool(getattr(fs, "llm_allow_cloud_fallback", False)),
         asset_fetch=_asset_fetch_enabled(),
     )
+
+
+class EndpointPolicyError(ValueError):
+    """The requested service is not permitted by the pinned network policy."""
+
+
+def check_service_url(url: str) -> None:
+    """Validate app-managed service requests before any DNS or socket I/O.
+
+    This is not a subprocess sandbox. In explicitly restricted modes use
+    literal IPs (or canonicalize localhost to loopback) and direct transport.
+    """
+    pin = parse_mode_pin(os.environ.get(MODE_ENV))
+    if pin in (None, NetworkMode.EXTERNAL):
+        return
+    parts = urlparse(url)
+    kind = classify_endpoint(url)
+    if (parts.scheme not in {"http", "https"} or parts.username is not None
+            or not (kind == LOOPBACK or (pin is NetworkMode.APPROVED_LAN and kind == LAN))):
+        raise EndpointPolicyError(f"{pin.value}: service destination not permitted")
+    if kind == LAN:
+        def origin(value: str) -> tuple[str, str | None, int | None]:
+            parsed = urlparse(value)
+            default_port = {"http": 80, "https": 443}.get(parsed.scheme)
+            return parsed.scheme, parsed.hostname, parsed.port if parsed.port is not None else default_port
+
+        allowed = {origin(value) for value in configured_endpoints().values() if value}
+        if origin(url) not in allowed:
+            raise EndpointPolicyError("approved-lan: service origin not configured")
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def open_restricted_service(request: Request, *, timeout: float):
+    check_service_url(request.full_url)
+    parts = urlparse(request.full_url)
+    if parts.hostname == "localhost":
+        netloc = "127.0.0.1" + (f":{parts.port}" if parts.port else "")
+        request = Request(parts._replace(netloc=netloc).geturl(), data=request.data,
+                          headers=dict(request.header_items()), method=request.get_method())
+    return build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=timeout)
 
 
 def gate_blocks(mode: NetworkMode, provisioned: bool) -> bool:

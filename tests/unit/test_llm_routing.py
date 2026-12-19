@@ -250,7 +250,7 @@ def test_capacity_full_single_provider_raises_and_records(monkeypatch):
 
 def test_breaker_excludes_provider_from_route(monkeypatch):
     gm = {"primary": {"data": [{"id": "m1"}]}, "secondary": {"data": [{"id": "m2"}]}}
-    pm = {"primary": urllib.error.URLError("refused"), "secondary": _OK}
+    pm = {"primary": urllib.error.URLError(ConnectionRefusedError("refused")), "secondary": _OK}
     providers = [
         Provider(name="primary", base_url="http://a:1"),
         Provider(name="secondary", base_url="http://b:1"),

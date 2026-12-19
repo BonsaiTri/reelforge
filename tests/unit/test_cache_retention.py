@@ -23,10 +23,15 @@ from reelforge.engine import cache as cache_mod
 from reelforge.engine.cache import Cache
 
 
+def _entry_path(root: Path, name: str) -> Path:
+    return root / f"{name}-0123456789abcdef"
+
+
 def _entry(root: Path, name: str, *, size: int = 64, age_days: float = 0.0) -> Path:
     """One cache entry dir with a fixed size and (optionally) backdated mtime."""
-    d = root / name
+    d = _entry_path(root, name)
     d.mkdir(parents=True)
+    (d / "params.json").touch()
     (d / "artifact.bin").write_bytes(b"\0" * size)
     if age_days:
         t = time.time() - age_days * 86400
@@ -71,12 +76,12 @@ def test_pin_prevents_eviction(tmp_path):
     old = _entry(cache.root, "old", size=64, age_days=10)
     _entry(cache.root, "new", size=64, age_days=1)
     cache.pin(old)
-    assert cache.pinned() == {"old"}
+    assert cache.pinned() == {_entry_path(cache.root, 'old').name}
 
     result = cache.cleanup()
-    assert result["reclaimable_entries"] == ["new"]
+    assert result["reclaimable_entries"] == [_entry_path(cache.root, 'new').name]
     assert old.is_dir(), "pinned entry was evicted"
-    assert not (cache.root / "new").exists()
+    assert not _entry_path(cache.root, "new").exists()
 
 
 def test_pins_persist_across_processes(tmp_path):
@@ -106,9 +111,9 @@ def test_dry_run_reports_without_deleting(tmp_path):
 
     result = cache.cleanup(dry_run=True)
     assert result["dry_run"] is True
-    assert result["reclaimable_entries"] == ["old"]  # LRU: oldest first, minimal
+    assert result["reclaimable_entries"] == [old.name]  # LRU: oldest first, minimal
     assert result["reclaimable_bytes"] == 64
-    assert old.is_dir() and (cache.root / "new").is_dir(), "dry run deleted files"
+    assert old.is_dir() and _entry_path(cache.root, "new").is_dir(), "dry run deleted files"
 
 
 # --------------------------------------------------------------------------
@@ -120,7 +125,7 @@ def test_retention_window_evicts_only_stale(tmp_path):
     recent = _entry(cache.root, "recent", age_days=1)
 
     result = cache.cleanup()
-    assert result["reclaimable_entries"] == ["stale"]
+    assert result["reclaimable_entries"] == [_entry_path(cache.root, 'stale').name]
     assert not stale.exists()
     assert recent.is_dir()
 
@@ -131,7 +136,7 @@ def test_no_policy_means_no_cleanup(tmp_path):
     result = cache.cleanup()
     assert result["reclaimable_entries"] == []
     assert result.get("reason") == "retention not configured"
-    assert (cache.root / "x").is_dir()
+    assert _entry_path(cache.root, "x").is_dir()
 
 
 # --------------------------------------------------------------------------
@@ -144,9 +149,9 @@ def test_size_cap_evicts_lru_until_within_cap(tmp_path):
     _entry(cache.root, "c", size=64, age_days=1)
     # usage 192 > 150: evict oldest (a), then usage 128 <= 150 -> stop.
     result = cache.cleanup()
-    assert result["reclaimable_entries"] == ["a"]
+    assert result["reclaimable_entries"] == [_entry_path(cache.root, 'a').name]
     assert not a.exists()
-    assert b.is_dir() and (cache.root / "c").is_dir()
+    assert b.is_dir() and _entry_path(cache.root, "c").is_dir()
     assert cache.stats()["evicted_entries"] == 1
 
 
@@ -161,13 +166,13 @@ def test_free_floor_only_deletes_when_disk_is_low(tmp_path, monkeypatch):
     # Healthy disk: nothing is reclaimed, no deletion.
     monkeypatch.setattr(cache_mod.shutil, "disk_usage", lambda p: _Disk(50 * (1 << 30)))
     assert cache.cleanup()["reclaimable_entries"] == []
-    assert old.is_dir() and (cache.root / "new").is_dir()
+    assert old.is_dir() and _entry_path(cache.root, "new").is_dir()
 
     # Low disk: stale entries are reclaimed (LRU), files actually removed.
     monkeypatch.setattr(cache_mod.shutil, "disk_usage", lambda p: _Disk(10 << 20))
     result = cache.cleanup()
-    assert result["reclaimable_entries"] == ["old", "new"]
-    assert not old.exists() and not (cache.root / "new").exists()
+    assert result["reclaimable_entries"] == [_entry_path(cache.root, name).name for name in ("old", "new")]
+    assert not old.exists() and not _entry_path(cache.root, "new").exists()
 
 
 # --------------------------------------------------------------------------
@@ -205,13 +210,13 @@ def test_default_cache_applies_owner_policy(tmp_path, monkeypatch):
     assert cache.root == (tmp_path / "work").resolve()
 
 
-def test_default_cache_ships_retention_on(tmp_path, monkeypatch):
-    """Shipped defaults keep retention enabled (8 GiB cap, 2 GiB floor, 30 d)."""
+def test_default_cache_ships_retention_off(tmp_path, monkeypatch):
+    """Eviction requires an explicit policy and sweep."""
     monkeypatch.setenv("REELFORGE_WORK", str(tmp_path / "work"))
     for var in ("REELFORGE_CACHE_MAX_BYTES", "REELFORGE_CACHE_RETENTION_DAYS",
                 "REELFORGE_CACHE_FREE_FLOOR_BYTES"):
         monkeypatch.delenv(var, raising=False)
     cache = Cache.default()
-    assert cache.max_bytes == 8 * (1 << 30)
-    assert cache.free_floor_bytes == 2 * (1 << 30)
-    assert cache.retention_days == 30
+    assert cache.max_bytes is None
+    assert cache.free_floor_bytes is None
+    assert cache.retention_days is None

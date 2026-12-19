@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from . import ffmpeg as ff
 from .cache import Cache
@@ -196,10 +197,16 @@ def normalized_audio(media: Media, cache: Cache) -> Path:
     out = d / "audio.wav"
     # A truncated WAV passes a size check but breaks every consumer that reads
     # it as audio: validate the *format contract* instead of the byte count.
-    if not (cache.hit(out, min_bytes=1000) and is_normalized(out)):
-        normalize_audio(media.path, out)
-        if not is_normalized(out):
-            raise ValueError(f"normalization did not produce 16 kHz mono PCM: {out}")
+    outputs = {"audio.wav": out}
+    with cache.lock(f"produce-{d.name}"):
+        if not (cache.stage_complete(d, outputs, min_bytes={"audio.wav": 1000}) and is_normalized(out)):
+            with TemporaryDirectory(dir=d) as stage:
+                tmp = Path(stage) / "audio.wav"
+                normalize_audio(media.path, tmp)
+                if not is_normalized(tmp):
+                    raise ValueError(f"normalization did not produce 16 kHz mono PCM: {out}")
+                cache.write_file(out, tmp)
+                cache.complete_stage(d, stage="audio16k", outputs=outputs)
     return out
 
 

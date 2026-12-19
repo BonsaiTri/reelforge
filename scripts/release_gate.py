@@ -13,8 +13,8 @@ Usage:
     --frozen   also build the desktop bundle and validate the frozen runtime
                (startup + /health + /api/options + /api/doctor). Heavy.
 
-Exit code: 0 when no gate FAILED (BLOCKED is acceptable for a development
-candidate), 1 when any gate FAILED.
+Development mode exits 1 on FAIL and 0 otherwise. With --enforce, any
+non-PASS gate exits nonzero (2 for BLOCKED, 1 for FAIL).
 """
 
 from __future__ import annotations
@@ -35,7 +35,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 REPO = "BonsaiTri/reelforge"
-BRANCH = "rf/hardening-implementation"
 
 PASS, BLOCKED, FAIL = "PASS", "BLOCKED", "FAIL"
 
@@ -46,15 +45,15 @@ class Gate:
         self.status = BLOCKED
         self.detail = ""
 
-    def ok(self, detail: str) -> "Gate":
+    def ok(self, detail: str) -> Gate:
         self.status, self.detail = PASS, detail
         return self
 
-    def blocked(self, detail: str) -> "Gate":
+    def blocked(self, detail: str) -> Gate:
         self.status, self.detail = BLOCKED, detail
         return self
 
-    def fail(self, detail: str) -> "Gate":
+    def fail(self, detail: str) -> Gate:
         self.status, self.detail = FAIL, detail
         return self
 
@@ -79,7 +78,7 @@ def _read_version() -> str:
 def gate_source_build() -> Gate:
     """G1 — clean lockfile install + source build (wheel + sdist)."""
     g = Gate("G1 clean source build (wheel + sdist)")
-    r = _run(["uv", "build"])
+    r = _run(["uv", "build", "--out-dir", str(DIST)])
     if r.returncode != 0:
         return g.fail(f"uv build failed: {r.stderr.strip()[-300:]}")
     wheels = sorted(DIST.glob("reelforge-*-py3-none-any.whl"))
@@ -90,7 +89,9 @@ def gate_source_build() -> Gate:
     want_wheel = f"reelforge-{ver}-py3-none-any.whl"
     if wheels[-1].name != want_wheel:
         return g.fail(f"wheel name {wheels[-1].name} != {want_wheel}")
-    return g.ok(f"{wheels[-1].name} + {sdists[-1].name} built from clean tree")
+    return g.ok(f"{wheels[-1].name} ({wheels[-1].stat().st_size} bytes) + "
+                f"{sdists[-1].name} ({sdists[-1].stat().st_size} bytes) built. "
+                "See Source provenance for checkout status; locked OS tests are separate.")
 
 
 def gate_checksums() -> Gate:
@@ -120,7 +121,7 @@ def gate_stamp() -> Gate:
     ver = _read_version()
     sys.path.insert(0, str(ROOT))
     try:
-        from reelforge import build_info, __version__
+        from reelforge import __version__, build_info
     except Exception as exc:  # pragma: no cover
         return g.fail(f"cannot import build_info: {exc}")
     problems = []
@@ -134,9 +135,8 @@ def gate_stamp() -> Gate:
         problems.append(f"non-frozen build must fall back to unknown identity, "
                         f"got {info.get('build_id')}")
     if not problems:
-        return g.ok(f"version {ver} consistent; build_info falls back to "
-                    "'unknown' outside frozen context (ambiguous IDs rejected "
-                    "by the 12-64 hex check, unit-tested)")
+        return g.blocked(f"Source version {ver} consistent and unfrozen fallback checked; "
+                         "packaged identity/profile/filename matching not verified by this gate.")
     return g.fail("; ".join(problems))
 
 
@@ -152,10 +152,13 @@ def gate_ffmpeg() -> Gate:
     version_line = r.stdout.splitlines()[0] if r.stdout else "unknown"
     f = subprocess.run([ffprobe, "-hide_banner", "-filters"],
                        capture_output=True, text=True)
-    has_ass = "ass" in f.stdout or "libass" in f.stdout.lower()
+    has_ass = f.returncode == 0 and any(
+        line.split()[1:2] == ["ass"] for line in f.stdout.splitlines()
+    )
     if not has_ass:
         return g.fail("ffprobe present but no ASS/libass subtitle filter")
-    return g.ok(f"{version_line}; ASS filter present")
+    return g.blocked(f"Host tool only: {version_line}; ASS filter present. "
+                     "Pinned bundle resolution and bundled tool provenance not verified here.")
 
 
 def gate_contents_audit() -> Gate:
@@ -190,8 +193,8 @@ def gate_contents_audit() -> Gate:
                     bad.append(n)
     if bad:
         return g.fail(f"suspicious entries: {bad[:10]}")
-    return g.ok(f"wheel ({len(names)} entries) + sdist clean — no workdirs, "
-                "caches, credentials or personal media")
+    return g.blocked(f"Wheel ({len(names)} entries) and sdist passed filename screening; "
+                     "content/secret scan and installer inventory not verified by this gate.")
 
 
 def gate_profiles() -> Gate:
@@ -203,12 +206,14 @@ def gate_profiles() -> Gate:
         r = _run(["uv", "venv", str(venv)])
         if r.returncode != 0:
             return g.fail(f"minimal venv failed: {r.stderr.strip()[-200:]}")
-        r = _run(["uv", "pip", "install", "--python", str(venv / "Scripts/python.exe"),
-                  "--quiet", str(sorted(DIST.glob("reelforge-*-py3-none-any.whl"))[-1])])
+        py = str(venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python"))
+        wheels = sorted(DIST.glob("reelforge-*-py3-none-any.whl"))
+        if not wheels:
+            return g.blocked("No wheel was built for this run.")
+        r = _run(["uv", "pip", "install", "--python", py, "--quiet", str(wheels[-1])])
         if r.returncode != 0:
             return g.fail(f"minimal wheel install failed: {r.stderr.strip()[-200:]}")
-        py = str(venv / "Scripts" / "python.exe")
-        r = subprocess.run([py, "-c", "import reelforge; print(reelforge.__version__)"],
+        r = subprocess.run([py, "-I", "-c", "import reelforge; print(reelforge.__version__)"],
                            capture_output=True, text=True)
         if r.returncode != 0:
             return g.fail(f"minimal import failed: {r.stderr.strip()[-200:]}")
@@ -218,9 +223,8 @@ def gate_profiles() -> Gate:
               "import reelforge, reelforge.web.server, reelforge.engine.transcribe"])
     if r.returncode != 0:
         return g.fail(f"full-profile import failed: {r.stderr.strip()[-200:]}")
-    return g.ok(f"minimal wheel installs + imports ({minimal_ver}); full profile "
-                "imports web/transcribe. NOTE: import success is NOT runtime "
-                "inference qualification (spec RF-20).")
+    return g.blocked(f"Minimal wheel imports in an isolated interpreter ({minimal_ver}); "
+                     "source web/transcribe imports passed. Full-profile inference was not tested.")
 
 
 def gate_frozen_runtime() -> Gate:
@@ -232,12 +236,12 @@ def gate_frozen_runtime() -> Gate:
         return g.blocked(f"package module unavailable: {exc}")
     try:
         exe = pkg.build_app()
+        pkg.self_test(exe)
+        pkg.verify_endpoints(exe)
     except Exception as exc:
-        return g.fail(f"desktop build failed: {exc}")
-    url = pkg.self_test(exe)
-    pkg.verify_endpoints(exe)
-    return g.ok(f"bundle built ({exe}), startup ok ({url}), "
-                "/health, /api/options, /api/doctor, / validated")
+        return g.fail(f"desktop build or endpoint smoke failed: {exc}")
+    return g.blocked(f"Built {exe.name}; startup and /health, /api/options, /api/doctor, / passed. "
+                     "Isolated bundled-tool and frozen media workflows are not qualified.")
 
 
 def gate_installer() -> Gate:
@@ -279,27 +283,26 @@ def gate_other_os() -> Gate:
     return g.blocked("non-Windows host path not exercised in this run")
 
 
-def gate_ci() -> Gate:
+def gate_ci(commit: str) -> Gate:
     """G11 — required CI green for the artifact commit."""
     g = Gate("G11 required CI green")
     req = urllib.request.Request(
-        f"https://api.github.com/repos/{REPO}/actions/runs"
-        f"?branch={BRANCH}&per_page=5",
+        f"https://api.github.com/repos/{REPO}/actions/workflows/ci.yml/runs"
+        f"?head_sha={commit}&per_page=50",
         headers={"User-Agent": "reelforge-release-gate"})
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             runs = json.load(resp).get("workflow_runs", [])
     except Exception as exc:
         return g.blocked(f"cannot query CI status: {exc}")
-    if not runs:
-        return g.blocked(
-            "no CI runs on this branch: ci.yml triggers on main push, pull "
-            "request, or workflow_dispatch only. Needs a PR or a manual "
-            "dispatch to qualify the artifact commit.")
-    latest = runs[0]
+    latest = next((run for run in runs if run.get("head_sha") == commit), None)
+    if latest is None:
+        return g.blocked("No ci.yml run for this exact commit. A PR merge-ref run for another SHA "
+                         "does not qualify these artifacts; dispatch CI on the candidate branch.")
+    detail = f"{latest.get('conclusion') or latest.get('status')}: {latest.get('html_url')}"
     if latest.get("conclusion") == "success":
-        return g.ok(f"CI {latest['name']} success on {latest['head_sha'][:7]}")
-    return g.blocked(f"latest CI {latest['name']}: {latest.get('conclusion') or latest.get('status')}")
+        return g.ok(detail)
+    return g.blocked(detail)
 
 
 def gate_signing() -> Gate:
@@ -323,7 +326,7 @@ def gate_licensing() -> Gate:
         "pywebview": "BSD-3-Clause", "fastapi": "MIT", "numpy": "BSD-3-Clause",
     }
     lines = [f"  {k}: {v}" for k, v in bundled.items()]
-    return g.ok("bundled/optional dependency licenses reviewed:\n" + "\n".join(lines)
+    return g.blocked("Preliminary inventory only; redistribution review incomplete:\n" + "\n".join(lines)
                 + "\n  UNRESOLVED (owner): ultralytics AGPL redistribution; "
                 "pyannote gated-weights license. Neither is bundled by default; "
                 "both need owner sign-off before any public redistribution.")
@@ -331,19 +334,40 @@ def gate_licensing() -> Gate:
 
 # ---------------------------------------------------------------- report
 
+def gate_exit_code(gates: list[Gate], *, enforce: bool) -> int:
+    if not gates or any(g.status == FAIL for g in gates):
+        return 1
+    return 2 if enforce and any(g.status != PASS for g in gates) else 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--frozen", action="store_true",
                     help="build + validate the frozen desktop runtime (heavy)")
     ap.add_argument("--report", default=None, help="write markdown report here")
+    ap.add_argument("--enforce", action="store_true", help="require PASS on every release gate")
     args = ap.parse_args()
 
-    gates = [gate_source_build(), gate_checksums(), gate_stamp(), gate_ffmpeg(),
-             gate_contents_audit(), gate_profiles(), gate_installer(),
-             gate_disposable_install(), gate_other_os(), gate_ci(),
-             gate_signing(), gate_licensing()]
-    if args.frozen:
-        gates.insert(6, gate_frozen_runtime())
+    commit = _run(["git", "rev-parse", "HEAD"], check=True).stdout.strip()
+    branch = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=True).stdout.strip()
+    status = _run(["git", "status", "--porcelain"], check=True).stdout.strip()
+    source = Gate("Source provenance")
+    gates = [source.blocked("Working tree is dirty; these artifacts do not identify a clean commit.")
+             if status else source.ok("Clean Git working tree before build.")]
+    global DIST
+    with tempfile.TemporaryDirectory(prefix="reelforge-release-source-") as source_dist:
+        DIST = Path(source_dist)
+        gates.extend([gate_source_build(), gate_checksums(), gate_stamp(), gate_ffmpeg(),
+                      gate_contents_audit(), gate_profiles()])
+    DIST = ROOT / "dist"
+    gates.extend([
+                  gate_frozen_runtime() if args.frozen else
+                  Gate("G7 frozen runtime smoke").blocked("Not run; requires --frozen."),
+                  gate_installer(), gate_disposable_install(), gate_other_os(), gate_ci(commit),
+                  gate_signing(), gate_licensing()])
+    if (_run(["git", "rev-parse", "HEAD"], check=True).stdout.strip() != commit
+            or _run(["git", "status", "--porcelain"], check=True).stdout.strip() != status):
+        source.fail("Source revision or working-tree status changed during the run.")
 
     failed = [g for g in gates if g.status == FAIL]
     blocked = [g for g in gates if g.status == BLOCKED]
@@ -351,15 +375,15 @@ def main() -> int:
     verdict = ("development candidate — NOT release-qualified"
                if blocked or failed else "release-qualified")
 
-    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT,
-                            capture_output=True, text=True).stdout.strip()[:12]
     lines = [
         "# RF-20 release gate report",
         "",
         f"- Date: {date.today().isoformat()}",
         f"- Host: {platform.system()} {platform.machine()}, "
         f"Python {_py_version()}, FFmpeg external",
-        f"- Commit: {commit} (branch {BRANCH})",
+        f"- Commit: `{commit}` (ref `{branch}`)",
+        f"- Mode: {'release enforcement' if args.enforce else 'development check'}",
+        f"- Exit code: {gate_exit_code(gates, enforce=args.enforce)}",
         f"- Verdict: **{verdict}**",
         f"- {len(passed)} PASS / {len(blocked)} BLOCKED / {len(failed)} FAIL",
         "",
@@ -375,7 +399,7 @@ def main() -> int:
     if args.report:
         Path(args.report).write_text(report, encoding="utf-8")
         print(f"\nreport written to {args.report}")
-    return 1 if failed else 0
+    return gate_exit_code(gates, enforce=args.enforce)
 
 
 if __name__ == "__main__":

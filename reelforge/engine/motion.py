@@ -505,7 +505,7 @@ def composition_html(
         "<!doctype html>\n"
         f'<html lang="en">\n  <head>\n    <meta charset="UTF-8" />\n'
         f'    <meta name="viewport" content="width={width}, height={height}" />\n'
-        '    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>\n'
+        f'    <script src="{_GSAP_CDN}"></script>\n'
         f"    <style>{css}    </style>\n  </head>\n  <body>\n"
         f'    <div id="root" data-composition-id="main" data-start="0" '
         f'data-duration="{total:.3f}" data-width="{width}" data-height="{height}" data-fps="{fps}">\n'
@@ -562,25 +562,24 @@ def _npx() -> str | None:
     return shutil.which("npx")
 
 
-def _hyperframes_provisioned() -> bool:
-    """True when the hyperframes npm package is already present locally (RF-19).
+_GSAP_CDN = "https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"
+_GSAP_LOCAL = "assets/gsap.min.js"
 
-    Scans a global install and the npm npx cache (where `npx --yes hyperframes`
-    installs it on first run). No network, no subprocess — fail closed.
-    """
-    if shutil.which("hyperframes"):
-        return True
-    cache = os.environ.get("NPM_CONFIG_CACHE") or os.path.join(
-        os.path.expanduser("~"), ".npm", "_cache")
-    npx_dir = os.path.join(cache, "_npx")
-    try:
-        for entry in os.listdir(npx_dir):
-            pkg = os.path.join(npx_dir, entry, "node_modules", "hyperframes", "package.json")
-            if os.path.isfile(pkg):
-                return True
-    except OSError:
-        pass
-    return False
+
+def _local_hyperframes() -> tuple[str, Path, Path] | None:
+    """Find the explicitly provisioned renderer and its matching local GSAP."""
+    package = os.environ.get("REELFORGE_MOTION_HYPERFRAMES_DIR")
+    node = shutil.which("node")
+    if not package or not node:
+        return None
+    root = Path(package).expanduser().resolve()
+    cli = root / "bin" / "hyperframes.mjs"
+    gsap = root / "dist" / "vendor" / "npm" / "gsap@3.15.0" / "dist" / "gsap.min.js"
+    return (node, cli, gsap) if cli.is_file() and gsap.is_file() else None
+
+
+def _hyperframes_provisioned() -> bool:
+    return _local_hyperframes() is not None
 
 
 def prerequisites(timeout: float = 180.0) -> tuple[bool, str]:
@@ -605,19 +604,16 @@ def prerequisites(timeout: float = 180.0) -> tuple[bool, str]:
 
 
 def _probe_prerequisites(timeout: float) -> tuple[bool, str]:
-    npx = _npx()
-    if not npx:
-        return False, "no-node: npx not found on PATH (install Node.js 20+)"
-    # RF-19: `npx --yes hyperframes` fetches the package from npm on first run
-    # — external egress. Outside external mode it must already be provisioned.
     from . import network
 
     if network.current_mode() is not network.NetworkMode.EXTERNAL:
         if _hyperframes_provisioned():
             return True, "hyperframes provisioned locally (network mode forbids the npx fetch)"
-        return False, ("hyperframes not provisioned: strict-offline/approved-lan mode does not "
-                       "fetch npm packages. Provision once while online (`npx --yes hyperframes "
-                       "--version`), or set REELFORGE_NETWORK_MODE=external for this run.")
+        return False, ("hyperframes not provisioned: set REELFORGE_MOTION_HYPERFRAMES_DIR to a trusted "
+                       "local HyperFrames package with vendored GSAP 3.15.0 and install Node.js.")
+    npx = _npx()
+    if not npx:
+        return False, "no-node: npx not found on PATH (install Node.js 20+)"
     try:
         proc = subprocess.run(
             [npx, "--yes", "hyperframes", "--version"],
@@ -651,14 +647,31 @@ def render_video(
     log=None,
 ) -> Path:
     """Render the composition directory to an MP4 (video only, no audio)."""
-    npx = _npx()
-    if not npx:
-        raise MotionError("npx not found on PATH — install Node.js 20+ for HyperFrames")
+    from . import network
+
     project = project.resolve()
+    env = None
+    if network.current_mode() is not network.NetworkMode.EXTERNAL:
+        provisioned = _local_hyperframes()
+        if provisioned is None:
+            raise MotionError("hyperframes not provisioned: set REELFORGE_MOTION_HYPERFRAMES_DIR")
+        node, cli, gsap = provisioned
+        asset = project / _GSAP_LOCAL
+        asset.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(gsap, asset)
+        html = project / "index.html"
+        html.write_text(html.read_text(encoding="utf-8").replace(_GSAP_CDN, _GSAP_LOCAL), encoding="utf-8")
+        launcher = [node, str(cli)]
+        env = dict(os.environ, DO_NOT_TRACK="1", NPM_CONFIG_OFFLINE="true", HF_HUB_OFFLINE="1")
+    else:
+        npx = _npx()
+        if not npx:
+            raise MotionError("npx not found on PATH — install Node.js 20+ for HyperFrames")
+        launcher = [npx, "--yes", "hyperframes"]
     out_mp4 = out_mp4.resolve()
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
-        npx, "--yes", "hyperframes", "render", str(project),
+        *launcher, "render", str(project),
         "-o", str(out_mp4),
         "--format", "mp4",
         "-q", "looks",
@@ -669,7 +682,7 @@ def render_video(
     try:
         proc = subprocess.run(
             cmd,
-            capture_output=True, text=True, timeout=timeout, cwd=str(project),
+            capture_output=True, text=True, timeout=timeout, cwd=str(project), env=env,
             encoding="utf-8", errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         )

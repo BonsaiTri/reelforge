@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from functools import wraps
 from pathlib import Path
 
 from .engine.cache import Cache
@@ -17,6 +18,15 @@ from .engine.captions import Style, build_cues, to_ass, to_plain, to_srt
 # --------------------------------------------------------------------------
 # helpers
 # --------------------------------------------------------------------------
+def _protect_cache(func):
+    @wraps(func)
+    def protected(args):
+        with Cache.default().activity():
+            return func(args)
+
+    return protected
+
+
 def _settings(args):
     """CLI flags layered over `FeatureSettings.from_env()`.
 
@@ -120,6 +130,7 @@ def cmd_probe(args) -> int:
 # --------------------------------------------------------------------------
 # transcribe
 # --------------------------------------------------------------------------
+@_protect_cache
 def cmd_transcribe(args) -> int:
     from .engine import media as probe
     from .engine import transcribe as stt
@@ -166,6 +177,7 @@ def cmd_transcribe(args) -> int:
 # --------------------------------------------------------------------------
 # caption
 # --------------------------------------------------------------------------
+@_protect_cache
 def cmd_caption(args) -> int:
     from .engine import media as probe
     from .engine import render as ffmpeg_render
@@ -456,6 +468,7 @@ def _reframe_vf(cache, media, out_w, out_h, settings):
     return vf_for_clip
 
 
+@_protect_cache
 def cmd_edit(args) -> int:
     from . import format as fmt_mod
     from .edl import outline
@@ -561,6 +574,7 @@ def cmd_edit(args) -> int:
 # --------------------------------------------------------------------------
 # render (existing EDL, full quality)
 # --------------------------------------------------------------------------
+@_protect_cache
 def cmd_render(args) -> int:
     from . import format as fmt_mod
     from .edl import Edl, outline
@@ -696,6 +710,7 @@ def cmd_render(args) -> int:
 # --------------------------------------------------------------------------
 # candidates (short form, no LLM)
 # --------------------------------------------------------------------------
+@_protect_cache
 def cmd_candidates(args) -> int:
     from . import format as fmt_mod
 

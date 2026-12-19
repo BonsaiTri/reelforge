@@ -15,13 +15,11 @@ Integrity model (RF-03, cache schema v2):
   `status: complete` at the supported `CACHE_SCHEMA_VERSION`. The marker is
   written **last**, under a per-entry lock, after every output exists — the
   commit protocol. Readers therefore never observe a half-committed entry.
-* Integrity validation is cost-aware: small outputs are digest-verified, large
-  ones are size/shape-verified (final QA still validates the exported media).
-  A corrupt or truncated entry is a safe miss (and can be quarantined), never
-  a false hit.
+* Committed stage outputs are digest-verified in bounded chunks regardless
+  of size. Older metadata without a digest is a miss under default policy.
+  Legacy presence-only consumers do not use this commit protocol.
 * Per-entry locks (`Cache.lock`) coordinate producers across threads and
-  processes: bounded wait, stale-owner recovery, cooperative cancellation via
-  the wait deadline.
+  processes: bounded wait and kernel-managed release on process death.
 
 Cache key (plan rev-18 §5.1)::
 
@@ -41,11 +39,15 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import shutil
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+
+from .cache_lock import FileLock, LockBusy
 
 _MEMO_NAME = ".digests.json"
 
@@ -62,18 +64,10 @@ ENGINE_VERSION = "4"
 #: Chunk size for streaming digests/copies — bounds memory on multi-GB media.
 _CHUNK = 1 << 22  # 4 MiB
 
-#: Outputs up to this size are digest-verified on cache-hit checks; larger ones
-#: are size-verified only (hashing gigabytes on every hit would dominate the
-#: pipeline). The final QA stage still validates exported media end-to-end.
-DIGEST_VERIFY_LIMIT = 64 << 20  # 64 MiB
-
-#: A lock older than this is assumed to belong to a dead/crashed owner and is
-#: stolen rather than waited on forever.
-LOCK_STALE_SECONDS = 300.0
-
-#: Temp files younger than this are never removed by cleanup_temps (a live
-#: writer may still be mid-replace). Older ones are stale by definition.
+#: Minimum age before cleaning a temp with a confirmed dead writer.
 STALE_TMP_AGE_SECONDS = 60.0
+_OWNED_TMP = re.compile(r".+\.([1-9][0-9]*)\.[0-9a-f]{32}\.tmp\Z")
+_ENTRY_NAME = re.compile(r"[a-zA-Z0-9_-]+-[0-9a-f]{16}\Z")
 
 _QUARANTINE_NAME = "quarantine"
 _QUARANTINE_LOG = "quarantine.jsonl"
@@ -150,12 +144,6 @@ class Cache:
         self.free_floor_bytes = free_floor_bytes
         self.retention_days = retention_days
         self._pins_path = self.root / _PINS_NAME
-        self._pins: set[str] = set()
-        if self._pins_path.is_file():
-            try:
-                self._pins = set(json.loads(self._pins_path.read_text(encoding="utf-8")))
-            except (json.JSONDecodeError, OSError):
-                self._pins = set()
         self.hits = 0
         self.misses = 0
         self.evicted_bytes = 0
@@ -170,16 +158,14 @@ class Cache:
 
     @classmethod
     def default(cls) -> Cache:
-        env = os.environ.get("REELFORGE_WORK")
-        root = Path(env) if env else Path.cwd() / "work"
-        # RF-09: apply the owner's retention policy (settings file / env).
+        # Apply the same work root and retention policy in source and frozen runs.
         # Lazy import: config pulls engine.encoders at resolution time, and
         # this module must stay importable from anywhere.
-        from ..config import FeatureSettings
+        from ..config import FeatureSettings, default_work_dir
 
         settings = FeatureSettings.from_env()
         return cls(
-            root,
+            default_work_dir(),
             max_bytes=settings.cache_max_bytes,
             free_floor_bytes=settings.cache_free_floor_bytes,
             retention_days=settings.cache_retention_days,
@@ -284,8 +270,8 @@ class Cache:
         d.mkdir(parents=True, exist_ok=True)
         meta = d / "params.json"
         if not meta.exists():
-            meta.write_text(json.dumps({"stage": stage, "params": params}, indent=2,
-                                       sort_keys=True, default=str))
+            self.write_atomic_text(meta, json.dumps({"stage": stage, "params": params}, indent=2,
+                                                   sort_keys=True, default=str))
         return d
 
     # -- atomic writes ----------------------------------------------------
@@ -362,11 +348,8 @@ class Cache:
     def cleanup_temps(self, *, max_age_seconds: float = STALE_TMP_AGE_SECONDS) -> int:
         """Remove leftover temp files from interrupted writes. Returns count.
 
-        Only temps that are conclusively stale are removed: those older than
-        `max_age_seconds`, or those whose embedded owner PID is no longer
-        alive. A fresh temp belonging to a live writer is never touched
-        (v1 deleted every `*.tmp` under the root, which could destroy an
-        in-flight commit).
+        Age is a minimum, never proof of death. Preserve live and unknown
+        owners, including unrecognized legacy temps owned by other tools.
         """
         n = 0
         cutoff = time.time() - max_age_seconds
@@ -375,7 +358,7 @@ class Cache:
                 st = tmp.stat()
             except OSError:
                 continue
-            if st.st_mtime > cutoff and not self._tmp_owner_dead(tmp):
+            if st.st_mtime > cutoff or not self._tmp_owner_dead(tmp):
                 continue
             try:
                 tmp.unlink()
@@ -386,15 +369,8 @@ class Cache:
 
     @staticmethod
     def _tmp_owner_dead(tmp: Path) -> bool:
-        """True when a temp's embedded owner PID is dead (or absent).
-
-        Our temps are named ``<name>.<pid>.<uuid>.tmp``; legacy temps
-        (``<name>.tmp``) carry no owner and are always treated as stale.
-        """
-        parts = tmp.name.split(".")
-        if len(parts) >= 4 and parts[-1] == "tmp" and parts[-3].isdigit():
-            return not _pid_alive(int(parts[-3]))
-        return True
+        match = _OWNED_TMP.fullmatch(tmp.name)
+        return match is not None and not _pid_alive(int(match[1]))
 
     # -- stage completion metadata (commit protocol) ----------------------
     @staticmethod
@@ -402,12 +378,22 @@ class Cache:
         blob = json.dumps(params, sort_keys=True, default=str)
         return hashlib.sha256(blob.encode()).hexdigest()
 
-    def lock(self, name: str, *, timeout: float = 60.0, poll: float = 0.05) -> _Lock:
-        """Per-key advisory lock coordinating producers across threads and
-        processes. Bounded wait; stale owners are recovered, never waited on
-        forever. Re-entrant per thread (same name re-acquired by the same
-        owner is a no-op counter)."""
-        return _Lock(self.root, name, timeout=timeout, poll=poll)
+    @contextmanager
+    def activity(self, *, timeout: float = 60.0) -> Iterator[None]:
+        """Protect the full lifetime of cache reads/writes against eviction."""
+        with FileLock(self.root / ".locks" / "activity.lock", timeout=timeout, shared=True):
+            yield
+
+    @contextmanager
+    def lock(self, name: str, *, timeout: float = 60.0, poll: float = 0.05) -> Iterator[None]:
+        """Per-key writer guard on one host; bounded wait, no age-based takeover."""
+        key = hashlib.sha256(name.encode()).hexdigest()
+        try:
+            with self.activity(timeout=timeout):
+                with FileLock(self.root / ".locks" / f"{key}.lock", timeout=timeout, poll=poll):
+                    yield
+        except LockBusy as exc:
+            raise CacheError(f"cache lock timeout: {name} ({exc})") from exc
 
     def complete_stage(
         self,
@@ -424,9 +410,8 @@ class Cache:
         Called only after every listed output exists (already atomically
         written). Acquires the entry lock, optionally verifies outputs, then
         writes `meta.json` LAST so readers can never observe a half-committed
-        entry. Per-output records carry size and (for outputs within
-        `DIGEST_VERIFY_LIMIT`) the sha256 digest, enabling integrity checks on
-        later hits.
+        entry. Per-output records carry size and a streaming SHA-256 digest
+        by default, regardless of output size.
         """
         d = Path(d)
         with self.lock(f"stage-{stage}-{d.name}"):
@@ -435,7 +420,7 @@ class Cache:
                 p = Path(out)
                 st = p.stat()
                 rec: dict[str, object] = {"bytes": st.st_size}
-                if verify and st.st_size <= DIGEST_VERIFY_LIMIT:
+                if verify:
                     rec["sha256"] = _stream_digest_file(p)
                 records[name] = rec
             meta = {
@@ -465,7 +450,7 @@ class Cache:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             return data if isinstance(data, dict) else None
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError):
             return None
 
     def stage_complete(
@@ -481,6 +466,10 @@ class Cache:
         On a hit, the entry's recency is updated (dir mtime) so LRU eviction
         reflects real access. See :meth:`_stage_valid` for the checks.
         """
+        with self.activity():
+            return self._check_stage(d, outputs, min_bytes=min_bytes, verify=verify)
+
+    def _check_stage(self, d, outputs, *, min_bytes, verify) -> bool:
         ok = self._stage_valid(d, outputs, min_bytes=min_bytes, verify=verify)
         if ok:
             self.hits += 1
@@ -507,9 +496,7 @@ class Cache:
         listed output present and non-trivial, and — when the entry recorded
         digests — digest integrity. `verify` selects the integrity mode:
 
-        * ``"auto"``   — digest-verify outputs within `DIGEST_VERIFY_LIMIT`,
-          size-verify larger ones (default; cost-aware).
-        * ``"digest"`` — always digest-verify (slow; use for audits).
+        * ``"auto"`` / ``"digest"`` — require and verify a digest for every output.
         * ``"size"``   — presence + size only (legacy behaviour).
 
         A corrupt, truncated, or digest-mismatched entry is a safe miss, never
@@ -522,24 +509,25 @@ class Cache:
             return False
         if meta.get("status") != "complete":
             return False
-        d = Path(d)
         mins = min_bytes or {}
-        records = meta.get("outputs") or {}
+        records = meta.get("outputs")
+        if not isinstance(records, dict) or verify not in {"auto", "digest", "size"}:
+            return False
         for name, out in outputs.items():
             p = Path(out)
-            if not p.is_file():
-                return False
-            st = p.stat()
-            if st.st_size < mins.get(name, 1):
-                return False
             rec = records.get(name)
-            if rec and "bytes" in rec and rec["bytes"] != st.st_size:
-                return False  # size changed after commit -> corrupt
-            want_digest = rec.get("sha256") if isinstance(rec, dict) else None
-            if want_digest:
-                if verify == "digest" or (verify == "auto" and st.st_size <= DIGEST_VERIFY_LIMIT):
-                    if _stream_digest_file(p) != want_digest:
-                        return False  # digest mismatch -> corrupt, miss
+            if not isinstance(rec, dict):
+                return False
+            try:
+                size = p.stat().st_size
+                if not p.is_file() or size < mins.get(name, 1) or rec.get("bytes") != size:
+                    return False
+                if verify != "size":
+                    want = rec.get("sha256")
+                    if not isinstance(want, str) or _stream_digest_file(p) != want:
+                        return False
+            except OSError:
+                return False
         return True
 
     def quarantine(self, path: str | Path, reason: str) -> Path:
@@ -575,25 +563,23 @@ class Cache:
         name = Path(d).name
         if not name:
             raise CacheError("cannot pin an empty path")
-        self._pins.add(name)
-        self._flush_pins()
+        with self.lock("retention-pins"):
+            pins = self.pinned() | {name}
+            self.write_atomic_text(self._pins_path, json.dumps(sorted(pins)))
 
     def unpin(self, d: str | Path) -> None:
-        name = Path(d).name
-        if name in self._pins:
-            self._pins.discard(name)
-            self._flush_pins()
+        with self.lock("retention-pins"):
+            pins = self.pinned() - {Path(d).name}
+            self.write_atomic_text(self._pins_path, json.dumps(sorted(pins)))
 
     def pinned(self) -> set[str]:
-        return set(self._pins)
-
-    def _flush_pins(self) -> None:
-        tmp = self._unique_tmp(self._pins_path)
         try:
-            tmp.write_text(json.dumps(sorted(self._pins), indent=0), encoding="utf-8")
-            _replace_retry(tmp, self._pins_path)
-        except OSError:
-            _unlink_retry(tmp)
+            raw = json.loads(self._pins_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return set()
+        if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+            raise CacheError("Invalid cache pin registry; refusing eviction")
+        return set(raw)
 
     #: Names under the root that are cache bookkeeping, never evictable entries.
     _BOOKKEEPING = frozenset({_MEMO_NAME, _PINS_NAME, _QUARANTINE_LOG, _QUARANTINE_NAME})
@@ -610,9 +596,10 @@ class Cache:
                 continue
             if child.name in self._BOOKKEEPING or child.name.startswith("."):
                 continue
-            if child.name.endswith(".lock"):
+            if child.is_symlink() or getattr(child, "is_junction", lambda: False)():
                 continue
-            out.append(child)
+            if _ENTRY_NAME.fullmatch(child.name) and (child / "params.json").is_file():
+                out.append(child)
         return out
 
     def usage(self) -> dict:
@@ -639,7 +626,7 @@ class Cache:
             "misses": self.misses,
             "evicted_bytes": self.evicted_bytes,
             "evicted_entries": self.evicted_entries,
-            "pinned": len(self._pins),
+            "pinned": len(self.pinned()),
             "max_bytes": self.max_bytes,
             "free_floor_bytes": self.free_floor_bytes,
             "retention_days": self.retention_days,
@@ -662,11 +649,20 @@ class Cache:
             return {"dry_run": dry_run, "reclaimable_bytes": 0, "reclaimable_entries": [],
                     "reason": "retention not configured"}
 
+        try:
+            with FileLock(self.root / ".locks" / "activity.lock", timeout=0):
+                return self._cleanup_idle(dry_run=dry_run)
+        except LockBusy:
+            return {"dry_run": dry_run, "reclaimable_bytes": 0, "reclaimable_entries": [],
+                    "reason": "cache in use; eviction deferred"}
+
+    def _cleanup_idle(self, *, dry_run: bool) -> dict:
         now = time.time()
         retention_s = None if self.retention_days is None else self.retention_days * 86400
         candidates: list[tuple[float, Path]] = []
+        pins = self.pinned()
         for d in self._entry_dirs():
-            if d.name in self._pins:
+            if d.name in pins:
                 continue
             try:
                 mtime = d.stat().st_mtime
@@ -744,8 +740,10 @@ class Cache:
                 if attempt == _UNLINK_ATTEMPTS - 1:
                     return False
                 time.sleep(_UNLINK_DELAY)
+            except FileNotFoundError:
+                return True
             except OSError:
-                return True  # vanished, or unreleasable for any other reason
+                return False
         return False
 
     # -- legacy -----------------------------------------------------------
@@ -758,11 +756,7 @@ class Cache:
         return p.is_file() and p.stat().st_size >= min_bytes
 
 
-#: Windows blocks DeleteFile while any handle has the file open (CPython
-#: opens without FILE_SHARE_DELETE), and a polling waiter briefly opens the
-#: lock file to read its owner PID. Release therefore rides out the transient
-#: sharing violation instead of silently leaking the lock file — a leaked
-#: lock stalls every producer until LOCK_STALE_SECONDS expires.
+#: Windows can transiently block removal while file handles close.
 _UNLINK_ATTEMPTS = 30
 _UNLINK_DELAY = 0.05
 
@@ -819,7 +813,9 @@ def _pid_alive(pid: int) -> bool:
             import ctypes
             from ctypes import wintypes
 
-            kernel32 = ctypes.windll.kernel32
+            if pid > 0xFFFFFFFF:
+                return True
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
             kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
             kernel32.OpenProcess.restype = wintypes.HANDLE
             kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
@@ -827,12 +823,14 @@ def _pid_alive(pid: int) -> bool:
             kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
             handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
             if not handle:
-                return False  # no such process (cache owners are same-user)
+                # ERROR_INVALID_PARAMETER means no such PID; access denied
+                # or any other indeterminate result is not proof of death.
+                return ctypes.get_last_error() != 87
             try:
                 code = wintypes.DWORD()
                 if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
                     return code.value == 259  # STILL_ACTIVE
-                return False
+                return True  # unknown: preserve the temp
             finally:
                 kernel32.CloseHandle(handle)
         os.kill(pid, 0)
@@ -841,81 +839,5 @@ def _pid_alive(pid: int) -> bool:
         return False
     except PermissionError:
         return True  # exists, owned by another user
-    except OSError:
-        return False
-
-
-class _Lock:
-    """Portable advisory lock file (threads + processes on one host).
-
-    Created with O_CREAT|O_EXCL (atomic on NTFS and POSIX), owner PID recorded,
-    stale owners (dead PID or age > LOCK_STALE_SECONDS) are stolen rather than
-    waited on forever. Bounded wait raises CacheError on timeout.
-    """
-
-    def __init__(self, root: Path, name: str, *, timeout: float, poll: float) -> None:
-        self.path = root / f"{name}.lock"
-        self.timeout = timeout
-        self.poll = poll
-        self._depth = 0
-        self._fd: int | None = None
-        self._owner_key: tuple[int, int] | None = None
-        self._owner_pid = -1
-
-    def __enter__(self) -> _Lock:
-        if self._depth:
-            self._depth += 1
-            return self
-        deadline = time.monotonic() + self.timeout
-        while True:
-            try:
-                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-            except FileExistsError:
-                if self._stale():
-                    self._steal()
-                    continue
-                if time.monotonic() >= deadline:
-                    raise CacheError(
-                        f"cache lock timeout after {self.timeout:.0f}s: {self.path.name}"
-                    ) from None
-                time.sleep(self.poll)
-                continue
-            except OSError as exc:
-                raise CacheError(f"cache lock failed: {self.path}: {exc}") from exc
-            os.write(fd, f"{os.getpid()}\n{time.time()}\n".encode())
-            self._fd = fd
-            self._depth = 1
-            return self
-
-    def __exit__(self, exc_type, exc, tb) -> None:
-        if self._depth == 0:
-            return
-        self._depth -= 1
-        if self._depth == 0 and self._fd is not None:
-            try:
-                os.close(self._fd)
-            finally:
-                self._fd = None
-                _unlink_retry(self.path)
-
-    def _stale(self) -> bool:
-        try:
-            st = self.path.stat()
-        except OSError:
-            return False  # vanished between check and open — let the loop retry
-        if time.time() - st.st_mtime > LOCK_STALE_SECONDS:
-            return True
-        # Re-read the owner PID only when the lock file changed: every extra
-        # open is a transient handle that can block the holder's release
-        # (WinError 32) on Windows.
-        key = (st.st_mtime_ns, st.st_size)
-        if self._owner_key != key:
-            try:
-                self._owner_pid = int(self.path.read_text(encoding="utf-8").splitlines()[0])
-            except (OSError, ValueError, IndexError):
-                return False  # unreadable lock: wait, do not steal
-            self._owner_key = key
-        return not _pid_alive(self._owner_pid)
-
-    def _steal(self) -> None:
-        _unlink_retry(self.path)
+    except (OSError, OverflowError):
+        return True  # unknown: preserve the temp

@@ -7,13 +7,12 @@ import math
 import os
 import shutil
 import tempfile
-import time
 from pathlib import Path
 
 from . import encoders as enc_mod
 from . import ffmpeg as ff
 from . import incremental as inc
-from .cache import STALE_TMP_AGE_SECONDS, Cache
+from .cache import Cache
 
 VO_MODES = ("duck", "mix", "replace")
 
@@ -491,27 +490,20 @@ def render_edl(
                                 enc=encoder.name if encoder is not None else None)
         pd = cache.dir_for("render-part", pid)
         p = pd / "part.mp4"
-        cached = Cache.hit(p, min_bytes=1000) and inc.part_usable(p, clip.duration)
-        if not cached:
-            # Sweep crash leftovers in THIS part dir only (mkstemp names start
-            # with "tmp"); fresh temps of live writers are never touched.
-            cutoff = time.time() - STALE_TMP_AGE_SECONDS
-            for stale in pd.glob("tmp*.mp4"):
+        outputs = {"part.mp4": p}
+        with cache.lock(f"produce-{pd.name}"):
+            cached = (cache.stage_complete(pd, outputs, min_bytes={"part.mp4": 1000})
+                      and inc.part_usable(p, clip.duration))
+            if not cached:
+                staged = _staged_tmp(pd)
                 try:
-                    if stale.stat().st_mtime < cutoff:
-                        stale.unlink()
-                except OSError:
-                    pass
-            # Stage to a unique temp, then commit atomically: a crash mid-cut
-            # leaves the old part or nothing, never a truncated part (RF-03).
-            staged = _staged_tmp(pd)
-            try:
-                cut_clip(source, clip.start, clip.end, staged, vf=clip_vf,
-                         crf=crf, preset=preset, cancel_event=cancel_event,
-                         encoder=encoder)
-                cache.write_file(p, staged)
-            finally:
-                staged.unlink(missing_ok=True)
+                    cut_clip(source, clip.start, clip.end, staged, vf=clip_vf,
+                             crf=crf, preset=preset, cancel_event=cancel_event,
+                             encoder=encoder)
+                    cache.write_file(p, staged)
+                    cache.complete_stage(pd, stage="render-part", outputs=outputs)
+                finally:
+                    staged.unlink(missing_ok=True)
         parts.append(p)
         part_ids.append(pid)
         if progress:
@@ -534,15 +526,23 @@ def render_edl(
         },
     )
     joined = d / "joined.mp4"
-    if not (Cache.hit(joined, min_bytes=1000) and _valid_media(joined)):
-        # RF-07: stream copy only when compatibility is ESTABLISHED by
-        # probing; otherwise fall back to a correct re-encode.
-        compatible, _reason = inc.concat_compatible(parts)
-        if compatible:
-            concat(parts, joined, cancel_event=cancel_event)
-        else:
-            concat_reencode(parts, joined, crf=crf, preset=preset,
-                            cancel_event=cancel_event, encoder=encoder)
+    joined_outputs = {"joined.mp4": joined}
+    with cache.lock(f"produce-{d.name}"):
+        if not (cache.stage_complete(d, joined_outputs, min_bytes={"joined.mp4": 1000})
+                and _valid_media(joined)):
+            # Do not expose a shared concat list or a partially written MP4.
+            staged = _staged_tmp(d)
+            try:
+                compatible, _reason = inc.concat_compatible(parts)
+                if compatible:
+                    concat(parts, staged, cancel_event=cancel_event)
+                else:
+                    concat_reencode(parts, staged, crf=crf, preset=preset,
+                                    cancel_event=cancel_event, encoder=encoder)
+                cache.write_file(joined, staged)
+                cache.complete_stage(d, stage="render", outputs=joined_outputs)
+            finally:
+                staged.unlink(missing_ok=True)
 
     # -- final assembly (RF-07): cached separately from parts and joined ----
     # Key: the joined digest (any visual change rebuilds it), caption digests,

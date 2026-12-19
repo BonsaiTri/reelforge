@@ -22,6 +22,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import wraps
 from pathlib import Path
 
 from . import duration as dur_mod
@@ -82,24 +83,25 @@ def _permit(name: str, cancel: CancelController | None = None):
         raise PipelineError(f"resource deferred ({name}): {exc}") from exc
 
 
-def _retention_sweep(cache: Cache, log) -> None:
-    """RF-09: enforce the owner's cache retention policy, best-effort.
+def _protect_job_cache(func):
+    @wraps(func)
+    def run_with_cache(*args, **kwargs):
+        # Protect hits through their last use by FFmpeg/Chromium, not just
+        # during lookup. Explicit work_dir may also contain Motion's cache.
+        from contextlib import ExitStack
 
-    Eviction only removes unpinned, recreatable derived artifacts; source
-    media, user scripts, voice references and approved finals live outside
-    the cache root and are never touched. A failing sweep never stops a job.
-    """
-    try:
-        result = cache.cleanup()
-    except Exception as exc:  # noqa: BLE001 - retention must never break a run
-        log(f"cache retention sweep skipped ({exc})")
-        return
-    entries = result.get("reclaimable_entries") or []
-    if entries:
-        log(
-            f"cache retention: evicted {len(entries)} stale entry(ies), "
-            f"reclaimed {result.get('reclaimable_bytes', 0) / (1 << 20):.0f} MiB"
-        )
+        default = Cache.default()
+        work = kwargs.get("work_dir")
+        caches = {default.root: default}
+        if work is not None:
+            local = Cache(work)
+            caches[local.root] = local
+        with ExitStack() as stack:
+            for root in sorted(caches):
+                stack.enter_context(caches[root].activity())
+            return func(*args, **kwargs)
+
+    return run_with_cache
 
 
 def _apply_scheduler_policy(settings: FeatureSettings) -> None:
@@ -945,6 +947,7 @@ def _finish(
     job.complete()
 
 
+@_protect_job_cache
 def run_short(
     media: Media | str | Path,
     output: str | Path,
@@ -991,7 +994,6 @@ def run_short(
     work = Path(work_dir).expanduser() if work_dir else default_work_dir()
     cache = Cache.default()
     log = get_logger("run")
-    _retention_sweep(cache, log)
 
     # RF-08: resolve the render encoder once per run (probe-cached; the
     # choice is recorded in the job by _finish).
@@ -1184,6 +1186,7 @@ def run_short(
             raise
 
 
+@_protect_job_cache
 def run_longform(
     media: Media | str | Path,
     output: str | Path,
@@ -1229,7 +1232,6 @@ def run_longform(
     work = Path(work_dir).expanduser() if work_dir else default_work_dir()
     cache = Cache.default()
     log = get_logger("run")
-    _retention_sweep(cache, log)
 
     # RF-08: resolve the render encoder once per run (see run_short).
     _settings = settings if settings is not None else FeatureSettings.from_env()
@@ -1404,6 +1406,7 @@ def run_longform(
             raise
 
 
+@_protect_job_cache
 def render_from_edl(
     edl_path: str | Path,
     output: str | Path,
@@ -1444,7 +1447,6 @@ def render_from_edl(
     _apply_scheduler_policy(_fs)
     encoder = enc_mod.resolve_for_settings(_fs, cache)
     log = get_logger("render")
-    _retention_sweep(cache, log)
 
     aspect = aspect or edl.output.get("aspect") or "source"
     out_w, out_h = render_mod.output_size(
@@ -1520,6 +1522,7 @@ def render_from_edl(
     return out
 
 
+@_protect_job_cache
 def run_motion(
     prompt: str,
     output: str | Path,

@@ -19,6 +19,7 @@ import json
 import os
 import random
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -29,6 +30,7 @@ from pathlib import Path
 
 from .. import config as _config
 from ..logging import get_logger as _get_logger
+from . import network
 from .openai_stream import parse_sse_stream
 
 
@@ -49,6 +51,13 @@ class Result:
 
 class LLMError(RuntimeError):
     pass
+
+
+def _open_service(req: urllib.request.Request, *, timeout: float):
+    pin = network.parse_mode_pin(os.environ.get(network.MODE_ENV))
+    if pin in (network.NetworkMode.STRICT_OFFLINE, network.NetworkMode.APPROVED_LAN):
+        return network.open_restricted_service(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
 
 
 class LLMRecoveryError(LLMError):
@@ -441,7 +450,7 @@ class LLM:
         if provider.api_key:
             headers["Authorization"] = f"Bearer {provider.api_key}"
         req = urllib.request.Request(provider.url(path), data=body, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_service(req, timeout=timeout) as resp:
             if not self.stream:
                 return json.loads(resp.read().decode())
             content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -482,7 +491,7 @@ class LLM:
         if provider.api_key:
             headers["Authorization"] = f"Bearer {provider.api_key}"
         req = urllib.request.Request(provider.url(path), headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_service(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode())
 
     def model_for(self, provider: Provider, *, timeout: float = 10.0) -> str:
@@ -573,7 +582,16 @@ class LLM:
         task: str = "generate",
         response_format: dict | None = None,
         cancel_event=None,
+        deadline: float | None = None,
     ) -> Result:
+        def remaining(limit: float) -> float:
+            if deadline is None:
+                return limit
+            budget = deadline - time.monotonic()
+            if budget <= 0:
+                raise LLMRecoveryError("wall_time_exhausted")
+            return min(limit, budget)
+
         self._ensure_providers()
         candidates = [attempt_provider] if attempt_provider is not None else self.route(task)
         last_error: Exception | None = None
@@ -587,7 +605,10 @@ class LLM:
                 continue
             try:
                 try:
-                    model = self.model_for(provider)
+                    model = (self.model_for(provider) if deadline is None else
+                             self.model_for(provider, timeout=remaining(10.0)))
+                except LLMRecoveryError:
+                    raise
                 except LLMError as exc:
                     self.health.record_failure(provider.name, type(exc).__name__)
                     self._record_attempt(provider, task, "discovery_failed",
@@ -625,9 +646,12 @@ class LLM:
                     try:
                         data = self._post(
                             provider, "/chat/completions", payload,
-                            provider.timeout or self.timeout
+                            remaining(provider.timeout or self.timeout),
                         )
+                        remaining(self.timeout)
                         break
+                    except network.EndpointPolicyError as exc:
+                        raise LLMError(str(exc)) from exc
                     except urllib.error.HTTPError as exc:
                         # A definitive HTTP answer: the request WAS received and
                         # classified (RF-12). HTTPError subclasses URLError, so
@@ -646,6 +670,8 @@ class LLM:
                             _log(f"{provider.name}: HTTP {status} — bounded retry "
                                  f"{_TRANSIENT_MAX_RETRIES - transient_left}/{_TRANSIENT_MAX_RETRIES} "
                                  f"in {delay:.2f}s")
+                            if remaining(delay) < delay:
+                                raise LLMRecoveryError("wall_time_exhausted") from None
                             if _sleep_cancelled(delay, cancel_event):
                                 raise LLMError(f"{provider.name}: cancelled during retry backoff") from None
                             continue
@@ -660,15 +686,19 @@ class LLM:
                             f"{provider.name} rejected the request (HTTP {status})"
                         ) from exc
                     except urllib.error.URLError as exc:
-                        # Connection-level failure: generation never started, so a
-                        # compatible next provider is a safe retry under routing policy
-                        # (RF-11 failover; RF-12 keeps this split: only pre-body
-                        # connection failures may fail over). NOTE: break the retry
-                        # loop here — `continue` would re-POST the SAME provider.
+                        # URLError wraps both pre-connect and ambiguous I/O errors.
+                        # Only a positively identified refusal or DNS failure can
+                        # be retried against another provider without replay risk.
+                        safe = isinstance(exc.reason, (ConnectionRefusedError, socket.gaierror))
                         self.mark_dead(provider)
                         self.health.record_failure(provider.name, type(exc).__name__)
-                        self._record_attempt(provider, task, "unreachable",
+                        self._record_attempt(provider, task, "unreachable" if safe else "ambiguous_failure",
                                              time.perf_counter() - t0, type(exc).__name__, model)
+                        if not safe:
+                            remaining(self.timeout)
+                            raise LLMError(
+                                f"{provider.name} request failed (ambiguous transport error)"
+                            ) from exc
                         last_error = exc
                         unreachable = True
                         break
@@ -679,6 +709,7 @@ class LLM:
                         self.health.record_failure(provider.name, type(exc).__name__)
                         self._record_attempt(provider, task, "ambiguous_failure",
                                              time.perf_counter() - t0, type(exc).__name__, model)
+                        remaining(self.timeout)
                         raise LLMError(f"{provider.name} request failed ({type(exc).__name__})") from exc
                 if unreachable:
                     continue  # next candidate provider (routing-policy failover)
@@ -747,8 +778,9 @@ class LLM:
         * ``schema`` enables structured output ONLY when the selected provider
           declares ``capabilities["structured_output"]``; otherwise the robust
           extract_json path is used (never eval/exec of returned content).
-        * ``deadline_s`` caps total wall time for the whole recovery loop;
-          ``cancel_event`` aborts immediately between attempts.
+        * ``deadline_s`` budgets retries, backoff and socket timeouts.
+          Socket timeouts are idle timeouts, not hard deadlines for slow
+          streaming responses. ``cancel_event`` aborts between attempts.
         * ``cache`` + ``cache_key`` (see :func:`stage_identity`) cache only
           VALIDATED complete results; corrupt cache files are regenerated.
         * Exhaustion raises :class:`LLMRecoveryError` with a typed reason:
@@ -789,7 +821,10 @@ class LLM:
             try:
                 res = self.chat(convo, temperature=temperature, max_tokens=max_tokens,
                                 response_format=response_format, cancel_event=cancel_event,
-                                task=task, attempt_provider=attempt_provider)
+                                task=task, attempt_provider=attempt_provider,
+                                **({"deadline": deadline} if deadline is not None else {}))
+            except LLMRecoveryError:
+                raise
             except LLMError as exc:
                 if "whole budget thinking" in str(exc) and max_tokens < _MAX_TOKEN_CEILING:
                     max_tokens = min(max_tokens * 2, _MAX_TOKEN_CEILING)
@@ -898,7 +933,7 @@ def probe_endpoint(provider: Provider, timeout: float = 3.0) -> dict | None:
         headers["Authorization"] = f"Bearer {provider.api_key}"
     req = urllib.request.Request(provider.url("/models"), headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_service(req, timeout=timeout) as resp:
             if getattr(resp, "status", 200) != 200:
                 return None
             data = json.loads(resp.read().decode("utf-8") or "{}")
