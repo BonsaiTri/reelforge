@@ -1,0 +1,118 @@
+# ReelForge Master Implementation — Progress Ledger
+
+Canonical implementation ledger for the ReelForge Master Implementation Spec
+(`ReelForge-Master-Implementation-Spec.md`). Per §9 of the spec: one record per
+task, updated as work lands. `IMPLEMENTED` means code+tests exist; `VERIFIED`
+means test evidence exists and reviewer criteria are met — they are not the
+same thing.
+
+## Baseline
+
+| Field | Value |
+|---|---|
+| Baseline branch | `rf/validation` |
+| Baseline commit | `46904e6c7aaef5d4a44400fbc925d0943225201b` |
+| Remote | https://github.com/BonsaiTri/reelforge |
+| Implementation branch | `rf/hardening-implementation` |
+| Baseline test run | `uv run pytest -q --tb=short` → 553 passed, 3 skipped, exit 0 (Python 3.13.14, uv 0.11.23, FFmpeg 9.0.2 gyan.dev full build) |
+| CI reproduction (Python 3.12.13, `--no-install-project`, `HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1`) | 553 passed, 3 skipped, exit 0 — suite passes locally on 3.12, so CI failures are runner-environment-specific, not code-wide |
+
+## Task register
+
+Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `NOT_APPLICABLE`.
+
+| Task | Priority | Status | Notes |
+|---|---|---|---|
+| RF-00 Baseline + ledger | P0 | IMPLEMENTED | branch `rf/hardening-implementation` created from `46904e6`; this ledger is the canonical record |
+| RF-01 CI diagnosis | P0 | IN_PROGRESS | failing run `50513330955` on `46904e6`: ubuntu-latest fails at "Build PyInstaller onedir", windows-latest + macos-latest fail at "Unit tests (offline, mocked backends)". Same pattern in runs `50429556108`, `50425344085`. Job logs require repo admin rights (GitHub API 403 "Must have admin rights to Repository") → exact log lines BLOCKED. Node.js 20 deprecation warnings on checkout@v4/setup-python@v5/setup-uv@v5. Local reproduction on Python 3.12 passes, so win/mac failure is runner-environment-specific (leading hypothesis: FFmpeg absent on win/mac runners — ci.yml installs FFmpeg only on Linux; ubuntu has FFmpeg and its unit tests passed). |
+| RF-02 Duration + EDL integrity | P0 | PENDING | |
+| RF-03 Cache integrity/memory/races | P0 | DONE | schema v2 commit protocol + owner-PID locks + streaming writes; Windows lock-release deadlock root-caused & fixed; full suite 568 passed |
+| RF-04 Dependencies + truthful readiness | P0 | PENDING | |
+| RF-05 Loudness + audio | P0 | PENDING | |
+| RF-06 Resilient jobs + checkpoint recovery | P0 | PENDING | |
+| RF-07 Incremental scene render | P1 | PENDING | |
+| RF-08 Hardware encoders + proxies | P1 | PENDING | |
+| RF-09 Scheduler + retention | P1 | PENDING | |
+| RF-10 Benchmarks | P1 | PENDING | |
+| RF-11 Multi-provider config/routing | P1 | PENDING | endpoint probe 2026-12-19: primary `192.168.68.100:8080/v1` reachable (HTTP 200, model `qwen4-35b-a3b-gsq-rco-iq3_xxs`, 131072 ctx); secondary `100.91.60.109:8080` UNREACHABLE (connect failed); Ming `192.168.68.102:8765` UNREACHABLE (connect failed) from this machine |
+| RF-12 Structured responses + recovery | P1 | PENDING | |
+| RF-13 Context-aware transcript planning | P1 | PENDING | |
+| RF-14 Ming audio-return + voice fidelity | P1 | PENDING | remote Ming unreachable from this machine → end-to-end remote validation BLOCKED pending owner/network access |
+| RF-15 Editorial QA + scene repair | P1 | PENDING | |
+| RF-16 Technical QA + artifact gate | P1 | PENDING | |
+| RF-17 Maintainability + contracts + static tooling | P1 | PENDING | |
+| RF-18 Security + privacy audit | P0 | PENDING | |
+| RF-19 Offline mode + prerequisites | P1 | PENDING | |
+| RF-20 Release gate + packaging qualification | P0 | PENDING | |
+| RF-21 Final verification + docs + handoff | P2 | PENDING | |
+
+## Evidence conventions
+
+- Commands and exit codes are recorded per task below.
+- Private evidence (media fixtures, transcripts, voice references) is never
+  committed; only fixture hashes and paths are recorded here.
+- CI workflow URLs: https://github.com/BonsaiTri/reelforge/actions
+
+---
+
+## RF-00 — Baseline + ledger — IMPLEMENTED
+
+- Baseline commit `46904e6c7aaef5d4a44400fbc925d0943225201b` on `rf/validation`, working tree clean before changes.
+- Implementation branch `rf/hardening-implementation` created from baseline; no merges, no pushes, no publishing.
+- Baseline suite: `uv run pytest -q --tb=short` → 553 passed, 3 skipped, exit 0.
+- Environment: Windows 11, Python 3.13.14, uv 0.11.23, FFmpeg/FFprobe 9.0.2 (gyan.dev full build, libass available), Node v22.23.3.
+- Companion review doc present: `ReelForge-Improvement-Review.md` (referenced by spec, not required for execution).
+
+## RF-01 — CI diagnosis — IN_PROGRESS
+
+Evidence gathered:
+
+- Failed run `50513330955` (branch `rf/validation`, commit `46904e6`):
+  - ubuntu-latest: step "Build PyInstaller onedir" → failure
+  - windows-latest: step "Unit tests (offline, mocked backends)" → failure
+  - macos-latest: step "Unit tests (offline, mocked backends)" → failure
+- Earlier runs `50429556108` (3788da1) and `50425344085` (2948caf) show the identical per-platform failure pattern.
+- GitHub Actions job log download API returns 403 ("Must have admin rights to Repository") for this repository — exact log lines are BLOCKED without owner access.
+- Workflow annotations: Node.js 20 deprecation — `actions/checkout@v4`, `actions/setup-python@v5`, `astral-sh/setup-uv@v5` forced onto Node.js 24.
+- Local reproduction with CI-equivalent settings (Python 3.12.13 via uv, `uv sync --locked --no-install-project --extra dev --extra web`, `HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1`, `uv run pytest -q`) → 553 passed, exit 0.
+- Working hypothesis (needs owner CI access to confirm): windows/macos runners lack FFmpeg — ci.yml installs FFmpeg only when `runner.os == 'Linux'`; ubuntu (FFmpeg present) passes unit tests, win/mac fail them. Unit tests are otherwise fully mocked/offline.
+- Unpinned `uv pip install pyinstaller` in ci.yml is a reproducibility defect (candidate contributor to the ubuntu PyInstaller step failure; unconfirmed without logs).
+
+Planned fixes (pending verification): install FFmpeg on all CI platforms (or fail fast with clear message), pin pyinstaller + setup-uv versions, bump deprecated action majors to verified maintained releases, keep workflows and artifact uploads.
+
+## RF-03 — Cache integrity/memory/races — DONE (2026-12-19)
+
+Baseline defects identified in `reelforge/engine/cache.py` (schema v1):
+
+1. `write_atomic` uses a shared temp name `<name>.tmp` — concurrent writers to the same target collide.
+2. `write_atomic` validates by `tmp.read_bytes() != data` — whole-file re-read into memory (defeats streaming for multi-GB media).
+3. `pipeline.py:1129/1191` motion cache passes `wav.read_bytes()` / `video.read_bytes()` — whole-file bytes in memory.
+4. `cleanup_temps()` deletes every `*.tmp` under the cache root — can destroy a live writer's temp.
+5. `stage_complete` validates presence + min size only — no digest/commit-marker/dependency verification.
+6. `digest_file` memo (`digests.json`) is written non-atomically and without coordination.
+7. No per-key lock/lease — concurrent producers can interleave commits.
+
+### Fixes implemented (`reelforge/engine/cache.py`, `reelforge/pipeline.py`, `tests/unit/test_cache.py`)
+
+1. **Unique temp names** `<name>.<pid>.<uuid>.tmp` (`Cache._unique_tmp`) — concurrent writers never clobber each other's staging file (defect 1).
+2. **Streaming validation + writes** — `write_file(target, source)` streams 4 MiB chunks with running sha256; `pipeline.py` motion call sites switched from `write_atomic(wav.read_bytes())` to `write_file(wav)` (defects 2, 3).
+3. **Commit protocol** — `complete_stage` records per-output `{bytes, sha256}` (digest when ≤ 64 MiB) and writes `meta.json` LAST as the commit marker; `stage_complete(d, outputs, min_bytes=None, verify="auto"|"digest"|"size")` re-checks schema/status/presence/size/digest; digest mismatch or size change ⇒ safe cache miss (defect 5).
+4. **Schema versioning** — `CACHE_SCHEMA_VERSION = 2`; v1 entries are safe misses. `ENGINE_VERSION` bumped "3"→"4" to force a clean miss under the new integrity rules.
+5. **Per-key lock/lease** — `Cache.lock(name, timeout=60, poll=0.05)` → `_Lock`: O_CREAT|O_EXCL lockfile with owner PID, reentrant, bounded wait → `CacheError`; stale recovery via dead-PID probe or age > `LOCK_STALE_SECONDS` (300 s) (defect 7).
+6. **Safe temp cleanup** — `cleanup_temps` removes only temps older than `STALE_TMP_AGE_SECONDS` (60 s) or with a dead embedded owner PID; live writers' temps are never touched (defect 4).
+7. **Atomic digest memo** — `_flush_memo` writes via unique temp + `_replace_retry` (defect 6).
+8. **Quarantine** — `quarantine(path, reason)` moves corrupt artifacts under lock and appends `quarantine.jsonl`.
+9. **Event sink** — `Cache(root, on_event=...)` emits write_file/digest events for observability.
+
+### Windows defects found during verification (root-caused, not guessed)
+
+- **Lock-release deadlock (WinError 32)**: CPython opens files on Windows WITHOUT FILE_SHARE_DELETE, so the waiter's transient `read_text()` handle inside `_Lock._stale()` blocked the holder's `unlink`; old `__exit__` swallowed the OSError → lock file leaked → every producer stalled until timeout. Evidence: `PermissionError: [WinError 32] The process cannot access the file because it is being used by another process` at `os.close`, then `CacheError: cache lock timeout after 60s`; 20/20 standalone trials failed pre-fix. Fix: `_unlink_retry` (30 attempts × 50 ms) on release/steal + owner-PID read cached by `(st_mtime_ns, st_size)` so polling stops opening handles. Post-fix: `test_lock_serializes_two_producers` passes and asserts the lock file is released cleanly.
+- **`os.kill(pid, 0)` is CTRL_C_EVENT on Windows** (CPython delivers it via GenerateConsoleCtrlEvent, which can interrupt unrelated processes). Replaced by `_pid_alive`: query-only kernel32 `OpenProcess(QUERY_LIMITED_INFORMATION)`/`GetExitCodeProcess` probe on Windows; POSIX keeps `os.kill` with `PermissionError ⇒ alive` (never steal a live lock).
+- **Concurrent `os.replace` ACCESS_DENIED race**: 8 threads replacing the same target failed with `PermissionError(13, 'Access is denied')` in 24/30 trials pre-fix (displaced destination is delete-pending with lagging handle release). Fix: `_replace_retry` (12 attempts × 25 ms) in `write_atomic`/`write_file`. Post-fix: 0/30 error trials.
+
+### Evidence
+
+- `uv run pytest tests/unit/test_cache.py -q --tb=short` → **33 passed** (15 new RF-03 tests: unique temps, concurrent same-target writers, failed-write cleanup, write_file streaming, commit digests, digest-mismatch miss, size-change miss, legacy v1 miss, lock serialization + clean release, lock timeout, unlink retry, fresh-temp cleanup, quarantine, event sink).
+- Full suite `uv run pytest -q --tb=short` → **568 passed, 3 skipped** (baseline 553 passed, 3 skipped).
+- Concurrent-writer repro script: 0/30 error trials (was 24/30).
+- Debug scaffolds removed after diagnosis: `tests/unit/test_cache_lock_debug.py`, `tests/unit/test_lock_fine_debug.py`, `scripts/debug_lock_repro.py`, `scripts/debug_lock_trials.py`.
