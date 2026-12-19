@@ -449,7 +449,6 @@ def wav_duration(path: str | Path) -> float:
             cid = head[i : i + 4]
             size = struct.unpack("<I", head[i + 4 : i + 8])[0]
             if cid == b"fmt ":
-                rate = struct.unpack("<I", head[i + 12 : i + 16])[0]
                 bytes_rate = struct.unpack("<I", head[i + 16 : i + 20])[0]
                 break
             i += 8 + size + (size & 1)
@@ -567,7 +566,7 @@ def plan(
 
     plan_ = VoicePlan()
     offset = 0.0
-    for i, (clip, chunk) in enumerate(zip(edl.clips, chunks)):
+    for i, (clip, chunk) in enumerate(zip(edl.clips, chunks, strict=False)):
         if cancel_event is not None and cancel_event.is_set():
             raise TtsError("voice-over planning cancelled")
         text = " ".join(chunk)

@@ -10,7 +10,6 @@ path must never lose the transcript.
 from __future__ import annotations
 
 import pytest
-
 from conftest import write_wav
 
 from reelforge.engine import alignment as aln

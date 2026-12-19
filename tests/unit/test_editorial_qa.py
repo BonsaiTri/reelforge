@@ -18,7 +18,6 @@ from reelforge.engine import editorial as ed
 from reelforge.engine.captions import Cue, Word
 from reelforge.engine.qa import QaCheck, QaResult
 
-
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------

@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
-
 from reelforge.engine import hyperframes as hf
 from reelforge.engine.cache import Cache
 from reelforge.engine.captions import build_cues
@@ -40,7 +38,8 @@ def test_segments_are_built_from_cues():
 def test_segments_from_dicts_and_empty_cues():
     segs = hf.segments_from_cues(
         [
-            {"start": 0.0, "end": 1.0, "text": "hello", "words": [{"text": "hello", "start": 0.0, "end": 1.0}]},
+            {"start": 0.0, "end": 1.0, "text": "hello",
+             "words": [{"text": "hello", "start": 0.0, "end": 1.0}]},
             {"start": 1.0, "end": 1.0, "text": "empty"},
             {"start": 2.0, "end": 3.0, "text": "   "},
         ]

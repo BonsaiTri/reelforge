@@ -81,7 +81,7 @@ class Edl:
         return p
 
     @classmethod
-    def load(cls, path: str | Path) -> "Edl":
+    def load(cls, path: str | Path) -> Edl:
         return from_obj(json.loads(Path(path).expanduser().read_text()))
 
 
@@ -157,7 +157,7 @@ def from_obj(obj: dict, *, mode: str | None = None) -> Edl:
 
     # Order matters for the edit, so we do not sort -- but overlaps are nonsense.
     ordered = sorted(clips, key=lambda c: c.start)
-    for a, b in zip(ordered, ordered[1:]):
+    for a, b in zip(ordered, ordered[1:], strict=False):
         if b.start < a.end - 0.01:
             raise ValueError(
                 f"clips overlap: [{a.start:.2f}-{a.end:.2f}] and [{b.start:.2f}-{b.end:.2f}]"

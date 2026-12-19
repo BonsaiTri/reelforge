@@ -13,7 +13,7 @@ from pathlib import Path
 from . import encoders as enc_mod
 from . import ffmpeg as ff
 from . import incremental as inc
-from .cache import Cache, STALE_TMP_AGE_SECONDS
+from .cache import STALE_TMP_AGE_SECONDS, Cache
 
 VO_MODES = ("duck", "mix", "replace")
 
@@ -64,7 +64,8 @@ def output_size(src_w: int, src_h: int, aspect: str = "source") -> tuple[int, in
     return _even(src_w), _even(src_h)
 
 
-def crop_scale(src_w: int, src_h: int, aspect: str = "source", *, width: int | None = None) -> tuple[str, tuple[int, int]]:
+def crop_scale(src_w: int, src_h: int, aspect: str = "source", *,
+               width: int | None = None) -> tuple[str, tuple[int, int]]:
     """Filter chain that centre-crops the source to `aspect`, then scales."""
     out_w, out_h = output_size(src_w, src_h, aspect)
     if width:  # preview renders

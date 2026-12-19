@@ -24,7 +24,7 @@ def _make_clip(tmp_path: Path, seconds: float = 2.0) -> Path:
     out = tmp_path / "clip.mp4"
     r = subprocess.run(
         [FFMPEG, "-y", "-loglevel", "error",
-         "-f", "lavfi", "-i", f"testsrc2=size=320x240:rate=30",
+         "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30",
          "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
          "-t", f"{seconds}",
          "-af", "loudnorm=I=-14:TP=-1.5:LRA=11",

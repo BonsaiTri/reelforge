@@ -1,5 +1,6 @@
 import pytest
-from reelforge.engine.llm import LLM, Provider, LLMError
+
+from reelforge.engine.llm import LLM, LLMError
 
 _OK = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
 _MSGS = [{"role": "user", "content": "hi"}]

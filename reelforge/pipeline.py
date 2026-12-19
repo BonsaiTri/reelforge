@@ -11,13 +11,14 @@ manifest.json (PLAN §10). Stages are cached via the engine cache, so a
 re-run resumes from the first stage that is not already complete.
 """
 from __future__ import annotations
+
 import hashlib
 import json
 import os
-import signal
 import shutil
-import threading
+import signal
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -27,21 +28,22 @@ from . import duration as dur_mod
 from . import edl as edl_mod
 from . import format as fmt_mod
 from . import jobs
+from . import logging as logging_mod
+from .build_info import get_build_info
 from .config import FeatureSettings, default_work_dir
-from .engine import captions as cap
+from .edl import Edl
 from .engine import candidates as cand_mod
-from .engine import director
+from .engine import captions as cap
+from .engine import director, motion
 from .engine import editorial as ed_mod
 from .engine import encoders as enc_mod
 from .engine import ffmpeg as ff_mod
-from .engine import llm as llm_mod
 from .engine import media as media_mod
-from .engine import motion
 from .engine import proxy as proxy_mod
 from .engine import qa as qa_mod
 from .engine import render as render_mod
-from .engine import scheduler as sched_mod
 from .engine import scenes as scenes_mod
+from .engine import scheduler as sched_mod
 from .engine import signals as sig_mod
 from .engine import stages as stages_mod
 from .engine import transcribe as stt
@@ -50,10 +52,7 @@ from .engine import tts as tts_mod
 from .engine.cache import Cache
 from .engine.llm import LLM
 from .engine.media import Media
-from .edl import Edl
 from .logging import get_logger
-from . import logging as logging_mod
-from .build_info import get_build_info
 
 PIPELINE_VERSION = "1"
 
@@ -66,7 +65,7 @@ class Cancelled(PipelineError):
     """User cancelled (Ctrl+C / SIGTERM). Job is marked interrupted."""
 
 
-def _permit(name: str, cancel: "CancelController | None" = None):
+def _permit(name: str, cancel: CancelController | None = None):
     """RF-09: acquire one resource-lane permit, mapping scheduler outcomes
     onto the pipeline's exception vocabulary: cancellation while queued stays
     a :class:`Cancelled`, and exhaustion/deferral (queue full, memory
@@ -118,6 +117,23 @@ def _apply_scheduler_policy(settings: FeatureSettings) -> None:
     )
 
 
+def _job_llm(settings: FeatureSettings, llm_url: str | None) -> LLM:
+    """Build the job LLM client from settings (RF-17 consolidation).
+
+    Both the short-form and long-form orchestration built the identical
+    client here; an explicit ``llm_url`` isolates the job from the secondary
+    endpoint (RF-11 override isolation). Kept as one helper so routing
+    policy changes land once.
+    """
+    return LLM(
+        llm_url=llm_url or getattr(settings, "llm_url", None),
+        stream=getattr(settings, "llm_stream", False),
+        llm_secondary_url=(
+            getattr(settings, "llm_secondary_url", None) if not llm_url else None
+        ),
+    )
+
+
 class _BridgedEvent(threading.Event):
     """An Event that also reports an external cancel source (web jobs).
 
@@ -126,7 +142,7 @@ class _BridgedEvent(threading.Event):
     event forwards both its own signal-set state and the external source.
     """
 
-    def __init__(self, external: "threading.Event | None" = None) -> None:
+    def __init__(self, external: threading.Event | None = None) -> None:
         super().__init__()
         self._external = external
 
@@ -145,7 +161,7 @@ class CancelController:
     KeyboardInterrupt immediately (force kill).
     """
 
-    def __init__(self, external: "threading.Event | None" = None) -> None:
+    def __init__(self, external: threading.Event | None = None) -> None:
         self.cancelled = False
         self._external = external
         self._event = _BridgedEvent(external)
@@ -182,7 +198,7 @@ class CancelController:
             file=sys.stderr,
         )
 
-    def __enter__(self) -> "CancelController":
+    def __enter__(self) -> CancelController:
         try:
             signal.signal(signal.SIGINT, self._handler)
             self._installed = True
@@ -937,7 +953,7 @@ def run_short(
     no_captions: bool = False,
     crf: int = 18,
     quiet: bool = False,
-    cancel_event: "threading.Event | None" = None,
+    cancel_event: threading.Event | None = None,
     settings=None,
     subtitle_engine: str = "ass",
     auto_reframe: bool = False,
@@ -1071,7 +1087,7 @@ def run_short(
             log(f"candidates {len(cands)} windows")
             if not cands:
                 raise PipelineError("no clip candidates — nothing to cut")
-            llm = llm or LLM(llm_url=llm_url or getattr(settings, "llm_url", None), stream=getattr(settings, "llm_stream", False), llm_secondary_url=getattr(settings, 'llm_secondary_url', None) if not llm_url else None)
+            llm = llm or _job_llm(settings, llm_url)
             llm.on_attempt = job.record_llm_attempt  # RF-11 manifest records
             edl = director.plan_short(
                 media=m,
@@ -1175,7 +1191,7 @@ def run_longform(
     no_captions: bool = False,
     crf: int = 18,
     quiet: bool = False,
-    cancel_event: "threading.Event | None" = None,
+    cancel_event: threading.Event | None = None,
     settings=None,
     subtitle_engine: str = "ass",
     auto_reframe: bool = False,
@@ -1298,7 +1314,7 @@ def run_longform(
                         log(f"silence {len(silence)} dead-air span(s) ({overall:.0%} speech)")
                     else:
                         log(f"silence skipped (only {overall:.0%} speech)")
-            llm = llm or LLM(llm_url=llm_url or getattr(settings, "llm_url", None), stream=getattr(settings, "llm_stream", False), llm_secondary_url=getattr(settings, 'llm_secondary_url', None) if not llm_url else None)
+            llm = llm or _job_llm(settings, llm_url)
             llm.on_attempt = job.record_llm_attempt  # RF-11 manifest records
             edl = director.plan_longform(
                 media=m,
@@ -1388,7 +1404,7 @@ def render_from_edl(
     language: str | None = None,
     work_dir: str | Path | None = None,
     quiet: bool = False,
-    cancel_event: "threading.Event | None" = None,
+    cancel_event: threading.Event | None = None,
     vo_script: Path | None = None,
     vo_ref: Path | None = None,
     vo_mode: str = "duck",
@@ -1472,8 +1488,9 @@ def render_from_edl(
                     "clone_ref": str(vo_ref) if vo_ref else "",
                 })
                 log(f"voice-over {len(tts_tracks)} segment(s), mode={vo_mode}")
-            _render(src, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf, preview=False, log=log, cancel=cancel,
-                   tts_tracks=tts_tracks, vo_mode=vo_mode, encoder=encoder)
+            _render(src, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf,
+                    preview=False, log=log, cancel=cancel,
+                    tts_tracks=tts_tracks, vo_mode=vo_mode, encoder=encoder)
             job.stage_done("render")
             cancel.check()
             narration_end = None
@@ -1508,11 +1525,11 @@ def run_motion(
     run_qa: bool = True,
     llm_url: str | None = None,
     quiet: bool = False,
-    cancel_event: "threading.Event | None" = None,
+    cancel_event: threading.Event | None = None,
     script_text: str | None = None,
     voice_backend: str | None = None,
     ref_text: str | None = None,
-    script: "motion.MotionScript | None" = None,
+    script: motion.MotionScript | None = None,
     job_dir: str | Path | None = None,
 ) -> tuple[None, Job]:
     """Prompt -> script -> TTS narration -> HyperFrames motion film -> muxed MP4.
@@ -1659,7 +1676,8 @@ def run_motion(
             if script is None:
                 if llm is None:
                     _fs = FeatureSettings.from_env()
-                    llm = LLM(llm_url=llm_url or _fs.llm_url, stream=_fs.llm_stream, llm_secondary_url=_fs.llm_secondary_url if not llm_url else None)
+                    llm = LLM(llm_url=llm_url or _fs.llm_url, stream=_fs.llm_stream,
+                              llm_secondary_url=_fs.llm_secondary_url if not llm_url else None)
                     llm.on_attempt = job.record_llm_attempt  # RF-11 manifest records
                 # RF-09: script generation is a provider request — llm lane.
                 with _permit("llm"):
@@ -1714,7 +1732,11 @@ def run_motion(
                 _ref_bytes: bytes | None = None
                 if vo_ref is not None and _use_ming_local:
                     _ref_bytes = Path(vo_ref).read_bytes()
-                _backend_name = "ming-local" if _use_ming_local else "windows-sapi" if _use_windows else "ming-tts"
+                _backend_name = (
+                    "ming-local" if _use_ming_local
+                    else "windows-sapi" if _use_windows
+                    else "ming-tts"
+                )
                 if _use_ming_local:
                     _settings_fp = tts.settings.fingerprint()
                 elif _use_windows:
@@ -1727,7 +1749,9 @@ def run_motion(
                     cancel.check()
                     wav = job_dir / f"scene-{i:02d}.wav"
                     log(f"voice scene {i + 1}/{len(script.scenes)} ({len(s.text)} chars)")
-                    _params = {"backend": _backend_name, "text": s.text, "settings": _settings_fp, "ref_sha256": _ref_sha256, "ref_text": ref_text or ""}
+                    _params = {"backend": _backend_name, "text": s.text,
+                               "settings": _settings_fp, "ref_sha256": _ref_sha256,
+                               "ref_text": ref_text or ""}
                     _entry = tts_cache.dir_for("motion-tts", _params) / "scene.wav"
                     if Cache.hit(_entry):
                         shutil.copyfile(_entry, wav)
@@ -1757,7 +1781,8 @@ def run_motion(
             _write_json_atomic(script_path, script.to_dict())
             job.detail(
                 "voice",
-                {"backend": ("ming-local" if _use_ming_local else "windows-sapi" if _use_windows else "ming-tts"),
+                {"backend": ("ming-local" if _use_ming_local
+                             else "windows-sapi" if _use_windows else "ming-tts"),
                  "seconds": round(script.total_seconds, 1),
                  "cloned": bool(vo_ref),
                  "estimated": dry_run,
@@ -1794,7 +1819,9 @@ def run_motion(
                 )
 
             # 3. HyperFrames: write the deterministic composition, render it.
-            palette_key = motion.pick_palette(style, script.title if (_has_script or _has_script_obj) else prompt)
+            palette_key = motion.pick_palette(
+                style, script.title if (_has_script or _has_script_obj) else prompt
+            )
             html_text = motion.composition_html(
                 script, width, height, palette_key=palette_key
             )
@@ -1855,7 +1882,7 @@ def run_motion(
                 # RF-09: narration mix + mux are bulk I/O over the final media.
                 with _permit("io"):
                     motion.assemble_narration(
-                        list(zip(wavs, script.offsets())),
+                        list(zip(wavs, script.offsets(), strict=False)),
                         script.total_seconds,
                         narration,
                         log=log,
@@ -1908,7 +1935,7 @@ def run(
     no_captions: bool = False,
     crf: int = 18,
     quiet: bool = False,
-    cancel_event: "threading.Event | None" = None,
+    cancel_event: threading.Event | None = None,
     settings=None,
     subtitle_engine: str | None = None,
     auto_reframe: bool | None = None,
@@ -2024,7 +2051,7 @@ def resume_job(job_dir: str | Path, *,
                output: str | Path | None = None,
                work_dir: str | Path | None = None,
                settings=None,
-               cancel_event: "threading.Event | None" = None):
+               cancel_event: threading.Event | None = None):
     """Explicitly resume an interrupted/failed/cancelled job (RF-06).
 
     NEVER automatic: only an explicit call (CLI ``resume``, web ``POST

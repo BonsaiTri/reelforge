@@ -71,7 +71,6 @@ def test_successful_fetch_records_provenance_inside_the_library(library):
         runner=fake_download,
     )
     assert out.parent == library / "downloads"
-    prov = out.with_suffix(".source.json")
     assert "https://example.com/a.mp3" in provenance_text(out)
     assert "boom" in provenance_text(out)
     assert out.with_suffix(".tags").read_text(encoding="utf-8").strip() == "sfx boom"

@@ -222,7 +222,7 @@ class LocalServer:
             time.sleep(0.01)
         raise DesktopError("uvicorn never bound a socket")
 
-    def start(self, *, timeout: float = 30.0) -> "LocalServer":
+    def start(self, *, timeout: float = 30.0) -> LocalServer:
         self._thread.start()
         self._wait_bound(timeout=timeout)
         wait_until_ready(self.url, timeout=timeout)
@@ -242,7 +242,7 @@ class LocalServer:
             pass
         self._thread.join(timeout=10.0)
 
-    def __enter__(self) -> "LocalServer":
+    def __enter__(self) -> LocalServer:
         return self.start()
 
     def __exit__(self, *exc) -> None:

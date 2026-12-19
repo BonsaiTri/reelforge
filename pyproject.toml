@@ -105,6 +105,12 @@ override-dependencies = [
 requires = ["hatchling>=1.33"]
 build-backend = "hatchling.build"
 
+[dependency-groups]
+dev = [
+    "ruff>=0.17.8",
+    "mypy>=2.5",
+]
+
 [tool.pytest.ini_options]
 markers = [
     "integration: opt-in real-model tests (REELFORGE_IT=1)",
@@ -116,4 +122,66 @@ filterwarnings = [
     # Starlette's TestClient deprecation chatter; unrelated to our code.
     "ignore::DeprecationWarning:starlette.*",
     "ignore:Using `httpx` with `starlette.testclient`:Warning",
+]
+
+# RF-17: reproducible static tooling. Focused ruleset (pycodestyle/pyflakes/
+# pyupgrade/bugbear/isort) — NOT the full catalog; broad `except Exception`
+# is deliberate at subprocess/IO/model boundaries (BLE001 ignored there).
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["BLE001"]
+
+[tool.ruff.lint.per-file-ignores]
+# Web tests set up sys.path / environment before importing the package.
+"tests/test_web.py" = ["E402"]
+"tests/test_web_resume.py" = ["E402"]
+# FastAPI's File()/Form() parameter defaults are the framework idiom (B008).
+"reelforge/web/server.py" = ["B008"]
+
+# RF-17: focused static type checking. 34 modules are fully mypy-clean; the
+# remaining 21 files (107 errors, concentrated in dynamic-boundary code:
+# candidates.py, pipeline.py, transcribe.py, ffmpeg.py, alignment.py) are
+# NOT yet in scope — introducing focused coverage first, per the spec, and
+# widening deliberately rather than silencing rules repo-wide.
+[tool.mypy]
+python_version = "3.10"
+files = [
+    "reelforge/__init__.py",
+    "reelforge/__main__.py",
+    "reelforge/build_info.py",
+    "reelforge/cli.py",
+    "reelforge/config.py",
+    "reelforge/duration.py",
+    "reelforge/edl.py",
+    "reelforge/format.py",
+    "reelforge/jobs.py",
+    "reelforge/logging.py",
+    "reelforge/engine/__init__.py",
+    "reelforge/engine/assets.py",
+    "reelforge/engine/cache.py",
+    "reelforge/engine/captions.py",
+    "reelforge/engine/director.py",
+    "reelforge/engine/editorial.py",
+    "reelforge/engine/encoders.py",
+    "reelforge/engine/hyperframes.py",
+    "reelforge/engine/interfaces.py",
+    "reelforge/engine/llm.py",
+    "reelforge/engine/ming_native.py",
+    "reelforge/engine/openai_stream.py",
+    "reelforge/engine/proxy.py",
+    "reelforge/engine/purity.py",
+    "reelforge/engine/qa.py",
+    "reelforge/engine/render.py",
+    "reelforge/engine/scheduler.py",
+    "reelforge/engine/signals.py",
+    "reelforge/engine/stages.py",
+    "reelforge/engine/trim.py",
+    "reelforge/engine/tts.py",
+    "reelforge/engine/windows_voice.py",
+    "reelforge/web/__init__.py",
+    "reelforge/web/history.py",
 ]

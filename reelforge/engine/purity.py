@@ -122,7 +122,7 @@ def scan_manifest_scenes(scenes: list[dict]) -> list[str]:
     for scene in scenes:
         sid = scene.get("id", "?")
 
-        def walk(value, key: str):
+        def walk(value, key: str, sid: str = sid):
             if isinstance(value, str):
                 if contains_marker(value):
                     offenders.append(f"scene {sid}.{key}: marker in {value[:60]!r}")
@@ -200,6 +200,6 @@ def sanitize_edl(edl) -> list[str]:
         if isinstance(value, str):
             cleaned = sanitize_copy(value)
             if cleaned != value:
-                setattr(section, "title", cleaned)
+                section.title = cleaned
                 stripped.append(f"section[{i}].title")
     return stripped

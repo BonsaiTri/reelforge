@@ -33,7 +33,7 @@ class Format:
     trim_silence: bool     # remove dead air inside retained spans
     block_seconds: float   # LLM planning block size
 
-    def scaled(self, target: float) -> "Format":
+    def scaled(self, target: float) -> Format:
         """A copy with the duration envelope re-centred on an explicit target."""
         return replace(
             self,

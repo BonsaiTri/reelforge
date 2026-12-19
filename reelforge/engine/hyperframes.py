@@ -21,10 +21,10 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from typing import Sequence
 
 from .cache import Cache
 
@@ -258,7 +258,8 @@ def render_segment(
         raise HyperFramesError(f"hyperframes timed out after {timeout:.0f}s") from exc
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-6:]
-        raise HyperFramesError("hyperframes failed (exit %d):\n%s" % (proc.returncode, "\n".join(tail)))
+        joined = "\n".join(tail)
+        raise HyperFramesError(f"hyperframes failed (exit {proc.returncode}):\n{joined}")
     if not _overlay_usable(out):
         raise HyperFramesError(f"hyperframes produced no usable overlay at {out}")
     return out
@@ -352,10 +353,10 @@ def overlay_key(plan_: Plan) -> str:
     if not plan_.ok:
         return ""
     h = hashlib.sha256()
-    for overlay, seg in zip(plan_.overlays, plan_.segments):
+    for overlay, seg in zip(plan_.overlays, plan_.segments, strict=False):
         st = Path(overlay).stat()
         h.update(
-            f"{seg.start:.3f}|{seg.end:.3f}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8")
+            f"{seg.start:.3f}|{seg.end:.3f}|{st.st_size}|{st.st_mtime_ns}\n".encode()
         )
     return h.hexdigest()[:16]
 

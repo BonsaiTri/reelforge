@@ -53,7 +53,7 @@ Everything is optional, and each extra is only imported when its stage runs:
 | `web` | `reelforge serve` job API | fastapi + uvicorn |
 | `desktop` | desktop app (`reelforge-desktop`) | pywebview + the web extra + faster-whisper |
 | `package` | building the installers | PyInstaller |
-| `dev` | tests | pytest + httpx |
+| `dev` | tests | pytest + httpx (`uv sync` also installs ruff + mypy for lint/type gates) |
 
 ```bash
 uv sync --extra asr --extra align     # the common pair
@@ -167,11 +167,12 @@ install) and `--asr-backend whisperx` uses WhisperX. Both fall back to Voxtral
 with a log line if the extra is missing — an unavailable backend never fails a
 run.
 
-### Sub-millisecond captions (`--alignment`)
+### Tight word-level captions (`--alignment`)
 
 ASR word timestamps are estimated from the acoustic model's own decoding, which
-drifts by 50-150 ms. Whenever word boundaries must be exact — HyperFrames
-overlays, `--asr-quality high`, karaoke fills — ReelForge runs a second pass:
+drifts by 50-150 ms. Whenever word boundaries must be tighter than the native
+estimate — HyperFrames overlays, `--asr-quality high`, karaoke fills —
+ReelForge runs a second pass:
 
 1. the normalized 16 kHz mono WAV (`pcm_s16le`, always produced before ASR),
 2. wav2vec2-base-960h CTC emissions at 20 ms per frame,

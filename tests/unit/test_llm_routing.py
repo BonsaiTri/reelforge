@@ -15,9 +15,8 @@ import pytest
 
 from reelforge import config as cfg
 from reelforge.engine.llm import (
-    BREAKER_FAILURE_THRESHOLD,
-    HealthTracker,
     LLM,
+    HealthTracker,
     LLMError,
     Provider,
 )

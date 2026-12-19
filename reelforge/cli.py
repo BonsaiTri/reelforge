@@ -57,7 +57,8 @@ def _add_features(p: argparse.ArgumentParser, *, audio: bool = True) -> None:
                    help="ASR precision: high=float32, balanced=int8, fast=float16 (default: env or balanced)")
     p.add_argument("--asr-backend", default=None,
                    choices=("auto", "voxtral", "faster-whisper", "whisperx"),
-                   help="transcription backend (default auto: first one that can run; env REELFORGE_ASR_BACKEND)")
+                   help="transcription backend (default auto: first one that can run; "
+                        "env REELFORGE_ASR_BACKEND)")
     p.add_argument("--subtitle-engine", default=None, choices=("ass", "hyperframes"),
                    help="ass (libass, default) or hyperframes (Node + Chrome WebM overlays)")
     p.add_argument("--alignment", default="auto", choices=("auto", "fine", "coarse"),
@@ -77,7 +78,8 @@ def _add_features(p: argparse.ArgumentParser, *, audio: bool = True) -> None:
                    help="auto-reframe YOLO weights path (default: bundled yolov8n)")
     if audio:
         p.add_argument("--clean-audio", action=argparse.BooleanOptionalAction, default=None,
-                       help="denoise the normalized 16 kHz WAV (DeepFilterNet); --clean-audio / --no-clean-audio")
+                       help="denoise the normalized 16 kHz WAV (DeepFilterNet); "
+                            "--clean-audio / --no-clean-audio")
     p.add_argument("--llm", default=None, help="force an LLM endpoint (URL) instead of discovery")
 
 
@@ -128,7 +130,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--model", default=DEFAULT_ASR_MODEL)
     sp.add_argument("--lang", default=None)
     sp.add_argument("--profile", default="gaming", choices=PROFILES,
-                    help="content profile; 'vertical-short' implies --mode short --auto-reframe --aspect 9:16")
+                    help="content profile; 'vertical-short' implies --mode short "
+                         "--auto-reframe --aspect 9:16")
     sp.add_argument("--target", type=float, default=None, help="short-form target seconds")
     sp.add_argument("--retain", type=float, default=None, help="longform retain ratio 0-1")
     sp.add_argument("--note", default="", help="extra instruction for the editor LLM")
@@ -141,7 +144,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func="cmd_run")
 
     srz = sub.add_parser("resume",
-                         help="re-queue an interrupted/failed/cancelled job (explicit only — never automatic)")
+                         help="re-queue an interrupted/failed/cancelled job "
+                              "(explicit only — never automatic)")
     srz.add_argument("job_dir", help="job directory to resume (e.g. work/jobs/job-003)")
     srz.add_argument("-o", "--output", default=None, help="override the output mp4 path")
     srz.set_defaults(func="cmd_resume")
@@ -151,13 +155,21 @@ def build_parser() -> argparse.ArgumentParser:
     sm.add_argument("-o", "--output", default=None, help="output mp4 (default <work>/motion-<timestamp>.mp4)")
     sm.add_argument("--aspect", default="9:16", choices=("9:16", "16:9", "1:1", "4:5", "4:3"),
                     help="canvas — no 'source': generated film needs a fixed canvas")
-    sm.add_argument("--target", type=float, default=30.0, help="target runtime in seconds, 5-180 (default 30)")
+    sm.add_argument("--target", type=float, default=30.0,
+                    help="target runtime in seconds, 5-180 (default 30)")
     sm.add_argument("--style", default=None, choices=("ink", "ember", "teal", "paper", "violet"),
                     help="color palette (default: LLM picks)")
-    sm.add_argument("--vo-ref", default=None, help="audio clip to clone the voice from (Ming TTS); omit = default voice")
-    sm.add_argument("--tts-url", default=None, help="OpenAI-compatible TTS base URL (default: REELFORGE_TTS_URL / tts.json)")
-    sm.add_argument("--llm-url", default=None, help="OpenAI-compatible LLM base URL (default: config/env discovery)")
-    sm.add_argument("--dry-run", action="store_true", help="write the LLM script + timing only, no TTS/render")
+    sm.add_argument("--vo-ref", default=None,
+                    help="audio clip to clone the voice from (Ming TTS); "
+                         "omit = default voice")
+    sm.add_argument("--tts-url", default=None,
+                    help="OpenAI-compatible TTS base URL "
+                         "(default: REELFORGE_TTS_URL / tts.json)")
+    sm.add_argument("--llm-url", default=None,
+                    help="OpenAI-compatible LLM base URL "
+                         "(default: config/env discovery)")
+    sm.add_argument("--dry-run", action="store_true",
+                    help="write the LLM script + timing only, no TTS/render")
     sm.add_argument("--no-qa", action="store_true",
                     help="skip the automated QA gate (ship/no-ship verdict)")
     sm.set_defaults(func="cmd_motion")
@@ -241,7 +253,9 @@ def build_parser() -> argparse.ArgumentParser:
                          parents=[analysis])
     sca.set_defaults(func="cmd_candidates")
 
-    scache = sub.add_parser("cache", help="cache accounting + retention sweep (evicts only recreatable entries)")
+    scache = sub.add_parser("cache",
+                            help="cache accounting + retention sweep "
+                                 "(evicts only recreatable entries)")
     scache.add_argument("--dry-run", action="store_true",
                         help="preview reclaimable bytes without deleting")
     scache.set_defaults(func="cmd_cache")
@@ -298,7 +312,9 @@ def build_parser() -> argparse.ArgumentParser:
     scf.add_argument("value", nargs="?")
     scf.set_defaults(func="cmd_config")
 
-    stv = sub.add_parser("tts-voices", help="Native Ming voice catalog (requires GET /voices; does not verify audio transport)")
+    stv = sub.add_parser("tts-voices",
+                         help="Native Ming voice catalog (requires GET /voices; "
+                              "does not verify audio transport)")
     stv.add_argument("--tts-url", default=None, help="TTS base URL (default: REELFORGE_TTS_URL or tts.json)")
     stv.set_defaults(func="cmd_tts_voices")
 

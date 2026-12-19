@@ -7,8 +7,6 @@ a strict target cannot be met.
 
 from __future__ import annotations
 
-import math
-
 import pytest
 
 from reelforge import duration as dur

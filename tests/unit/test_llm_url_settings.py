@@ -1,6 +1,10 @@
-import argparse, json, pytest
+import argparse
+import json
+
+import pytest
+
 from reelforge.commands import cmd_config
-from reelforge.config import user_settings_path
+
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):

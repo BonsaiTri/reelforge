@@ -389,7 +389,7 @@ class LLM:
 
     # -- discovery -------------------------------------------------------
     @classmethod
-    def from_config(cls, **kw) -> "LLM":
+    def from_config(cls, **kw) -> LLM:
         return cls(**kw)
 
     def _ensure_providers(self) -> None:
@@ -694,7 +694,8 @@ class LLM:
                 if not text and reasoning:
                     raise LLMError(
                         f"{provider.name}/{model}: model spent its whole budget thinking "
-                        f"({len(reasoning)} chars of reasoning, finish_reason={choice.get('finish_reason')}). "
+                        f"({len(reasoning)} chars of reasoning, "
+                        f"finish_reason={choice.get('finish_reason')}). "
                         "Increase max_tokens."
                     )
                 return Result(

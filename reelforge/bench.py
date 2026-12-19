@@ -30,7 +30,6 @@ import json
 import math
 import os
 import platform
-import shutil
 import statistics
 import sys
 import threading
@@ -114,7 +113,7 @@ def _total_ram_bytes() -> int | None:
             ms.dwLength = ctypes.sizeof(_MS)
             ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms))
             return int(ms.ullTotalPhys)
-        with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
             for line in fh:
                 if line.startswith("MemTotal:"):
                     return int(line.split()[1]) * 1024
@@ -401,7 +400,7 @@ class _MemSampler:
                 self.peak = max(self.peak, mem)
             self._stop.wait(self._interval)
 
-    def __enter__(self) -> "_MemSampler":
+    def __enter__(self) -> _MemSampler:
         self._thread.start()
         return self
 
@@ -423,7 +422,7 @@ def _sample_base(ctx: RunContext, workload: str, sample: int) -> dict:
         "workload": workload,
         "sample": sample,
         "backends": "stub (deterministic)" if not ctx.live else "live (disclosed)",
-        "scheduler_limits": {n: l.limit for n, l in sched.lanes.items()},
+        "scheduler_limits": {n: lane.limit for n, lane in sched.lanes.items()},
         "notes": [],
     }
 

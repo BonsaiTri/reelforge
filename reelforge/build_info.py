@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+
 from reelforge import __version__
 
 _SHA_RE = re.compile(r"[0-9a-f]{12,64}")

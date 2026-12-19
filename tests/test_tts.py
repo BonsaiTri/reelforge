@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from reelforge.edl import Clip, Edl
 from reelforge.engine import tts as tts_mod
 from reelforge.engine.cache import Cache
 from reelforge.engine.tts import (
@@ -25,7 +26,6 @@ from reelforge.engine.tts import (
     tts_settings,
     wav_duration,
 )
-from reelforge.edl import Clip, Edl
 
 
 def _fake_wav(path: Path, seconds: float = 1.0, rate: int = 48000) -> Path:

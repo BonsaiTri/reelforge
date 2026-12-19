@@ -26,9 +26,9 @@ import os
 import shutil
 import time
 import urllib.request
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
 
 DEFAULT_STRIDE = 15
 DETECTION_HEIGHT = 540
@@ -104,10 +104,14 @@ def ensure_weights(log=None) -> Path:
                     _progress(total)
     except Exception as exc:
         tmp.unlink(missing_ok=True)
-        raise ReframeError(f"could not download {DEFAULT_WEIGHTS_FILENAME}: {type(exc).__name__}: {exc}") from exc
+        raise ReframeError(
+            f"could not download {DEFAULT_WEIGHTS_FILENAME}: {type(exc).__name__}: {exc}"
+        ) from exc
     if total < 1_000_000:  # yolov8n.pt is ~6.2 MB; anything smaller is a proxy/error page
         tmp.unlink(missing_ok=True)
-        raise ReframeError(f"downloaded weights are {total} bytes — refusing to keep {DEFAULT_WEIGHTS_FILENAME}")
+        raise ReframeError(
+            f"downloaded weights are {total} bytes — refusing to keep {DEFAULT_WEIGHTS_FILENAME}"
+        )
     os.replace(tmp, dest)
     return dest
 
@@ -412,7 +416,7 @@ class _YoloDetector:
         if getattr(res, "boxes", None) is None or len(res.boxes) == 0:
             return None
         best = None
-        for box, conf in zip(res.boxes.xyxy.tolist(), res.boxes.conf.tolist()):
+        for box, conf in zip(res.boxes.xyxy.tolist(), res.boxes.conf.tolist(), strict=True):
             x1, y1, x2, y2 = box
             cand = ((x1 + x2) / 2.0, (y1 + y2) / 2.0, float(conf))
             if best is None or cand[2] > best[2]:

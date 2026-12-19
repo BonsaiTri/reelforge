@@ -19,9 +19,9 @@ The heavy imports live inside functions: importing this module is free.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Iterable, Sequence
 
 from .cache import Cache
 from .interfaces import Transcript, Word
@@ -287,7 +287,8 @@ def diarize_stage(
 ) -> tuple[Transcript, dict]:
     """Cache-aware pipeline hook. Returns `(transcript, report dict)`."""
     if not enabled:
-        return transcript, DiarizationReport(STATUS_DISABLED, engine=engine, reason="--diarize not set").as_dict()
+        return transcript, DiarizationReport(STATUS_DISABLED, engine=engine,
+                                             reason="--diarize not set").as_dict()
 
     audio_path = Path(audio).expanduser()
     if not audio_path.is_file():
@@ -336,4 +337,6 @@ def diarize_stage(
     if not report.ok:
         return transcript, report.as_dict()
     words = assign_speakers(transcript.words, report.turns)
-    return replace(transcript, words=words, alignment={**(transcript.alignment or {}), "diarization": report.as_dict()}), report.as_dict()
+    return (replace(transcript, words=words,
+                    alignment={**(transcript.alignment or {}), "diarization": report.as_dict()}),
+            report.as_dict())

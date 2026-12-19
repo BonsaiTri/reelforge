@@ -35,6 +35,7 @@ import sys
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 RESOURCE_CLASSES = ("cpu", "asr", "align", "llm", "tts", "render", "encoder", "io")
@@ -93,7 +94,7 @@ class Permit:
 
     __slots__ = ("_lane", "_acquired_at", "_released")
 
-    def __init__(self, lane: "_Lane") -> None:
+    def __init__(self, lane: _Lane) -> None:
         self._lane = lane
         self._acquired_at = time.monotonic()
         self._released = False
@@ -102,7 +103,7 @@ class Permit:
     def name(self) -> str:
         return self._lane.name
 
-    def __enter__(self) -> "Permit":
+    def __enter__(self) -> Permit:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
@@ -237,7 +238,7 @@ def _process_memory_bytes() -> int | None:
             return int(pmc.WorkingSetSize) if ok else None
         import resource
 
-        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # type: ignore[attr-defined]  # unix-only module (win32 returns above)
         # Linux reports KiB; macOS reports bytes.
         return int(rss * 1024) if sys.platform != "darwin" else int(rss)
     except Exception:  # noqa: BLE001 - measurement must never break a run
@@ -278,8 +279,8 @@ class Scheduler:
     limits: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_LIMITS))
     queue_limit: int = DEFAULT_QUEUE_LIMIT
     memory_ceiling_bytes: int = 0  # 0 = disabled
-    memory_reader: object = _process_memory_bytes
-    gpu_probe: object = _gpu_usage
+    memory_reader: Callable[[], int | None] = _process_memory_bytes
+    gpu_probe: Callable[[], dict | None] = _gpu_usage
     lanes: dict[str, _Lane] = field(init=False, default_factory=dict)
     _stage_seconds: dict[str, float] = field(init=False, default_factory=dict)
     _stage_counts: dict[str, int] = field(init=False, default_factory=dict)
@@ -312,7 +313,8 @@ class Scheduler:
                 )
         return lane.acquire(timeout=timeout, cancel=cancel)
 
-    def permit(self, name: str, *, timeout: float | None = None, cancel: threading.Event | None = None) -> Permit:
+    def permit(self, name: str, *, timeout: float | None = None,
+               cancel: threading.Event | None = None) -> Permit:
         return self.acquire(name, timeout=timeout, cancel=cancel)
 
     # -- stage metrics -----------------------------------------------------

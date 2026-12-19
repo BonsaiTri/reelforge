@@ -181,7 +181,8 @@ def build(media, audio_wav: Path, proxy: Path, cache: Cache) -> Signals:
         }
         np.savez_compressed(out, **payload)
         (d / "summary.json").write_text(
-            json.dumps({k: {"mean": float(v.mean()), "max": float(v.max())} for k, v in payload.items()}, indent=2)
+            json.dumps({k: {"mean": float(v.mean()), "max": float(v.max())}
+                        for k, v in payload.items()}, indent=2)
         )
 
     data = np.load(out)

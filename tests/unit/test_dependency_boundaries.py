@@ -9,9 +9,9 @@ heavy stacks or contact any registry.
 
 from __future__ import annotations
 
-import tomllib
 from pathlib import Path
 
+import tomllib
 from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parents[2]

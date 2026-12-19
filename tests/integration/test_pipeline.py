@@ -22,7 +22,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-
 from conftest import StubLLM, StubTranscriber, stub_words, write_wav
 
 from reelforge import edl as edl_mod

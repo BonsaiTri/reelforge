@@ -47,6 +47,16 @@ jobs:
       - name: Sync dependencies (dev + web; no ASR stack)
         run: uv sync --no-install-project --extra dev --extra web
 
+      # RF-17: reproducible lint gate. Same config as local development
+      # (pyproject [tool.ruff]); fails fast before the long test matrix step.
+      - name: Lint (ruff)
+        run: uv run ruff check reelforge tests
+
+      # RF-17: focused static type checking over the 34 mypy-clean modules
+      # (pyproject [tool.mypy] files list); widens deliberately, not repo-wide.
+      - name: Type check (mypy, focused modules)
+        run: uv run mypy
+
       - name: Unit tests (offline, mocked backends)
         run: uv run pytest -q --junit-xml=pytest-results.xml
 

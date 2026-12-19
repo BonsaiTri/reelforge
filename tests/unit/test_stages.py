@@ -10,7 +10,6 @@ import json
 from pathlib import Path
 
 import pytest
-
 from conftest import StubTranscriber, write_wav
 
 from reelforge.config import FeatureSettings

@@ -10,8 +10,8 @@ import pytest
 from reelforge.engine.motion import (
     MAX_SCRIPT_CHARS,
     MAX_TTS_CHUNK,
-    TAIL_SECONDS,
     OUTRO_TAIL_SECONDS,
+    TAIL_SECONDS,
     script_from_text,
 )
 
@@ -113,7 +113,7 @@ def test_dry_run_writes_script_json_no_sentinel(tmp_path, capsys):
     assert not (tmp_path / "out.mp4").exists()
 
 def test_rejects_both_prompt_and_script(tmp_path):
-    from reelforge.pipeline import run_motion, PipelineError
+    from reelforge.pipeline import PipelineError, run_motion
 
     with pytest.raises(PipelineError):
         run_motion(
@@ -127,7 +127,7 @@ def test_rejects_both_prompt_and_script(tmp_path):
 
 
 def test_rejects_windows_with_tts_url(tmp_path):
-    from reelforge.pipeline import run_motion, PipelineError
+    from reelforge.pipeline import PipelineError, run_motion
 
     with pytest.raises(PipelineError):
         run_motion(
@@ -175,7 +175,7 @@ def test_real_path_chunks_and_scene_times(tmp_path):
     expected_texts = [s["text"] for s in script_json["scenes"]]
     received_texts = [t for t, _ in chunks_received]
     assert len(received_texts) == len(expected_texts)
-    for exp, got in zip(expected_texts, received_texts):
+    for exp, got in zip(expected_texts, received_texts, strict=True):
         assert exp == got
 
     # Scene times equal WAV duration + tail
@@ -292,15 +292,19 @@ def test_run_motion_tts_cache_hits_on_rerun(tmp_path):
 
 def test_script_from_text_merges_short_chunks():
     text = ("Short one.\nAnother short one here.\n"
-            "This is a much longer sentence that should stay its own scene because it carries the main idea of the paragraph and gives the visuals something to focus on for a while.")
+            "This is a much longer sentence that should stay its own scene because it "
+            "carries the main idea of the paragraph and gives the visuals something to "
+            "focus on for a while.")
     script = script_from_text(text)
     joined = " ".join(s.text for s in script.scenes)
     assert "Short one. Another short one here." in joined
     assert len(script.scenes) == 2
 
 def test_script_from_text_keeps_long_chunks_separate():
-    long_a = "This first sentence is deliberately long and exceeds one hundred and twenty characters so the merge pass must leave it alone as its own scene."
-    long_b = "This second sentence is also deliberately long and exceeds one hundred and twenty characters so it must remain its own scene as well."
+    long_a = ("This first sentence is deliberately long and exceeds one hundred and "
+              "twenty characters so the merge pass must leave it alone as its own scene.")
+    long_b = ("This second sentence is also deliberately long and exceeds one hundred "
+              "and twenty characters so it must remain its own scene as well.")
     script = script_from_text(long_a + " " + long_b)
     assert len(script.scenes) == 2
 

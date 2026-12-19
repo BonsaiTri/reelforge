@@ -8,7 +8,6 @@ correctly even if no model has ever been downloaded.
 
 from __future__ import annotations
 
-import json
 import subprocess
 import sys
 from pathlib import Path
@@ -53,7 +52,7 @@ def test_help_imports_no_heavy_modules():
     )
     proc = subprocess.run([sys.executable, "-c", script], cwd=str(ROOT),
                           capture_output=True, text=True, timeout=120)
-    line = next(l for l in proc.stdout.splitlines() if l.startswith("RESULT "))
+    line = next(ln for ln in proc.stdout.splitlines() if ln.startswith("RESULT "))
     assert line[len("RESULT "):] == "", proc.stdout + proc.stderr
 
 

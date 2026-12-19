@@ -45,8 +45,8 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .ffmpeg import FFError, ffmpeg_bin, ffprobe
 from .. import duration as dur_mod
+from .ffmpeg import FFError, ffmpeg_bin, ffprobe
 
 TARGET_LUFS = -14.0
 TOL_LUFS = 0.7
@@ -203,7 +203,8 @@ def check_streams(video: str, *, expect_dims: tuple[int, int] | None = None,
     if expect_dims is not None:
         dims = (int(v.get("width") or 0), int(v.get("height") or 0))
         if dims != tuple(expect_dims):
-            checks.append(QaCheck("dims", FAIL, f"{dims[0]}x{dims[1]} expected {expect_dims[0]}x{expect_dims[1]}"))
+            checks.append(QaCheck("dims", FAIL,
+                                  f"{dims[0]}x{dims[1]} expected {expect_dims[0]}x{expect_dims[1]}"))
         else:
             checks.append(QaCheck("dims", PASS, f"{dims[0]}x{dims[1]}"))
 
@@ -212,7 +213,8 @@ def check_streams(video: str, *, expect_dims: tuple[int, int] | None = None,
     if sr.isdigit() and int(sr) in AUDIO_RATES and ch == 2:
         checks.append(QaCheck("audio", PASS, f"{sr} Hz stereo"))
     else:
-        checks.append(QaCheck("audio", WARN, f"sr={sr} ch={ch} (expected stereo @ {'/'.join(str(r) for r in AUDIO_RATES)})"))
+        checks.append(QaCheck("audio", WARN,
+                              f"sr={sr} ch={ch} (expected stereo @ {'/'.join(str(r) for r in AUDIO_RATES)})"))
 
     # RF-16: frame-rate mismatch vs the SOURCE cadence. ReelForge preserves
     # the source fps (render.py never forces -r), so a mismatch means the
@@ -402,7 +404,8 @@ def check_narration(video: str, *, narration_end: float | None = None,
         return QaCheck("narration", FAIL, "no duration readable from probe")
     if dur < narration_end - tol:
         return QaCheck("narration", FAIL,
-                       f"narration truncated: video {dur:.2f}s ends before narration end {narration_end:.2f}s")
+                       f"narration truncated: video {dur:.2f}s ends before "
+                       f"narration end {narration_end:.2f}s")
     return QaCheck("narration", PASS, f"video {dur:.2f}s covers narration end {narration_end:.2f}s")
 
 

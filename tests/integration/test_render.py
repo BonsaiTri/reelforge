@@ -111,7 +111,6 @@ def test_overlay_render_with_ass_burn_in_keeps_both(tmp_path, monkeypatch):
     ov = _overlay(tmp_path / "0.webm", seconds=1.0)
     ass = tmp_path / "subs.ass"
     from reelforge.engine import captions as cap
-
     from reelforge.engine import captions as cap_get
     from reelforge.engine.interfaces import Word
 

@@ -1,5 +1,7 @@
 from types import SimpleNamespace
-from reelforge.engine import director, outline as outline_mod
+
+from reelforge.engine import director
+from reelforge.engine import outline as outline_mod
 from reelforge.engine.trim import Span
 from reelforge.format import get
 

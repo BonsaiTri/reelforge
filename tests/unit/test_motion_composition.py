@@ -2,18 +2,17 @@
 
 import pytest
 
+import reelforge.engine.motion as motion_engine
 from reelforge.engine.motion import (
     ASPECT_SIZES,
+    PALETTES,
     MotionScene,
     MotionScript,
-    PALETTES,
     _normalize_script,
     composition_html,
     pick_palette,
     prerequisites,
 )
-import reelforge.engine.motion as motion_engine
-
 
 # ── 1. Validation: malformed dicts raise ValueError ──────────────────────
 

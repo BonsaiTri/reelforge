@@ -22,9 +22,9 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Callable, Iterable, Sequence
 
 from .interfaces import Word
 
@@ -53,7 +53,8 @@ def precision_ms(words: Sequence[Word]) -> float:
     boundaries = sorted({round(w.start, 4) for w in words} | {round(w.end, 4) for w in words})
     if len(boundaries) < 2:
         return float("inf")
-    gaps = sorted(b - a for a, b in zip(boundaries, boundaries[1:]) if b - a > 1e-6)
+    gaps = sorted(b - a for a, b in zip(boundaries, boundaries[1:], strict=False)
+                  if b - a > 1e-6)
     if not gaps:
         return float("inf")
     mid = len(gaps) // 2
@@ -223,7 +224,6 @@ class Wav2Vec2Aligner:
     def _ensure_loaded(self) -> None:
         if self._model is not None:
             return
-        import torch
         from transformers import AutoProcessor, Wav2Vec2ForCTC
 
         kwargs = {"cache_dir": str(self.hf_cache)} if self.hf_cache else {}
@@ -396,7 +396,6 @@ def align_with_emissions(
             return ord(ch) - ord("a") + 1
 
     cache: dict[str, int] = {}
-    missing = object()
 
     def tok(ch: str) -> int | None:
         if ch in cache:

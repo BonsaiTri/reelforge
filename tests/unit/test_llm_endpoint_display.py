@@ -1,6 +1,5 @@
-import pytest
 from reelforge.engine.llm import LLM, Provider, _endpoint_origin
-from reelforge.web.server import WebJob, _tls, _route_progress
+from reelforge.web.server import WebJob, _route_progress, _tls
 
 
 def test_chat_sets_llm_endpoint_in_snapshot(monkeypatch):
@@ -31,7 +30,7 @@ def test_chat_sets_llm_endpoint_in_snapshot(monkeypatch):
     )
 
     llm = LLM(providers=[primary], discover=False)
-    result = llm.chat(
+    llm.chat(
         [{"role": "user", "content": "hi"}],
         attempt_provider=attempt_provider,
     )

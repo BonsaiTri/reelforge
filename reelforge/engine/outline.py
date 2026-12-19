@@ -227,7 +227,8 @@ def plan_block(
     if not block.lines:
         # No speech at all: in cut-list mode keep it (B-roll and gameplay are valid),
         # but flag it so the assembler can decide by duration budget.
-        return BlockPlan(block.index, block.start, block.end, "no speech", 2.0, [Span(block.start, block.end)])
+        return BlockPlan(block.index, block.start, block.end, "no speech", 2.0,
+                         [Span(block.start, block.end)])
 
     notes = {
         "gaming": "Non-speech moments are often the payoff (action, kills, reactions).",

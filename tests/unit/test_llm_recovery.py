@@ -16,8 +16,8 @@ import urllib.error
 
 import pytest
 
-from reelforge.engine.cache import Cache
 from reelforge.engine import llm as llm_mod
+from reelforge.engine.cache import Cache
 from reelforge.engine.llm import (
     LLM,
     LLMError,

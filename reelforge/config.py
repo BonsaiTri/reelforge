@@ -94,7 +94,7 @@ class LlmSettings:
     generation_failover: str = ""
 
     @classmethod
-    def load(cls) -> "LlmSettings":
+    def load(cls) -> LlmSettings:
         if USER_CONFIG_PATH.is_file():
             try:
                 data = json.loads(USER_CONFIG_PATH.read_text(encoding="utf-8"))
@@ -133,7 +133,7 @@ def llm_env_override() -> dict | None:
     }
 
 
-def _llm_allow_cloud(settings: "LlmSettings") -> bool:
+def _llm_allow_cloud(settings: LlmSettings) -> bool:
     """RF-11: cloud fallback is explicit-only. $REELFORGE_ALLOW_CLOUD_FALLBACK
     overrides the llm.json `allow_cloud_fallback` value; default is False."""
     env = os.environ.get("REELFORGE_ALLOW_CLOUD_FALLBACK")
@@ -226,7 +226,7 @@ class AsrSettings:
     hf_cache: Path = field(default_factory=default_hf_cache)
 
     @classmethod
-    def from_env(cls) -> "AsrSettings":
+    def from_env(cls) -> AsrSettings:
         return cls(
             model=os.environ.get("REELFORGE_ASR") or DEFAULT_ASR_MODEL,
             base_url=os.environ.get("REELFORGE_ASR_URL") or None,
@@ -367,7 +367,7 @@ class FeatureSettings:
         return out
 
     @classmethod
-    def from_env(cls) -> "FeatureSettings":
+    def from_env(cls) -> FeatureSettings:
         """Layered resolution: built-in defaults < user settings file < env."""
         user = load_user_settings()
 
@@ -432,7 +432,9 @@ class FeatureSettings:
             asr_backend=choice("asr_backend", "REELFORGE_ASR_BACKEND", "auto", ASR_BACKENDS),
             asr_quality=choice("asr_quality", "REELFORGE_ASR_QUALITY", "balanced", ASR_QUALITIES),
             subtitle_engine=choice("subtitle_engine", "REELFORGE_SUBTITLE_ENGINE", "ass", SUBTITLE_ENGINES),
-            alignment_precision=choice("alignment_precision", "REELFORGE_ALIGNMENT_PRECISION", "auto", ALIGNMENT_PRECISIONS),
+            alignment_precision=choice(
+                "alignment_precision", "REELFORGE_ALIGNMENT_PRECISION", "auto", ALIGNMENT_PRECISIONS
+            ),
             clean_audio=boolean("clean_audio", "REELFORGE_AUDIO_CLEAN"),
             diarize=boolean("diarize", "REELFORGE_DIARIZATION") or diar in {"1", "true", "yes", "on"},
             diarization_engine=text("diarization_engine", "REELFORGE_DIARIZATION_ENGINE", "whisperx").lower(),
@@ -460,9 +462,13 @@ class FeatureSettings:
             sched_encoder=optional_int("sched_encoder", "REELFORGE_SCHED_ENCODER", None),
             sched_io=optional_int("sched_io", "REELFORGE_SCHED_IO", None),
             sched_queue_limit=number("sched_queue_limit", 16, int, "REELFORGE_SCHED_QUEUE_LIMIT"),
-            sched_memory_ceiling_mb=number("sched_memory_ceiling_mb", 0, int, "REELFORGE_SCHED_MEMORY_CEILING_MB"),
+            sched_memory_ceiling_mb=number(
+                "sched_memory_ceiling_mb", 0, int, "REELFORGE_SCHED_MEMORY_CEILING_MB"
+            ),
             cache_max_bytes=optional_int("cache_max_bytes", "REELFORGE_CACHE_MAX_BYTES", 8 * (1 << 30)),
-            cache_free_floor_bytes=optional_int("cache_free_floor_bytes", "REELFORGE_CACHE_FREE_FLOOR_BYTES", 2 * (1 << 30)),
+            cache_free_floor_bytes=optional_int(
+                "cache_free_floor_bytes", "REELFORGE_CACHE_FREE_FLOOR_BYTES", 2 * (1 << 30)
+            ),
             cache_retention_days=optional_int("cache_retention_days", "REELFORGE_CACHE_RETENTION_DAYS", 30),
             editorial_review=bool_default("editorial_review", "REELFORGE_EDITORIAL_REVIEW", True),
             repair_enabled=boolean("repair_enabled", "REELFORGE_REPAIR"),

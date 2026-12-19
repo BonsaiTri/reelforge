@@ -13,7 +13,6 @@ deterministic validity for duplicate/out-of-bound model output.
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -189,7 +188,7 @@ def test_chunk_overlap_context_is_not_selectable(monkeypatch):
     second = chunks[1]
     assert second.context, "overlap context expected between consecutive chunks"
     # context lines all end at or before the chunk start (previous tail only)
-    for a, b, _text in second.context:
+    for _a, b, _text in second.context:
         assert b <= second.start + 1e-6
     # no selectable line duplicated between the two chunks: their timestamp
     # ranges are disjoint (text alone cannot prove it — synthetic words repeat)
@@ -213,7 +212,7 @@ def test_chunk_timestamp_ordering_and_stable_ids(monkeypatch):
     assert len(ids) == len(set(ids))
     for c in chunks:
         assert c.id == f"{c.index}-{c.start:.1f}-{c.end:.1f}"
-        for a, b, _text in c.lines:
+        for a, _b, _text in c.lines:
             assert c.start - 1e-6 <= a < c.end  # absolute ranges, rebased nowhere
 
 
@@ -502,7 +501,7 @@ def test_plan_block_cache_hit_skips_second_call(monkeypatch, tmp_path):
     p2 = ol.plan_block(llm, block, fmt, cache=cache)
     assert len(calls) == 1  # validated cache hit — provider not re-called
     assert p1.segments == p2.segments
-    p3 = ol.plan_block(llm, block, fmt, cache=None)  # no cache → fresh call
+    ol.plan_block(llm, block, fmt, cache=None)  # no cache → fresh call
     assert len(calls) == 2
 
 

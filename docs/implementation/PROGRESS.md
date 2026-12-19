@@ -860,3 +860,67 @@ could reach "approved" status.
   run) already prevents cross-run staleness.
 - Failed-repair-keeps-approved-artifact: covered by RF-15 wiring tests
   (validate-then-replace, `.prev` retention).
+
+## RF-17 — Maintainability, typed contracts and tooling — DONE (2026-12-19)
+
+Design: `docs/implementation/rf17-design.md`.
+
+**Problem**
+
+The codebase had no reproducible lint/type gates, duplicated LLM-client
+construction in both orchestration paths, an undocumented configuration
+surface (~62 env vars read by code, none in `.env.example`), and stale
+README claims ("Sub-millisecond captions", "boundaries must be exact")
+that overstate what alignment actually guarantees (~30 ms, recorded per
+word).
+
+**Changes**
+
+- `pyproject.toml`: `[tool.ruff]` line-length 110 / target py310, ruleset
+  E/F/W/I/UP/B (BLE001 ignored at boundaries); per-file ignores only for
+  web tests (E402 sys.path) and `server.py` (B008 FastAPI defaults). Old
+  engine-file E402 ignores removed — violations only ever existed in tests.
+  `[dependency-groups] dev` += `mypy>=2.5`; `[tool.mypy]` focused `files`
+  list (34 clean modules), `python_version = "3.10"`.
+- Lint cleanup: 288 violations → 0. 198 via `ruff --fix` (I001/UP/F401/
+  W292/E401), rest by hand: 79 E501 wraps, 13 B905 `zip(..., strict=)`
+  (strict=True only where same-scope lengths are guaranteed; strict=False
+  for sliding windows/cross-module pairs), 5 B904 `from None`/`from exc`,
+  B023 purity walk default-bind, B017 precise `PipelineError` in
+  test_bench, E731 lambda→def, F841/E741/B007 cleanups.
+- `engine/scheduler.py` typing: `memory_reader: Callable[[], int | None]`,
+  `gpu_probe: Callable[[], dict | None]` (were `object` → "object not
+  callable"); targeted ignore on unix-only `resource.getrusage`.
+- `pipeline._job_llm(settings, llm_url)` consolidates the identical
+  short-form/long-form LLM constructions; explicit `llm_url` still isolates
+  the job from the secondary endpoint (RF-11 semantics unchanged).
+- `.env.example`: documented cache retention (8 GiB / 2 GiB / 30 d defaults),
+  scheduler lanes (cpu=2 asr=1 align=1 llm=2 tts=1 render=1 encoder=2 io=4,
+  queue 16, ceiling 0), encoder modes + hw-fallback semantics, editorial
+  review/repair, LLM routing/failover/cloud-fallback, TTS, operational
+  knobs — each with default, precedence and failure behaviour.
+- README stale claims corrected: "Sub-millisecond captions" → "Tight
+  word-level captions"; "boundaries must be exact" → "tighter than the
+  native estimate". Offline/endpoint/dependency claims audited — remaining
+  ones already honest.
+- `tests/unit/test_imports.py` CLI line budget 320→360 (cli.py grew to 335
+  non-blank lines purely from E501 help-string wrapping; bodies still in
+  commands.py).
+- CI: "Lint (ruff)" + "Type check (mypy, focused modules)" steps added
+  before unit tests on all three matrix OSes.
+
+**Evidence**
+
+- `uv run ruff check reelforge tests` → All checks passed.
+- `uv run mypy` → Success: no issues found in 34 source files.
+- `uv run pytest -q` → **934 passed, 3 skipped** (85.8 s) after every step.
+- Repo-wide mypy baseline recorded (107 errors / 21 files, concentrated in
+  dynamic-boundary modules) as the future widening punch list.
+
+**Not covered (recorded, not silently dropped)**
+
+- Repo-wide mypy clean and `--check-untyped-defs`: deferred — focused scope
+  is the spec's "focused coverage first"; punch list in rf17-design.md.
+- New API-payload contract tests beyond the existing per-task inventory
+  (manifest RF-06, QA report RF-16, cache RF-03, CLI surface): none added;
+  revisit at the RF-20 release gate.

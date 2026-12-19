@@ -72,7 +72,7 @@ def _run(argv: list[str], timeout: float = 120.0) -> dict:
         text=True,
         timeout=timeout,
     )
-    line = next((l for l in proc.stdout.splitlines() if l.startswith("RESULT ")), None)
+    line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("RESULT ")), None)
     assert line is not None, f"no RESULT line\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
     return json.loads(line[len("RESULT "):])
 
@@ -114,12 +114,13 @@ def test_import_reelforge_package_is_lazy():
         "import json, sys; "
         "base = set(sys.modules); "
         f"from reelforge.engine import {mods}; "
-        f"heavy = [m for m in {HEAVY!r} if m in sys.modules and m not in base and m not in ('numpy', 'PIL')]; "
+        f"heavy = [m for m in {HEAVY!r} if m in sys.modules and m not in base "
+        f"and m not in ('numpy', 'PIL')]; "
         "print('RESULT ' + json.dumps(heavy))"
     )
     proc = subprocess.run([sys.executable, "-c", script], cwd=str(ROOT),
                           capture_output=True, text=True, timeout=120)
-    line = next(l for l in proc.stdout.splitlines() if l.startswith("RESULT "))
+    line = next(ln for ln in proc.stdout.splitlines() if ln.startswith("RESULT "))
     assert json.loads(line[7:]) == []
 
 
@@ -142,12 +143,13 @@ def test_engine_modules_import_without_optional_stacks():
         "import json, sys; "
         "base = set(sys.modules); "
         f"from reelforge.engine import {mods}; "
-        f"heavy = [m for m in {HEAVY!r} if m in sys.modules and m not in base and m not in ('numpy', 'PIL')]; "
+        f"heavy = [m for m in {HEAVY!r} if m in sys.modules and m not in base "
+        f"and m not in ('numpy', 'PIL')]; "
         "print('RESULT ' + json.dumps(heavy))"
     )
     proc = subprocess.run([sys.executable, "-c", script], cwd=str(ROOT),
                           capture_output=True, text=True, timeout=180)
-    line = next(l for l in proc.stdout.splitlines() if l.startswith("RESULT "))
+    line = next(ln for ln in proc.stdout.splitlines() if ln.startswith("RESULT "))
     assert json.loads(line[7:]) == [], proc.stdout + proc.stderr
 
 
@@ -155,13 +157,14 @@ def test_cli_is_under_the_line_budget():
     """CLI stays a thin dispatcher.
 
     Rev-18 Phase B gate was < 250 lines; raised to 300 when the `qa` gate
-    subcommand landed, then to 320 when RF-10 added the `bench` subcommand
-    (honest feature growth — bodies still live in reelforge.commands, not
-    in the parser layer).
+    subcommand landed, then to 320 when RF-10 added the `bench` subcommand,
+    then to 360 when RF-17 enforced E501 (line-length 110) and wrapped long
+    help strings across lines — honest growth; bodies still live in
+    reelforge.commands, not in the parser layer.
     """
     cli = ROOT / "reelforge" / "cli.py"
-    lines = [l for l in cli.read_text(encoding="utf-8").splitlines() if l.strip()]
-    assert len(lines) < 320, f"cli.py has {len(lines)} non-blank lines"
+    lines = [ln for ln in cli.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(lines) < 360, f"cli.py has {len(lines)} non-blank lines"
 
 
 @pytest.mark.parametrize(

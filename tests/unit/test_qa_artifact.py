@@ -233,10 +233,10 @@ def test_strict_duration_miss_fails_despite_decode_pass(monkeypatch):
 
 
 def test_unwanted_black_fails_expected_transition_exempt(monkeypatch):
-    _black_sh = (
-        lambda cmd, **kw: _proc(
+    def _black_sh(cmd, **kw):
+        return _proc(
             stderr="[blackdetect @ 0x1] black_start:4.960000 black_end:5.040000 "
-                   "d:0.080000 pix_th:0.100000\n"))
+                   "d:0.080000 pix_th:0.100000\n")
     _install(monkeypatch)
     monkeypatch.setattr(qa_mod, "_sh", _black_sh)
     result = qa_mod.run_qa(Path("out.mp4"), edl=_edl())

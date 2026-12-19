@@ -18,7 +18,8 @@ from reelforge.engine import reframe as rf
 
 # --- geometry -------------------------------------------------------------
 def test_window_keeps_target_aspect_and_fits_source():
-    for src, out in (((1920, 1080), (1080, 1920)), ((1920, 1080), (1080, 1080)), ((1080, 1920), (1920, 1080))):
+    for src, out in (((1920, 1080), (1080, 1920)), ((1920, 1080), (1080, 1080)),
+                     ((1080, 1920), (1920, 1080))):
         w, h = rf.window_size(src[0], src[1], out[0], out[1])
         assert w <= src[0] and h <= src[1], (src, out, w, h)
         assert math.isclose(w / h, out[0] / out[1], rel_tol=0.01), (src, out, w, h)

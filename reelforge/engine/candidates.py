@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 
@@ -55,7 +54,8 @@ def _text_in(transcript: Transcript, start: float, end: float) -> str:
     return " ".join(w.text for w in transcript.words if start <= w.start < end)
 
 
-def _windows(scenes: list[tuple[float, float]], duration: float, min_len: float, max_len: float) -> list[tuple[float, float]]:
+def _windows(scenes: list[tuple[float, float]], duration: float, min_len: float,
+             max_len: float) -> list[tuple[float, float]]:
     """Scene-aligned windows, plus a sliding grid so long scenes still get sampled."""
     out: dict[tuple[int, int], tuple[float, float]] = {}
 
@@ -96,9 +96,9 @@ def _transcript_digest(transcript: Transcript) -> str:
     (and the `text` / `speech` features computed from them) are not.
     """
     h = hashlib.sha256()
-    h.update(f"{transcript.language}|{transcript.model}|{transcript.backend}".encode("utf-8"))
+    h.update(f"{transcript.language}|{transcript.model}|{transcript.backend}".encode())
     for w in transcript.words:
-        h.update(f"{w.text}|{w.start:.3f}|{w.end:.3f}|{w.provenance}\0".encode("utf-8"))
+        h.update(f"{w.text}|{w.start:.3f}|{w.end:.3f}|{w.provenance}\0".encode())
     return h.hexdigest()[:16]
 
 
@@ -151,7 +151,7 @@ def build(
 
     for key in {k for row in rows for k in row["features"]}:
         zs = _z([row["features"][key] for row in rows])
-        for row, z in zip(rows, zs):
+        for row, z in zip(rows, zs, strict=True):
             row["features"][f"z_{key}"] = round(z, 3)
 
     for row in rows:

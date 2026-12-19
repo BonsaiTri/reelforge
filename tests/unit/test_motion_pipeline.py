@@ -1,6 +1,5 @@
 """Tests for pipeline.run_motion (RF-04)."""
 import json
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -50,7 +49,8 @@ def test_dry_run_skips_tts_prereq_render_mux_qa(tmp_path):
     ("http://custom:8080", "http://custom:8080", None),
     (None, "http://primary:8080", "http://secondary:8080"),
 ])
-def test_explicit_llm_url_precedence(tmp_path, monkeypatch, explicit_url, expected_primary, expected_secondary):
+def test_explicit_llm_url_precedence(tmp_path, monkeypatch, explicit_url,
+                                     expected_primary, expected_secondary):
     from reelforge.pipeline import run_motion
     monkeypatch.setenv("REELFORGE_LLM_STREAM", "1")
     monkeypatch.setenv("REELFORGE_LLM_URL", "http://primary:8080")
@@ -72,7 +72,7 @@ def test_explicit_llm_url_precedence(tmp_path, monkeypatch, explicit_url, expect
 
 
 def test_prerequisites_false_raises_no_tts(tmp_path):
-    from reelforge.pipeline import run_motion, PipelineError
+    from reelforge.pipeline import PipelineError, run_motion
     with patch("reelforge.pipeline.motion.prerequisites", return_value=(False, "no-node")), \
          patch("reelforge.pipeline.motion.generate_script", return_value=_script()), \
          patch("reelforge.pipeline.tts_mod.TTS") as tts_cls:

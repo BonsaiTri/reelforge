@@ -1,6 +1,7 @@
 """Privacy: credential-bearing URLs rejected; snapshot omits URL keys."""
 import pytest
 from fastapi.testclient import TestClient
+
 from reelforge.web.server import WebJob, create_app
 
 _SENTINEL = "sentinel:secret"

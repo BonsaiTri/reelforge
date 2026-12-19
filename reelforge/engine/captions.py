@@ -59,7 +59,7 @@ class Style:
     karaoke: bool = True
 
     @classmethod
-    def load(cls, name: str | Path | None = None, *, default: str = "shorts-punchy") -> "Style":
+    def load(cls, name: str | Path | None = None, *, default: str = "shorts-punchy") -> Style:
         """Load a preset by file path, or by name from the bundled presets."""
         p = Path(str(name or default)).expanduser()
         if not p.is_file():
@@ -396,26 +396,12 @@ def to_ass(
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
         "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        "Style: {name},{font},{size},{primary},{secondary},{outline_c},{back_c},"
-        "{bold},{italic},0,0,100,100,0,0,{bs},{outline},{shadow},{align},"
-        "{ml},{mr},{mv},1".format(
-            name=style.name,
-            font=style.font,
-            size=lay.font_size,
-            primary=_ass_color(style.primary, 0x00),
-            secondary=_ass_color(style.secondary, style.secondary_alpha),
-            outline_c=_ass_color(style.outline_color, 0x00),
-            back_c=_ass_color(style.back_color, style.back_alpha),
-            bold=-1 if style.bold else 0,
-            italic=-1 if style.italic else 0,
-            bs=style.border_style,
-            outline=lay.outline,
-            shadow=lay.shadow,
-            align=style.alignment,
-            ml=lay.margin_h,
-            mr=lay.margin_h,
-            mv=lay.margin_v,
-        ),
+        f"Style: {style.name},{style.font},{lay.font_size},"
+        f"{_ass_color(style.primary, 0x00)},{_ass_color(style.secondary, style.secondary_alpha)},"
+        f"{_ass_color(style.outline_color, 0x00)},{_ass_color(style.back_color, style.back_alpha)},"
+        f"{-1 if style.bold else 0},{-1 if style.italic else 0},0,0,100,100,0,0,"
+        f"{style.border_style},{lay.outline},{lay.shadow},{style.alignment},"
+        f"{lay.margin_h},{lay.margin_h},{lay.margin_v},1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",

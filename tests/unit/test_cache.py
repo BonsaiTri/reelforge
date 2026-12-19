@@ -14,14 +14,13 @@ import time
 from pathlib import Path
 
 import pytest
-
 from conftest import write_wav
 
 from reelforge.engine.cache import (
     CACHE_SCHEMA_VERSION,
+    ENGINE_VERSION,
     Cache,
     CacheError,
-    ENGINE_VERSION,
     hash_config,
     make_key,
     stat_fingerprint,
@@ -92,7 +91,7 @@ def test_key_changes_with_every_input_class(tmp_path):
     keys = {make_key(**base)}
     for label, kw in variants.items():
         k = make_key(**kw)
-        assert k not in keys, f"{name} change did not change the key: {k}"
+        assert k not in keys, f"{label} change did not change the key: {k}"
         keys.add(k)
 
 
@@ -424,7 +423,7 @@ def test_unlink_retry_rides_out_transient_open_handle(tmp_path):
 
     target = tmp_path / "stage.lock"
     target.write_text("4242\n", encoding="utf-8")
-    handle = open(target, "r")  # transient reader, like a polling waiter
+    handle = open(target)  # transient reader, like a polling waiter
     done = threading.Event()
 
     def release() -> None:

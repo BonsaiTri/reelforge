@@ -67,7 +67,6 @@ class FakeFFmpeg:
 
     def __call__(self, args, **kwargs):
         out = Path(args[-1])
-        joined_args = " ".join(str(a) for a in args)
 
         # loudnorm analysis pass: "-f null -", output on stdout
         if args[-1] == "-" or ("-f" in args and "null" in args):
@@ -96,7 +95,7 @@ class FakeFFmpeg:
             # The join's bytes must reflect part ORDER, so a reorder rebuilds
             # the join digest (and therefore the final pass) in the fake too.
             extra = {"parts": [str(p) + ":" + str(m["duration"])
-                               for p, m in zip(parts, metas)]}
+                               for p, m in zip(parts, metas, strict=False)]}
             if "-c" in args and args[args.index("-c") + 1] == "copy":
                 self.calls["concat"] += 1
                 kind = "copy"

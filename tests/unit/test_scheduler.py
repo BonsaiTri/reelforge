@@ -82,7 +82,7 @@ def test_lane_limit_serializes_heavy_class():
 def test_every_resource_class_has_a_bounded_lane():
     sched = Scheduler()
     assert set(sched.lanes) == set(RESOURCE_CLASSES)
-    for name, lane in sched.lanes.items():
+    for _name, lane in sched.lanes.items():
         assert lane.limit >= 1
         assert lane.queue_limit >= 1
 

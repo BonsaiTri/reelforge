@@ -19,13 +19,13 @@ import os
 import re
 import wave
 from dataclasses import replace
-
-import numpy as np
 from pathlib import Path
 
+import numpy as np
+
 from .. import config as _config
-from .cache import Cache, CacheError
 from ..logging import get_logger
+from .cache import Cache
 from .interfaces import TranscribeBackend, Transcript, Word
 
 # Re-exported for backward compatibility with old `from .transcribe import Word`.
@@ -238,7 +238,7 @@ class MLXTranscriber:
 # --------------------------------------------------------------------------
 # Voxtral backend (Transformers) — default
 # --------------------------------------------------------------------------
-def _read_audio(path: Path) -> "tuple":  # (samples: np.ndarray int16, samplerate: int)
+def _read_audio(path: Path) -> tuple:  # (samples: np.ndarray int16, samplerate: int)
     """Read 16 kHz mono audio via soundfile, falling back to the stdlib wave
     module (pipeline audio is always 16 kHz mono PCM). Returns a numpy array
     - a Python list of ~25M ints is about a gigabyte of garbage for 26
@@ -290,7 +290,8 @@ def _parse_voxtral_text(text: str, duration: float) -> list[Word]:
         if not word:
             continue
         if pending is not None:
-            raw.append(Word(word, pending, min(pending + 0.4, max(pending + 0.02, duration)), 1.0, "measured"))
+            raw.append(Word(word, pending, min(pending + 0.4, max(pending + 0.02, duration)),
+                            1.0, "measured"))
             pending = None
         else:
             raw.append(Word(word, 0.0, 0.0, 1.0, "estimated"))
@@ -302,7 +303,8 @@ def _parse_voxtral_text(text: str, duration: float) -> list[Word]:
             return []
         n = len(raw)
         step = duration / n
-        return [replace(w, start=i * step, end=(i + 1) * step, provenance="distributed") for i, w in enumerate(raw)]
+        return [replace(w, start=i * step, end=(i + 1) * step, provenance="distributed")
+                for i, w in enumerate(raw)]
 
     # Anchor measured words; interpolate unanchored ones between anchors.
     anchors = sorted(measured, key=lambda w: w.start)
@@ -312,7 +314,8 @@ def _parse_voxtral_text(text: str, duration: float) -> list[Word]:
     for w in raw:
         if w.provenance == "measured":
             if ai < len(anchors) and anchors[ai].text == w.text and abs(anchors[ai].start - w.start) < 1e-6:
-                out.append(replace(w, start=max(w.start, prev_end), end=max(w.end, max(w.start, prev_end) + 0.02)))
+                out.append(replace(w, start=max(w.start, prev_end),
+                                   end=max(w.end, max(w.start, prev_end) + 0.02)))
                 prev_end = max(prev_end, out[-1].end)
                 ai += 1
                 continue
@@ -332,7 +335,7 @@ def _parse_voxtral_text(text: str, duration: float) -> list[Word]:
 _VOXTRAL_WINDOW_SECONDS = 60.0
 
 
-def _voxtral_windows(audio: "np.ndarray", rate: int):
+def _voxtral_windows(audio: np.ndarray, rate: int):
     """(offset_seconds, window) pairs, at most _VOXTRAL_WINDOW_SECONDS each;
     short audio is a single window."""
     step = int(_VOXTRAL_WINDOW_SECONDS * rate)
@@ -370,7 +373,7 @@ class VoxtralTranscriber:
         self._processor = None
 
     # -- quality profiles ---------------------------------------------------
-    def resolved_dtype(self) -> "str":
+    def resolved_dtype(self) -> str:
         """`fast` runs fp16/bf16 on an accelerator, `balanced` runs quantized
         int8 on CPU, `high` keeps float32 for maximum decoding fidelity."""
         if self.dtype:
@@ -388,7 +391,7 @@ class VoxtralTranscriber:
         if self._model is not None:
             return
         log = self.log
-        log(f"Backend: Transformers (Voxtral)")
+        log("Backend: Transformers (Voxtral)")
         log(f"Model: {self.model_id}")
 
         if self.base_url:
@@ -410,7 +413,9 @@ class VoxtralTranscriber:
             try:
                 from transformers import VoxtralRealtimeForConditionalGeneration
             except ImportError:
-                from transformers import AutoModelForImageTextToText as VoxtralRealtimeForConditionalGeneration
+                from transformers import (
+                    AutoModelForImageTextToText as VoxtralRealtimeForConditionalGeneration,
+                )
         except ImportError as exc:
             raise TranscribeError(
                 "transformers is not installed. Install the ASR stack with:\n"
@@ -481,14 +486,13 @@ class VoxtralTranscriber:
 
     def _device_of(self) -> str:
         try:
-            import torch
 
             return str(next(self._model.parameters()).device)
         except Exception:
             return "cpu"
 
     # -- windowed generation ------------------------------------------------
-    def _generate_window(self, window: "np.ndarray", rate: int, offset: float) -> list[Word]:
+    def _generate_window(self, window: np.ndarray, rate: int, offset: float) -> list[Word]:
         """Transcribe one audio window and shift its words to absolute time."""
         import torch
 
@@ -513,7 +517,6 @@ class VoxtralTranscriber:
         self._ensure_loaded()
         log = self.log
         log("Transcription started.")
-        import torch
 
         samples, rate = _read_audio(audio_path)
         dur = audio_seconds(audio_path) or (len(samples) / max(1, rate))
@@ -734,7 +737,8 @@ def _normalise_faster_whisper(segs: list, info) -> tuple[list[Word], list[dict]]
     for seg in segs:
         segments.append({"start": seg.start, "end": seg.end, "text": seg.text})
         for w in getattr(seg, "words", None) or []:
-            words.append(Word(w.word.strip(), float(w.start), float(w.end), float(getattr(w, "probability", 1.0))))
+            words.append(Word(w.word.strip(), float(w.start), float(w.end),
+                              float(getattr(w, "probability", 1.0))))
     return repair_words(words), segments
 
 
@@ -779,7 +783,7 @@ def transcribe_stage(
     align: bool = False,
     aligner=None,
     log=None,
-    audio_path: "str | Path | None" = None,
+    audio_path: str | Path | None = None,
 ) -> Transcript:
     """Pipeline entry: normalization + cached transcription (+ alignment).
 
@@ -853,10 +857,10 @@ def transcribe(
     language: str | None = None,
     backend: TranscribeBackend | None = None,
 ) -> Transcript:
-    log = get_logger("transcribe")
     d = cache.dir_for(
         "transcribe",
-        {"src": cache.digest_file(audio), "model": model, "language": language, "backend": (backend or make_backend(model)).name, "v": 2},
+        {"src": cache.digest_file(audio), "model": model, "language": language,
+         "backend": (backend or make_backend(model)).name, "v": 2},
     )
     out = d / "transcript.json"
     if cache.stage_complete(d, {"transcript.json": out}, min_bytes={"transcript.json": 20}):

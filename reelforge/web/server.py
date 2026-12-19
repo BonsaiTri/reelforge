@@ -25,6 +25,7 @@ import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
@@ -101,8 +102,10 @@ class WebJob:
                 "elapsed": round(self.elapsed, 1),
                 "llm_endpoint": self.llm_endpoint,
                 "args": {
-                    **{k: v for k, v in self.args.items() if k not in ("work_dir", "llm_url", "tts_url", "script_text")},
-                    **({"script_input": bool(self.args.get("script_text"))} if self.args.get("kind") == "motion" else {}),
+                    **{k: v for k, v in self.args.items()
+                       if k not in ("work_dir", "llm_url", "tts_url", "script_text")},
+                    **({"script_input": bool(self.args.get("script_text"))}
+                       if self.args.get("kind") == "motion" else {}),
                 },
                 # A dry run completes with an EDL and no media; the UI must not
                 # offer a video that will 404.
@@ -345,7 +348,7 @@ def _validate_form(
         try:
             v = float(raw)
         except ValueError:
-            raise HTTPException(400, f"{name} must be a number")
+            raise HTTPException(400, f"{name} must be a number") from None
         if not (lo < v <= hi if name != "crf" else 0 <= v <= hi):
             raise HTTPException(400, f"{name} out of range")
     # Enum-typed fields: reject unknown values here with a 400 instead of
@@ -442,7 +445,7 @@ def _adopt_from_manifest(job: WebJob) -> None:
                     job.output = out_path
 
 
-def _worker(job: WebJob, registry: "JobRegistry") -> None:
+def _worker(job: WebJob, registry: JobRegistry) -> None:
     _tls.job = job
     try:
         with job.lock:
@@ -519,7 +522,7 @@ def _worker(job: WebJob, registry: "JobRegistry") -> None:
         registry.prune()
 
 
-def _worker_resume(job: WebJob, registry: "JobRegistry", job_dir: Path) -> None:
+def _worker_resume(job: WebJob, registry: JobRegistry, job_dir: Path) -> None:
     """Re-run an explicitly resumed job from its existing job directory (RF-06).
 
     The pipeline reuses valid upstream stages through the engine cache; only
@@ -840,14 +843,16 @@ def create_app(
                             fh.close()
                             dest.unlink(missing_ok=True)
                             shutil.rmtree(job_dir, ignore_errors=True)
-                            raise HTTPException(413, f"voice-over upload exceeds {limit // (1024 * 1024)} MB limit")
+                            raise HTTPException(
+                                413, f"voice-over upload exceeds {limit // (1024 * 1024)} MB limit"
+                            )
                         fh.write(chunk)
         except HTTPException:
             shutil.rmtree(job_dir, ignore_errors=True)
             raise
         except Exception as exc:  # noqa: BLE001
             shutil.rmtree(job_dir, ignore_errors=True)
-            raise HTTPException(400, f"could not store upload: {exc}")
+            raise HTTPException(400, f"could not store upload: {exc}") from exc
 
         # Always mp4: ffmpeg picks the muxer from the extension, and h264+aac
         # in a .webm/.avi/.mpg container is a hard failure, not a preference.
@@ -917,7 +922,10 @@ def create_app(
             voice_backend = voice_backend.strip().lower() or None
         _VOICE_BACKENDS = ("auto", "windows", "ming", "ming-local")
         if voice_backend and voice_backend not in _VOICE_BACKENDS:
-            raise HTTPException(400, f"invalid voice_backend: {voice_backend!r} (expected one of {', '.join(_VOICE_BACKENDS)})")
+            raise HTTPException(
+                400, f"invalid voice_backend: {voice_backend!r} "
+                     f"(expected one of {', '.join(_VOICE_BACKENDS)})"
+            )
         if script_text is not None:
             if prompt and prompt.strip():
                 raise HTTPException(400, "provide either prompt or script_text, not both")
@@ -948,7 +956,8 @@ def create_app(
         try:
             target_s = float(target) if target is not None else 30.0
         except ValueError:
-            raise HTTPException(400, f"target must be a number of seconds, got {target!r}")
+            raise HTTPException(400,
+                                 f"target must be a number of seconds, got {target!r}") from None
         if not 5 <= target_s <= 180:
             raise HTTPException(400, "target must be between 5 and 180 seconds")
         style = (style or "").strip() or None
@@ -996,7 +1005,8 @@ def create_app(
                 raise
             except Exception as exc:  # noqa: BLE001 - cleanup + friendly error
                 shutil.rmtree(job_dir, ignore_errors=True)
-                raise HTTPException(400, f"could not store voice reference: {exc}")
+                raise HTTPException(400,
+                                    f"could not store voice reference: {exc}") from exc
 
         job = WebJob(
             id=job_id,

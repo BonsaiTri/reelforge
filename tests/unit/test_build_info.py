@@ -1,9 +1,9 @@
 import json
 import sys
-from pathlib import Path
 from unittest.mock import patch
-from reelforge.build_info import get_build_info
+
 from reelforge import __version__
+from reelforge.build_info import get_build_info
 
 
 def _write(tmp_path, data):

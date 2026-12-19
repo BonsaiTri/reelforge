@@ -1,7 +1,9 @@
 """Explicit endpoint isolation and safe error handling."""
 from concurrent.futures import ThreadPoolExecutor
+
 import pytest
-from reelforge.engine.llm import LLM, Provider, LLMError
+
+from reelforge.engine.llm import LLM, LLMError, Provider
 
 
 def test_concurrent_chat_isolation(monkeypatch):

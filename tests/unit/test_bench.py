@@ -19,8 +19,8 @@ from reelforge.bench import (
     BenchError,
     BenchLLM,
     BenchTranscriber,
-    _SilentTTS,
     _numeric_metrics,
+    _SilentTTS,
     aggregate,
     machine_report,
     write_results,
@@ -67,8 +67,10 @@ def test_llm_stub_with_target_sums_to_exactly_the_target():
 
 
 def test_llm_fail_first_raises_then_succeeds():
+    from reelforge.pipeline import PipelineError
+
     llm = BenchLLM(60.0, fail_first=1)
-    with pytest.raises(Exception):
+    with pytest.raises(PipelineError):
         llm.complete("first")
     obj = json.loads(llm.complete("second"))
     assert obj["clips"]

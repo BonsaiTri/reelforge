@@ -131,7 +131,8 @@ def _normalize_script(obj) -> MotionScript:
         raise ValueError(f"title must be 3-90 chars, got {len(title)}")
     raw_scenes = obj.get("scenes")
     if not isinstance(raw_scenes, list) or not (3 <= len(raw_scenes) <= 12):
-        raise ValueError(f"scenes must be a list of 3-12 entries, got {len(raw_scenes) if isinstance(raw_scenes, list) else type(raw_scenes).__name__}")
+        got = len(raw_scenes) if isinstance(raw_scenes, list) else type(raw_scenes).__name__
+        raise ValueError(f"scenes must be a list of 3-12 entries, got {got}")
     scenes: list[MotionScene] = []
     for i, sc in enumerate(raw_scenes):
         if not isinstance(sc, dict):
@@ -157,7 +158,8 @@ _SCRIPT_SYSTEM = (
     "simple geometric motion). "
     "Return ONLY a JSON object with exactly this shape:\n"
     '{"title": "short punchy film title (5-12 words)",\n'
-    ' "scenes": [{"text": "one narration sentence for this scene (brief phrase or sentence fitting the narration budget)",\n'
+    ' "scenes": [{"text": "one narration sentence for this scene '
+    '           (brief phrase or sentence fitting the narration budget)",\n'
     '             "visual": "the on-screen headline for this scene (2-6 words)",\n'
     '             "kind": "title" | "beat" | "outro"}]}\n'
     "Rules: the first scene has kind \"title\" (its visual is the film title), "
@@ -177,7 +179,8 @@ def generate_script(prompt: str, llm, target_seconds: float = 30.0) -> MotionScr
     user = (
         f"Prompt: {prompt.strip()}\n"
         f"Target length: about {target_seconds:.0f} seconds, so use exactly {n} scenes. "
-        f"Aim for a total narration of roughly {char_budget} characters across all scenes excluding scene holds. "
+        f"Aim for a total narration of roughly {char_budget} characters across all scenes "
+        f"excluding scene holds. "
         f"For clips under ten seconds use only a short phrase for each scene."
     )
     obj = llm.json(
@@ -244,7 +247,10 @@ def _speakable_lines(text: str) -> list[str]:
         if line.startswith("$ "):
             continue
         first = line.split(None, 1)[0].lower()
-        if first in _commands or (first.startswith("sudo") and len(line.split()) > 1 and line.split()[1].lower() in _commands):
+        if first in _commands or (
+            first.startswith("sudo") and len(line.split()) > 1
+            and line.split()[1].lower() in _commands
+        ):
             continue
         if _re.fullmatch(r"--?[a-zA-Z][\w-]*(\s+\S+)?", line):
             continue
@@ -361,9 +367,15 @@ def _scene_background(i: int, accent: str) -> str:
     line = _hex_rgba(a, 0.10)
     which = i % 4
     if which == 0:  # corner glow
-        return f"radial-gradient(62% 52% at 26% 20%, {glow} 0%, transparent 62%), radial-gradient(40% 34% at 82% 88%, {_hex_rgba(a, 0.14)} 0%, transparent 60%)"
+        return (
+            f"radial-gradient(62% 52% at 26% 20%, {glow} 0%, transparent 62%), "
+            f"radial-gradient(40% 34% at 82% 88%, {_hex_rgba(a, 0.14)} 0%, transparent 60%)"
+        )
     if which == 1:  # diagonal slab
-        return f"linear-gradient(115deg, transparent 40%, {slab} 40%, {slab} 58%, transparent 58%), radial-gradient(50% 44% at 74% 30%, {_hex_rgba(a, 0.16)} 0%, transparent 62%)"
+        return (
+            f"linear-gradient(115deg, transparent 40%, {slab} 40%, {slab} 58%, transparent 58%), "
+            f"radial-gradient(50% 44% at 74% 30%, {_hex_rgba(a, 0.16)} 0%, transparent 62%)"
+        )
     if which == 2:  # grid + center glow
         return (
             f"repeating-linear-gradient(0deg, {line} 0 2px, transparent 2px 96px), "
@@ -403,7 +415,7 @@ def composition_html(
 
     scene_blocks: list[str] = []
     tl_lines: list[str] = []
-    for i, (scene, start) in enumerate(zip(script.scenes, offsets)):
+    for i, (scene, start) in enumerate(zip(script.scenes, offsets, strict=False)):
         dur = scene.duration
         accent = pal["accents"][i % len(pal["accents"])]
         kind = scene.kind
@@ -415,9 +427,11 @@ def composition_html(
             f'  tl.fromTo("#s{i} .scene-bg", {{ scale: 1.06 }}, '
             f'{{ scale: 1, duration: {dur:.3f}, ease: "none" }}, {t0:.3f});\n'
             f'  tl.fromTo("#s{i} .kicker", {{ opacity: 0, y: 18, letterSpacing: "0.55em" }}, '
-            f'{{ opacity: 1, y: 0, letterSpacing: "0.30em", duration: 0.5, ease: "power3.out" }}, {t0 + 0.05:.3f});\n'
+            f'{{ opacity: 1, y: 0, letterSpacing: "0.30em", duration: 0.5, '
+            f'ease: "power3.out" }}, {t0 + 0.05:.3f});\n'
             f'  tl.fromTo("#s{i} .headline", {{ opacity: 0, y: 46, filter: "blur(14px)" }}, '
-            f'{{ opacity: 1, y: 0, filter: "blur(0px)", duration: 0.65, ease: "power4.out" }}, {t0 + 0.12:.3f});\n'
+            f'{{ opacity: 1, y: 0, filter: "blur(0px)", duration: 0.65, '
+            f'ease: "power4.out" }}, {t0 + 0.12:.3f});\n'
             f'  tl.fromTo("#s{i} .sub", {{ opacity: 0, y: 22 }}, '
             f'{{ opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }}, {t0 + 0.30:.3f});\n'
         )
@@ -428,9 +442,13 @@ def composition_html(
             )
         if kind == "outro":
             tl += (
-                f'  tl.to("#s{i} .headline", {{ y: -26, duration: {max(dur - 0.6, 1.0):.3f}, ease: "power1.in" }}, {t0 + 0.4:.3f});\n'
+                f'  tl.to("#s{i} .headline", {{ y: -26, duration: {max(dur - 0.6, 1.0):.3f}, '
+                f'ease: "power1.in" }}, {t0 + 0.4:.3f});\n'
             )
-        tl += f'  tl.to("#s{i}", {{ opacity: 0, duration: 0.25, ease: "power1.in" }}, {max(t0 + dur - 0.25, t0 + 0.05):.3f});\n'
+        tl += (
+            f'  tl.to("#s{i}", {{ opacity: 0, duration: 0.25, ease: "power1.in" }}, '
+            f'{max(t0 + dur - 0.25, t0 + 0.05):.3f});\n'
+        )
         tl_lines.append(tl)
         scene_blocks.append(
             f'    <section id="s{i}" class="scene clip" '

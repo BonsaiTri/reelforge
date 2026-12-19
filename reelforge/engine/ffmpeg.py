@@ -17,7 +17,7 @@ import shutil
 import subprocess
 import sys
 import time
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 # Keg-only builds we prefer over whatever is on PATH (in order).
@@ -112,12 +112,12 @@ def _find(name: str) -> str:
     return found
 
 
-@lru_cache(maxsize=None)
+@cache
 def ffmpeg_bin() -> str:
     return _find("ffmpeg")
 
 
-@lru_cache(maxsize=None)
+@cache
 def ffprobe_bin() -> str:
     return _find("ffprobe")
 
@@ -128,7 +128,7 @@ DEFAULT_TIMEOUT = 3600.0
 PROBE_TIMEOUT = 60.0
 
 
-@lru_cache(maxsize=None)
+@cache
 def filters() -> frozenset[str]:
     try:
         proc = subprocess.run(
@@ -158,7 +158,7 @@ def has_filter(name: str) -> bool:
     return name in filters()
 
 
-def _terminate(proc: "subprocess.Popen[str]") -> None:
+def _terminate(proc: subprocess.Popen[str]) -> None:
     """Bounded cleanup of exactly the child we started (spec RF-06).
 
     Never kills by process name and never touches other jobs: only this

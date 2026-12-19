@@ -8,13 +8,12 @@ trimming content.
 
 from __future__ import annotations
 
-import math
 from types import SimpleNamespace
 
 import pytest
 
-from reelforge import edl as edl_mod
 from reelforge import duration as dur
+from reelforge import edl as edl_mod
 from reelforge.edl import Clip, Edl, Section
 
 
@@ -156,7 +155,7 @@ def test_output_preserves_order_bounds_and_disjointness():
     assert fit.ok
     clips = fit.edl.clips
     assert len(clips) == 2
-    for a, b in zip(clips, clips[1:]):
+    for a, b in zip(clips, clips[1:], strict=False):
         assert a.end <= b.start  # ordering + disjoint
     for c in clips:
         assert 0.0 <= c.start < c.end <= 100.0

@@ -44,8 +44,8 @@ import os
 import shutil
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Iterator
 
 _MEMO_NAME = ".digests.json"
 
@@ -91,7 +91,7 @@ def stat_fingerprint(path: str | Path) -> str:
     """sha256(filepath + size + mtime_ns) — no file read."""
     p = Path(path).expanduser().resolve()
     st = p.stat()
-    return hashlib.sha256(f"{p}\0{st.st_size}\0{st.st_mtime_ns}".encode("utf-8")).hexdigest()
+    return hashlib.sha256(f"{p}\0{st.st_size}\0{st.st_mtime_ns}".encode()).hexdigest()
 
 
 def hash_config(params: dict | None) -> str:
@@ -169,7 +169,7 @@ class Cache:
                 self._memo = {}
 
     @classmethod
-    def default(cls) -> "Cache":
+    def default(cls) -> Cache:
         env = os.environ.get("REELFORGE_WORK")
         root = Path(env) if env else Path.cwd() / "work"
         # RF-09: apply the owner's retention policy (settings file / env).
@@ -284,7 +284,8 @@ class Cache:
         d.mkdir(parents=True, exist_ok=True)
         meta = d / "params.json"
         if not meta.exists():
-            meta.write_text(json.dumps({"stage": stage, "params": params}, indent=2, sort_keys=True, default=str))
+            meta.write_text(json.dumps({"stage": stage, "params": params}, indent=2,
+                                       sort_keys=True, default=str))
         return d
 
     # -- atomic writes ----------------------------------------------------
@@ -401,7 +402,7 @@ class Cache:
         blob = json.dumps(params, sort_keys=True, default=str)
         return hashlib.sha256(blob.encode()).hexdigest()
 
-    def lock(self, name: str, *, timeout: float = 60.0, poll: float = 0.05) -> "_Lock":
+    def lock(self, name: str, *, timeout: float = 60.0, poll: float = 0.05) -> _Lock:
         """Per-key advisory lock coordinating producers across threads and
         processes. Bounded wait; stale owners are recovered, never waited on
         forever. Re-entrant per thread (same name re-acquired by the same
@@ -658,7 +659,8 @@ class Cache:
         (owner preview).
         """
         if self.max_bytes is None and self.free_floor_bytes is None and self.retention_days is None:
-            return {"dry_run": dry_run, "reclaimable_bytes": 0, "reclaimable_entries": [], "reason": "retention not configured"}
+            return {"dry_run": dry_run, "reclaimable_bytes": 0, "reclaimable_entries": [],
+                    "reason": "retention not configured"}
 
         now = time.time()
         retention_s = None if self.retention_days is None else self.retention_days * 86400
@@ -860,7 +862,7 @@ class _Lock:
         self._owner_key: tuple[int, int] | None = None
         self._owner_pid = -1
 
-    def __enter__(self) -> "_Lock":
+    def __enter__(self) -> _Lock:
         if self._depth:
             self._depth += 1
             return self
@@ -875,7 +877,7 @@ class _Lock:
                 if time.monotonic() >= deadline:
                     raise CacheError(
                         f"cache lock timeout after {self.timeout:.0f}s: {self.path.name}"
-                    )
+                    ) from None
                 time.sleep(self.poll)
                 continue
             except OSError as exc:

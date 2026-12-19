@@ -1,6 +1,10 @@
-import io, json, unittest
+import io
+import json
+import unittest
 from unittest.mock import patch
-from reelforge.engine.llm import LLM, Provider, LLMError
+
+from reelforge.engine.llm import LLM, LLMError, Provider
+
 
 class FakeResponse(io.BytesIO):
     def __init__(self, data, ct="text/event-stream"):
@@ -8,7 +12,7 @@ class FakeResponse(io.BytesIO):
         self.headers = {"Content-Type": ct}
 
 def _sse(*lines):
-    return b"".join(l.encode() + b"\n\n" for l in lines)
+    return b"".join(ln.encode() + b"\n\n" for ln in lines)
 
 class TestStreamTransport(unittest.TestCase):
     def setUp(self):
@@ -29,7 +33,9 @@ class TestStreamTransport(unittest.TestCase):
 
     def test_success_json_with_mime(self):
         d = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
-        with patch("urllib.request.urlopen", return_value=FakeResponse(json.dumps(d).encode(), "application/json; charset=utf-8")):
+        with patch("urllib.request.urlopen",
+                   return_value=FakeResponse(json.dumps(d).encode(),
+                                             "application/json; charset=utf-8")):
             r = self.llm.chat(self.msgs, attempt_provider=self.p)
         self.assertEqual(r.text, "ok")
 
@@ -42,13 +48,15 @@ class TestStreamTransport(unittest.TestCase):
 
     def test_error_envelope_with_choices(self):
         d = {"error": {"message": "fail"}, "choices": [{"message": {"content": "x"}}]}
-        with patch("urllib.request.urlopen", return_value=FakeResponse(json.dumps(d).encode(), "application/json")):
+        with patch("urllib.request.urlopen",
+                   return_value=FakeResponse(json.dumps(d).encode(), "application/json")):
             with self.assertRaises(LLMError):
                 self.llm.chat(self.msgs, attempt_provider=self.p)
 
     def test_non_dict_first_choice(self):
         d = {"choices": ["bad"]}
-        with patch("urllib.request.urlopen", return_value=FakeResponse(json.dumps(d).encode(), "application/json")):
+        with patch("urllib.request.urlopen",
+                   return_value=FakeResponse(json.dumps(d).encode(), "application/json")):
             with self.assertRaises(LLMError):
                 self.llm.chat(self.msgs, attempt_provider=self.p)
 

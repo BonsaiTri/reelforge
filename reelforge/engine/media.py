@@ -121,7 +121,11 @@ def load(path: str | Path, cache: Cache | None = None) -> Media:
         w, h = h, w
 
     duration = 0.0
-    for src in (info.get("format") or {}).get("duration"), video.get("duration"), audio and audio.get("duration"):
+    for src in (
+        (info.get("format") or {}).get("duration"),
+        video.get("duration"),
+        audio and audio.get("duration"),
+    ):
         try:
             duration = max(duration, float(src))
         except (TypeError, ValueError):
@@ -180,7 +184,7 @@ def normalize_audio(input_media: str | Path, output_wav: str | Path) -> str:
     return str(out)
 
 
-def normalized_audio(media: "Media", cache: Cache) -> Path:
+def normalized_audio(media: Media, cache: Cache) -> Path:
     """Cached normalization for a Media object (stat-fingerprinted input)."""
     d = cache.stage_dir(
         "audio16k",

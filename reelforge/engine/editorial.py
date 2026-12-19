@@ -24,9 +24,9 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable
 
 RUBRIC_VERSION = 1
 
@@ -118,7 +118,7 @@ def detect_pacing(edl, tracks=None, *, dead_air_s: float = DEAD_AIR_S) -> list[F
     durations = [c.duration for c in clips]
     mean = sum(durations) / len(durations)
 
-    for i, (c, d) in enumerate(zip(clips, durations)):
+    for i, (c, d) in enumerate(zip(clips, durations, strict=True)):
         if d < SUBSECOND_CLIP:
             out.append(_f(
                 "ED-PACE-001", "pacing", "medium",
@@ -179,7 +179,7 @@ def detect_repetition(edl) -> list[Finding]:
         t = (c.text or "").strip().lower()
         if t:
             texts.setdefault(t, []).append(i)
-    for t, idxs in texts.items():
+    for _t, idxs in texts.items():
         if len(idxs) >= 3:
             out.append(_f(
                 "ED-REP-002", "repetition", "low",
@@ -636,8 +636,8 @@ class RepairOutcome:
 def run_repairs(
     findings,
     *,
-    runner: Callable[[RepairSpec, int], "Path | None"],
-    validate: Callable[["Path"], bool],
+    runner: Callable[[RepairSpec, int], Path | None],
+    validate: Callable[[Path], bool],
     max_attempts: int = 1,
     budget_s: float | None = None,
     log=None,

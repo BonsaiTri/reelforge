@@ -18,11 +18,11 @@ from pathlib import Path
 
 from ..edl import Clip, Edl, Section, from_obj
 from ..format import Format
-from .context import ContextBudget, build_budget, dedupe_spans, estimate_tokens
-from .llm import LLM, stage_identity
 from . import outline as outline_mod
 from . import trim as trim_mod
 from .candidates import Candidate
+from .context import ContextBudget, build_budget, dedupe_spans, estimate_tokens
+from .llm import LLM, stage_identity
 from .transcribe import Transcript
 from .trim import Span
 
@@ -46,7 +46,9 @@ Return ONLY JSON, exactly this schema:
 {{"hook": "on-screen hook line, <= 60 chars",
   "title": "short title",
   "rationale": "2 sentences on the edit",
-  "clips": [{{"start": 123.4, "end": 131.2, "why": "player rages after a whiffed shot", "text": "short quote from the clip"}}]}}"""
+  "clips": [{{"start": 123.4, "end": 131.2,
+             "why": "player rages after a whiffed shot",
+             "text": "short quote from the clip"}}]}}"""
 
 
 # --------------------------------------------------------------------------
@@ -449,7 +451,7 @@ def plan_longform(
     sections: list[Section] = []
     for ch in chapters:
         at = None
-        for (src_a, tl_a), clip in zip(starts, clips):
+        for (src_a, tl_a), clip in zip(starts, clips, strict=False):
             if src_a + clip.duration > ch.source_start:
                 at = tl_a + max(0.0, ch.source_start - src_a)
                 break

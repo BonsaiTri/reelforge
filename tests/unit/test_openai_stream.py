@@ -1,6 +1,8 @@
-import pytest
 from io import BytesIO
-from reelforge.engine.openai_stream import parse_sse_stream, StreamProtocolError
+
+import pytest
+
+from reelforge.engine.openai_stream import StreamProtocolError, parse_sse_stream
 
 
 def _sse(*lines):

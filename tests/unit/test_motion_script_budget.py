@@ -1,7 +1,8 @@
 import unittest
 from unittest.mock import Mock
+
 from reelforge.engine.motion import (
-    generate_script, TAIL_SECONDS, OUTRO_TAIL_SECONDS, DEFAULT_CHARS_PER_SEC,
+    generate_script,
 )
 
 

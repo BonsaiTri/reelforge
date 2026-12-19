@@ -24,7 +24,6 @@ import time
 from pathlib import Path
 
 import pytest
-
 from conftest import StubLLM, StubTranscriber
 
 from reelforge import pipeline

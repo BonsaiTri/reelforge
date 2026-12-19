@@ -571,7 +571,8 @@ def make_windows_installer(exe_dir: Path) -> Path:
     if not iscc:
         raise PackageError("Inno Setup not found (winget install JRSoftware.InnoSetup)")
     base_name = f'ReelForge-Setup-{build_id}'
-    run([iscc, f"/DAppVersion={VERSION}", f"/DSourceDir={exe_dir}", f"/DOutputDir={DIST}", f"/DOutputBaseFilename={base_name}", str(iss)])
+    run([iscc, f"/DAppVersion={VERSION}", f"/DSourceDir={exe_dir}",
+         f"/DOutputDir={DIST}", f"/DOutputBaseFilename={base_name}", str(iss)])
     out = DIST / f'{base_name}.exe'
     if not out.is_file():
         raise PackageError(f"Inno Setup did not produce {out}")

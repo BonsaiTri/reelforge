@@ -29,14 +29,13 @@ so a re-run does not re-stat thousands of files.
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import subprocess
 import urllib.parse
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Sequence
 
 from .. import config as _config
 from .cache import Cache

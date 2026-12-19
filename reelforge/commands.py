@@ -167,8 +167,8 @@ def cmd_transcribe(args) -> int:
 # caption
 # --------------------------------------------------------------------------
 def cmd_caption(args) -> int:
-    from .engine import render as ffmpeg_render
     from .engine import media as probe
+    from .engine import render as ffmpeg_render
     from .engine import transcribe as stt
 
     cache = Cache.default()
@@ -457,12 +457,12 @@ def _reframe_vf(cache, media, out_w, out_h, settings):
 
 
 def cmd_edit(args) -> int:
-    from .engine import render as ffmpeg_render
-    from .engine import encoders as enc_mod
     from . import format as fmt_mod
     from .edl import outline
-    from .engine.llm import LLM
     from .engine import director
+    from .engine import encoders as enc_mod
+    from .engine import render as ffmpeg_render
+    from .engine.llm import LLM
 
     cache = Cache.default()
     fmt = fmt_mod.get(args.format, target=args.target)
@@ -503,7 +503,10 @@ def cmd_edit(args) -> int:
         )
     t(f"{len(edl.clips)} clips, {edl.duration:.1f}s, {len(edl.sections)} chapters")
 
-    edl_path = Path(args.edl).expanduser() if args.edl else Path.cwd() / f"{Path(args.file).stem}.{fmt.name}.edl.json"
+    edl_path = (
+        Path(args.edl).expanduser() if args.edl
+        else Path.cwd() / f"{Path(args.file).stem}.{fmt.name}.edl.json"
+    )
     edl.save(edl_path)
     print()
     print(outline(edl))
@@ -559,11 +562,11 @@ def cmd_edit(args) -> int:
 # render (existing EDL, full quality)
 # --------------------------------------------------------------------------
 def cmd_render(args) -> int:
-    from .engine import render as ffmpeg_render
-    from .engine import encoders as enc_mod
     from . import format as fmt_mod
-    from .engine import media as probe
     from .edl import Edl, outline
+    from .engine import encoders as enc_mod
+    from .engine import media as probe
+    from .engine import render as ffmpeg_render
     from .engine import stages as stages_mod
     from .engine import transcribe as stt
 
@@ -851,8 +854,8 @@ def cmd_resume(args) -> int:
 # motion (prompt -> script -> HyperFrames motion graphics + Ming TTS voice-over)
 # --------------------------------------------------------------------------
 def cmd_motion(args) -> int:
-    from .config import default_work_dir
     from . import pipeline
+    from .config import default_work_dir
 
     out = (
         Path(args.output).expanduser().resolve()
@@ -1187,7 +1190,11 @@ def cmd_config(args) -> int:
             if parts.scheme not in ("http", "https"):
                 raise ValueError("scheme must be http or https")
         except ValueError:
-            print(f"error: {key} must be a valid http(s) URL without credentials, query, or fragment", file=sys.stderr)
+            print(
+                f"error: {key} must be a valid http(s) URL without credentials, "
+                "query, or fragment",
+                file=sys.stderr,
+            )
             return 2
         parsed = value
     else:  # text
@@ -1207,7 +1214,7 @@ def cmd_config(args) -> int:
 # --------------------------------------------------------------------------
 def cmd_tts_voices(args) -> int:
     """List the voice catalog served by the configured Ming TTS endpoint."""
-    from .engine.tts import tts_settings, TtsError
+    from .engine.tts import TtsError, tts_settings
 
     settings = tts_settings(base_url=args.tts_url)
     try:

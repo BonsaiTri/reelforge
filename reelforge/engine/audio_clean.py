@@ -108,13 +108,14 @@ def clean_audio(
     out.parent.mkdir(parents=True, exist_ok=True)
     if runner is not None:  # injected in tests
         runner(audio, out)
-        return CleanReport(STATUS_OK, out, engine="injected", seconds=float(wav_info(out).get("seconds", 0.0)))
+        return CleanReport(STATUS_OK, out, engine="injected",
+                           seconds=float(wav_info(out).get("seconds", 0.0)))
 
     api = _python_api()
     try:
         if api is not None:  # pragma: no cover - optional dependency
-            import torch
             import soundfile as sf
+            import torch
             from df.io import resample
 
             enhance, init_df = api

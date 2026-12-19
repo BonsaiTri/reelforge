@@ -12,8 +12,6 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from reelforge import format as format_mod
 from reelforge.engine import director as df
 from reelforge.engine import trim as trim_mod

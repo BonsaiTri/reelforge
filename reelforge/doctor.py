@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .build_info import get_build_info
+
 OK = "ok"
 MISSING = "missing"
 DEGRADED = "degraded"
@@ -41,7 +42,9 @@ REQUIREMENTS = {
     "clean": ("noise suppression", "pip install 'reelforge[clean]'"),
     "reframe": ("auto-reframe (YOLO)", "pip install 'reelforge[reframe]'"),
     "llm": ("LLM planning (optional)", "run Ollama/llama.cpp locally, or set OPENAI_API_KEY"),
-    "tts": ("voice over (Ming TTS)", "set REELFORGE_TTS_URL or edit ~/.config/reelforge/tts.json (base_url of a served Ming model)"),
+    "tts": ("voice over (Ming TTS)",
+            "set REELFORGE_TTS_URL or edit ~/.config/reelforge/tts.json "
+            "(base_url of a served Ming model)"),
     "hyperframes": ("motion graphics render (HyperFrames)",
                    "install Node.js 20+ (HyperFrames resolves on demand via npx; "
                    "it also needs a Chrome/Chromium for frame rendering)"),
@@ -266,7 +269,8 @@ def check_asr() -> list[Check]:
             )
     else:
         out.append(
-            Check("reframe", MISSING, "ultralytics (YOLO) not installed. Fix: pip install 'reelforge[reframe]'")
+            Check("reframe", MISSING,
+                  "ultralytics (YOLO) not installed. Fix: pip install 'reelforge[reframe]'")
         )
     return out
 
@@ -306,10 +310,12 @@ def _hf_model_present(repo_id: str) -> bool:
 
 def check_llm() -> Check:
     """Report the configured/discovered local LLM without blocking on network."""
-    from .engine.llm import discover_providers  # local import: keeps startup cheap
-
     from .config import FeatureSettings
-    from .engine.llm import LLM, LLMError
+    from .engine.llm import (
+        LLM,
+        LLMError,
+        discover_providers,  # local import: keeps startup cheap
+    )
 
     settings = FeatureSettings.from_env()
     if settings.llm_url:

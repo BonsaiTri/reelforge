@@ -5,13 +5,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
+from conftest import write_wav  # noqa: E402
 
 from reelforge.engine import diarization as dz
 from reelforge.engine.cache import Cache
 from reelforge.engine.interfaces import Transcript, Word
-
-from conftest import write_wav  # noqa: E402
 
 
 def _words():

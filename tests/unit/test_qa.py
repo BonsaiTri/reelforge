@@ -15,7 +15,6 @@ import pytest
 
 from reelforge import duration as dur_mod
 from reelforge.engine import qa as qa_mod
-from reelforge.engine import purity
 
 
 # ------------------------------------------------------------------ fakes

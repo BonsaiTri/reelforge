@@ -119,7 +119,8 @@ def test_validation(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     bad_mode = client.post("/run", files={"file": ("clip.mp4", b"x", "video/mp4")}, data={"mode": "weird"})
     assert bad_mode.status_code == 400
-    bad_target = client.post("/run", files={"file": ("clip.mp4", b"x", "video/mp4")}, data={"mode": "short", "target": "-5"})
+    bad_target = client.post("/run", files={"file": ("clip.mp4", b"x", "video/mp4")},
+                             data={"mode": "short", "target": "-5"})
     assert bad_target.status_code == 400
     bad_ext = client.post("/run", files={"file": ("notes.txt", b"x", "text/plain")}, data={"mode": "short"})
     assert bad_ext.status_code == 400

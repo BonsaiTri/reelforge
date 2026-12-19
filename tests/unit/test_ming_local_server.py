@@ -2,9 +2,8 @@
 
 import http.client
 import io
-import os
 import json
-import struct
+import os
 import threading
 import wave
 from http.server import HTTPServer
@@ -230,7 +229,6 @@ def test_rejects_punctuation_only_text(server):
 # ── valid ref_audio + ref_text reaches engine with voice cloning ────────────
 
 def test_ref_audio_reaches_engine(server, monkeypatch):
-    import tempfile as _tf
     wav_bytes = _make_wav(44100)
     ref_b64 = __import__("base64").b64encode(wav_bytes).decode()
     captured = {}
