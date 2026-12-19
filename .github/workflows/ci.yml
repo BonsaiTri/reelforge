@@ -19,25 +19,45 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v10
         with:
-          version: "latest"
+          # Pinned for reproducibility (was "latest"); this is the uv version
+          # the lockfile and full test suite were verified against locally.
+          version: "0.11.23"
 
+      # The unit suite exercises real ffmpeg/ffprobe paths (QA loudness and
+      # blackdetect in tests/unit/test_qa.py); win/mac runners ship no ffmpeg
+      # on PATH, so every platform needs it. Reproduced locally: hiding ffmpeg
+      # fails exactly those 17 tests — the win/mac CI failure signature.
       - name: Install FFmpeg (external prerequisite)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg ;;
+            macOS) brew install ffmpeg ;;
+            Windows) choco install ffmpeg -y --no-progress ;;
+          esac
 
       - name: Sync dependencies (dev + web; no ASR stack)
         run: uv sync --no-install-project --extra dev --extra web
 
       - name: Unit tests (offline, mocked backends)
-        run: uv run pytest -q
+        run: uv run pytest -q --junit-xml=pytest-results.xml
+
+      # Diagnostics survive test failures (and later step failures) for PR review.
+      - name: Upload test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pytest-results-${{ matrix.os }}
+          path: pytest-results.xml
+          if-no-files-found: warn
 
       - name: Build wheel + sdist
         run: uv build
@@ -49,7 +69,7 @@ jobs:
 
       - name: Build PyInstaller onedir
         run: |
-          uv pip install pyinstaller
+          uv pip install pyinstaller==6.22.3
           uv run pyinstaller reelforge.spec --noconfirm
 
       - name: "Smoke test: --help"
@@ -62,7 +82,7 @@ jobs:
           fi
 
       - name: Upload distribution artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: reelforge-${{ matrix.os }}
           path: |

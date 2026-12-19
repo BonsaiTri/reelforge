@@ -24,7 +24,7 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 | Task | Priority | Status | Notes |
 |---|---|---|---|
 | RF-00 Baseline + ledger | P0 | IMPLEMENTED | branch `rf/hardening-implementation` created from `46904e6`; this ledger is the canonical record |
-| RF-01 CI diagnosis | P0 | IN_PROGRESS | failing run `50513330955` on `46904e6`: ubuntu-latest fails at "Build PyInstaller onedir", windows-latest + macos-latest fail at "Unit tests (offline, mocked backends)". Same pattern in runs `50429556108`, `50425344085`. Job logs require repo admin rights (GitHub API 403 "Must have admin rights to Repository") → exact log lines BLOCKED. Node.js 20 deprecation warnings on checkout@v4/setup-python@v5/setup-uv@v5. Local reproduction on Python 3.12 passes, so win/mac failure is runner-environment-specific (leading hypothesis: FFmpeg absent on win/mac runners — ci.yml installs FFmpeg only on Linux; ubuntu has FFmpeg and its unit tests passed). |
+| RF-01 CI diagnosis | P0 | IMPLEMENTED (locally verified; GitHub run BLOCKED) | failing run `50513330955` on `46904e6`: ubuntu-latest fails at "Build PyInstaller onedir", windows-latest + macos-latest fail at "Unit tests (offline, mocked backends)". Same pattern in runs `50429556108`, `50425344085`. Job logs require repo admin rights (GitHub API 403 "Must have admin rights to Repository") → exact log lines BLOCKED. Node.js 20 deprecation warnings on checkout@v4/setup-python@v5/setup-uv@v5. Root causes confirmed locally: win/mac lack FFmpeg (hiding it fails exactly 17 `test_qa.py` tests) and `reelforge.spec` SPECPATH double-dirname breaks every PyInstaller build. Fixes: spec `_ROOT`, FFmpeg on all platforms, pinned toolchain (uv 0.11.23, pyinstaller 6.22.3), action majors v7/v7/v10/v7, junit diagnostics uploaded `if: always()`. GitHub run still BLOCKED (no admin rights / no gh CLI; ci.yml needs dispatch or PR). |
 | RF-02 Duration + EDL integrity | P0 | PENDING | |
 | RF-03 Cache integrity/memory/races | P0 | DONE | schema v2 commit protocol + owner-PID locks + streaming writes; Windows lock-release deadlock root-caused & fixed; full suite 568 passed |
 | RF-04 Dependencies + truthful readiness | P0 | PENDING | |
@@ -63,7 +63,7 @@ Statuses: `PENDING` / `IN_PROGRESS` / `IMPLEMENTED` / `VERIFIED` / `BLOCKED` / `
 - Environment: Windows 11, Python 3.13.14, uv 0.11.23, FFmpeg/FFprobe 9.0.2 (gyan.dev full build, libass available), Node v22.23.3.
 - Companion review doc present: `ReelForge-Improvement-Review.md` (referenced by spec, not required for execution).
 
-## RF-01 — CI diagnosis — IN_PROGRESS
+## RF-01 — CI diagnosis and restoration — IMPLEMENTED (locally verified; GitHub run BLOCKED)
 
 Evidence gathered:
 
@@ -75,7 +75,24 @@ Evidence gathered:
 - GitHub Actions job log download API returns 403 ("Must have admin rights to Repository") for this repository — exact log lines are BLOCKED without owner access.
 - Workflow annotations: Node.js 20 deprecation — `actions/checkout@v4`, `actions/setup-python@v5`, `astral-sh/setup-uv@v5` forced onto Node.js 24.
 - Local reproduction with CI-equivalent settings (Python 3.12.13 via uv, `uv sync --locked --no-install-project --extra dev --extra web`, `HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1`, `uv run pytest -q`) → 553 passed, exit 0.
-- Working hypothesis (needs owner CI access to confirm): windows/macos runners lack FFmpeg — ci.yml installs FFmpeg only when `runner.os == 'Linux'`; ubuntu (FFmpeg present) passes unit tests, win/mac fail them. Unit tests are otherwise fully mocked/offline.
+- Hypothesis CONFIRMED by local reproduction: hiding FFmpeg from PATH fails exactly 17 unit tests — all `tests/unit/test_qa.py`, via `reelforge/engine/ffmpeg.py:_find` → `FFError: ffmpeg not found`. This matches the win/mac "Unit tests" failure (ci.yml installed FFmpeg only on Linux; gui-release.yml comment corroborates "The Windows runner ships no ffmpeg on PATH"). build.yml already installs FFmpeg per-platform.
+- ubuntu "Build PyInstaller onedir" root cause REPRODUCED locally with PyInstaller 6.22.3: `reelforge.spec` computed `_ROOT = os.path.dirname(os.path.abspath(SPECPATH))`; SPECPATH is already the spec's directory, so `_ROOT` landed one level up → `ERROR: Unable to find '.../reelforge/presets' when adding binary and data files`. Platform-independent; win/mac never reached this step (unit tests failed first).
+
+### Fixes implemented
+
+- `reelforge.spec`: `_ROOT` = `os.path.abspath(SPECPATH)` with an `isdir` guard (correct whether SPECPATH is a directory or file path).
+- `.github/workflows/ci.yml`: FFmpeg on all three platforms (apt / brew / choco, `shell: bash`); `actions/checkout@v7`, `actions/setup-python@v7`, `astral-sh/setup-uv@v10` with `version: "0.11.23"` (was `"latest"`); `pyinstaller==6.22.3` (was unpinned); `actions/upload-artifact@v7`; unit tests emit `--junit-xml=pytest-results.xml` and a new `if: always()` step uploads it so diagnostics survive failures (spec item 6).
+- `.github/workflows/build.yml`: same action-version bumps + uv pin + pyinstaller pin (shares the fixed spec).
+- `gui-release.yml` / `asr-integration.yml` left untouched: release/optional workflows whose deprecated majors still function; bumping them affects release automation → owner decision, noted here rather than changed.
+
+### Local verification evidence (Windows, mirrors CI steps)
+
+- PyInstaller 6.22.3 with dev+web extras: build EXIT=0 (previously failed at the presets tuple); frozen-app smoke `dist/reelforge/reelforge.exe --help` EXIT=0 (the build.yml gate).
+- FFmpeg-hidden unit tests: 17 failed, all `test_qa.py` (win/mac failure mode); with FFmpeg present the full suite is 568 passed, 3 skipped.
+
+### BLOCKED
+
+- Real GitHub Actions run of the fixed workflow: job logs need repo admin (API 403), no `gh` CLI on this machine, and ci.yml triggers only on push-to-main / PR / workflow_dispatch, so pushing the feature branch does not run it. Owner must dispatch the workflow on this branch (or open a PR) to record per-job status; the acceptance gate "all required platform jobs succeed" stays BLOCKED until then. Branch protection untouched (no owner approval).
 - Unpinned `uv pip install pyinstaller` in ci.yml is a reproducibility defect (candidate contributor to the ubuntu PyInstaller step failure; unconfirmed without logs).
 
 Planned fixes (pending verification): install FFmpeg on all CI platforms (or fail fast with clear message), pin pyinstaller + setup-uv versions, bump deprecated action majors to verified maintained releases, keep workflows and artifact uploads.

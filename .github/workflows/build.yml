@@ -30,15 +30,16 @@ jobs:
             binary: dist/reelforge/reelforge.exe
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v10
         with:
-          version: "latest"
+          # Pinned for reproducibility (was "latest"); matches ci.yml.
+          version: "0.11.23"
 
       # FFmpeg is an external prerequisite and is deliberately NOT bundled:
       # a static 80 MB binary per platform would triple the download and go
@@ -61,7 +62,7 @@ jobs:
 
       - name: Freeze with PyInstaller (onedir)
         run: |
-          uv pip install pyinstaller
+          uv pip install pyinstaller==6.22.3
           uv run pyinstaller reelforge.spec --noconfirm
 
       # The gates from the Rev-18 checklist: a packaged app that cannot print
@@ -93,7 +94,7 @@ jobs:
           set -e
           test "$code" -eq 1
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: dist/reelforge

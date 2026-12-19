@@ -18,7 +18,12 @@ import os
 from PyInstaller.utils.hooks import collect_all
 
 # Project root (spec runs from anywhere; entry imports the `reelforge` package).
-_ROOT = os.path.dirname(os.path.abspath(SPECPATH))
+# SPECPATH is already the directory containing this spec (PyInstaller >= 5).
+# An extra dirname() landed one level up and made every data tuple miss
+# ("ERROR: Unable to find .../presets") — reproduced locally on the CI's
+# pinned PyInstaller; the guard below keeps the root correct either way.
+_spec_dir = os.path.abspath(SPECPATH)
+_ROOT = _spec_dir if os.path.isdir(_spec_dir) else os.path.dirname(_spec_dir)
 
 
 def _installed(name: str) -> bool:
