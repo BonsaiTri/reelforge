@@ -53,7 +53,8 @@ VERSION = _read_version()
 # Static FFmpeg builds, pinned per platform so an installer rebuild pulls the
 # same FFmpeg.
 #
-# * Windows and Linux: one BtbN auto-build archive with both tools. Pinned to
+# * Windows: Gyan 9.0.2, SHA256 cross-checked against WinGet and release metadata.
+# * Linux: one BtbN auto-build archive with both tools. Pinned to
 #   the specific auto-build the moving `latest` tag pointed at when this was
 #   written (N-128352 = commit ec887b13a8); bump both URLs together to a newer
 #   auto-build tag.
@@ -70,7 +71,7 @@ _FFMPEG_MACOS_ARM64 = "https://ffmpeg.martin-riedl.de/download/macos/arm64/17899
 _FFMPEG_MACOS_X86_64 = "https://ffmpeg.martin-riedl.de/download/macos/amd64/1789931006_9.0.2"
 FFMPEG_URLS: dict[str, list[str]] = {
     "win32": [
-        f"https://github.com/BtbN/FFmpeg-Builds/releases/download/{_FFMPEG_BUILD}/{_FFMPEG_TAG}-win64-gpl.zip",
+        "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-full_build.zip",
     ],
     "linux": [
         f"https://github.com/BtbN/FFmpeg-Builds/releases/download/{_FFMPEG_BUILD}/{_FFMPEG_TAG}-linux64-gpl.tar.xz",
@@ -389,7 +390,7 @@ def fetch_ffmpeg(dest: Path | None = None) -> Path:
     target_bin = dest or _ffmpeg_target_bin()
     target_bin.mkdir(parents=True, exist_ok=True)
     names = ["ffmpeg.exe", "ffprobe.exe"] if os.name == "nt" else ["ffmpeg", "ffprobe"]
-    if all((target_bin / n).is_file() for n in names):
+    if key != 'win32' and all((target_bin / n).is_file() for n in names):
         log(f"FFmpeg already staged in {target_bin}")
         return target_bin
 
@@ -406,11 +407,17 @@ def fetch_ffmpeg(dest: Path | None = None) -> Path:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (ReelForge packaging)"})
             with urllib.request.urlopen(req) as resp, open(archive, "wb") as dst:  # noqa: S310 - fixed https URL
                 shutil.copyfileobj(resp, dst)
+        if key == 'win32':
+            expected = '759d0a9831c436a0eb331ad36f236c06cb04aaa0005da46571f0e9d3d9206f6b'
+            if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
+                raise PackageError(f'Wrong Windows FFmpeg SHA256; replace {archive.name} in build/downloads')
         log(f"extracting {archive.name}")
         if archive.suffix == ".zip":
             with zipfile.ZipFile(archive) as zf:
                 for member in zf.namelist():
                     base = member.rsplit("/", 1)[-1]
+                    if key == 'win32' and base.lower() == 'license':
+                        (target_bin / 'FFmpeg-LICENSE.txt').write_bytes(zf.read(member))
                     if base in names:
                         with zf.open(member) as src, open(target_bin / base, "wb") as dst:
                             shutil.copyfileobj(src, dst)

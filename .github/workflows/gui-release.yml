@@ -68,7 +68,7 @@ jobs:
         run: choco install ffmpeg -y
 
       - name: Sync dependencies (web + desktop + packaging)
-        run: uv sync --extra web --extra desktop --extra package --extra dev
+        run: uv sync --locked --extra web --extra desktop --extra package --extra dev --extra align
 
       # ---- gates on the source tree, before anything is frozen -------------
       - name: Unit tests

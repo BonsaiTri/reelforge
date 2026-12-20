@@ -18,13 +18,16 @@ from . import digest, load, save
 
 
 def runtime():
-    package = Path(
-        os.getenv(
-            "REELFORGE_MOTION_HYPERFRAMES_DIR",
-            Path(__file__).resolve().parents[2] / "tools/hyperframes-pkg/node_modules/hyperframes",
-        )
-    ).resolve()
-    node = shutil.which("node")
+    from ..config import user_data_dir
+
+    local = Path(os.environ.get('REELFORGE_HOME') or user_data_dir()) / 'runtime'
+    tree = Path('hyperframes-pkg/node_modules/hyperframes')
+    default = local / tree
+    if not default.is_dir():
+        default = Path(__file__).resolve().parents[2] / 'tools' / tree
+    package = Path(os.getenv('REELFORGE_MOTION_HYPERFRAMES_DIR') or default).expanduser().resolve()
+    portable = local / 'node' / ('node.exe' if os.name == 'nt' else 'node')
+    node = str(portable) if portable.is_file() else shutil.which('node')
     cli = package / "bin/hyperframes.mjs"
     gsap = package / "dist/vendor/npm/gsap@3.15.0/dist/gsap.min.js"
     if not node or not cli.is_file() or not gsap.is_file():
@@ -285,6 +288,7 @@ def render_shots(root, project, cuts, log=print):
                 gpu = probe_encoder("h264_nvenc")["ok"]
             env = dict(
                 os.environ,
+                PATH=str(Path(node).parent) + os.pathsep + os.environ.get('PATH', ''),
                 HYPERFRAMES_NO_AUTO_INSTALL="1",
                 DO_NOT_TRACK="1",
                 NPM_CONFIG_OFFLINE="true",

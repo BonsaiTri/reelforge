@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -13,6 +12,7 @@ from urllib.request import Request
 
 from pydantic import Field, ValidationError, create_model
 
+from ..config import FeatureSettings
 from ..engine import network
 from ..engine.context import context_from_entry, estimate_tokens
 from ..engine.llm import LLM, Provider, extract_json
@@ -20,16 +20,9 @@ from . import Brief, Direction, Project, Scene, Script, digest, load, save
 
 
 def endpoints():
-    return list(
-        dict.fromkeys(
-            u.rstrip("/")
-            for u in (
-                os.getenv("REELFORGE_LLM_URL", "http://192.168.68.100:8080/v1"),
-                os.getenv("REELFORGE_LLM_SECONDARY_URL", "http://100.91.60.109:8000/v1"),
-            )
-            if u
-        )
-    )
+    settings = FeatureSettings.from_env()
+    urls = settings.llm_url, settings.llm_secondary_url
+    return list(dict.fromkeys(u.rstrip('/') for u in urls if u))
 
 
 def capacity(entry):
@@ -98,6 +91,7 @@ class Directors:
         if not 0 < timeout <= 1800 or not 0 <= retries <= 6:
             raise ValueError("Timeout must be 1–1800s and retries 0–6")
         self.timeout, self.retries = timeout, retries
+        self.progress = None
         with ThreadPoolExecutor(2) as pool:
             self.health = list(pool.map(lambda url: probe(url, min(60, timeout)), endpoints()))
         ready = [x for x in self.health if x["ready"]]
@@ -154,7 +148,11 @@ class Directors:
                 except Exception as exc:
                     errors.append(f"{p.model}: {type(exc).__name__}")
             if attempt < self.retries:
+                if self.progress:
+                    self.progress(f'Model retry backoff · next attempt {attempt + 2}/{self.retries + 1}')
                 time.sleep(0.3 * (attempt + 1))
+                if self.progress:
+                    self.progress(f'Model retry · attempt {attempt + 2}/{self.retries + 1}')
         raise RuntimeError(
             f"{task}: " + (", ".join(errors) or "no responsive local provider; check servers.json")
         )
@@ -261,12 +259,14 @@ def plan(root: Path, brief: Brief, *, timeout=120, retries=1, log=print):
     save(root / "brief.json", brief)
     cache = root / "plans" / digest(["director-3", brief.model_dump()])
     team = Directors(timeout, retries)
-    save(root / "servers.json", team.health)
+    team.progress = log
+    save(root / "servers.json", [{**x, 'url': f'Provider {i}'} for i, x in enumerate(team.health, 1)])
     log("Local models: " + ", ".join(x.model for x in team.nodes))
     path = cache / "script.json"
     if brief.script:
         script = Script(lines=brief.script)
     elif path.exists():
+        log('Script: cache hit')
         script = Script.model_validate(load(path))
     elif brief.seconds > 180:
         script = long_script(cache, brief, team, log)

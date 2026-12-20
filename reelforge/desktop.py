@@ -74,9 +74,39 @@ def _log_path() -> Path | None:
     try:
         from reelforge.config import user_data_dir
 
-        return user_data_dir() / "logs" / "desktop.log"
+        return Path(os.getenv('REELFORGE_HOME') or user_data_dir()) / 'logs' / 'desktop.log'
     except Exception:  # noqa: BLE001 - config must never block startup
         return None
+
+
+class _DesktopLog(io.TextIOBase):
+    def __init__(self, path):
+        import logging.handlers
+
+        self.sink = logging.handlers.RotatingFileHandler(
+            path, maxBytes=2_000_000, backupCount=3, encoding='utf8'
+        )
+        # Never recurse to redirected stderr if the disk fills.
+        self.sink.handleError = lambda record: None
+
+    def write(self, text):
+        import logging
+
+        from reelforge.logging import _redact
+
+        if text.strip():
+            import re
+
+            safe = re.sub(r'https?://\S+', '[service]', _redact(text.rstrip()[:8192]))
+            self.sink.handle(logging.LogRecord('desktop', 20, '', 0, safe, (), None))
+        return len(text)
+
+    def flush(self):
+        self.sink.flush()
+
+    @property
+    def encoding(self):
+        return 'utf-8'
 
 
 def _stream_for(name: str, log_file: io.TextIOBase | None):
@@ -103,7 +133,7 @@ def _ensure_streams() -> Path | None:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             # Line-buffered: a hard crash still leaves the last stage on disk.
-            opened = open(path, "a", encoding="utf-8", buffering=1)
+            opened = _DesktopLog(path)
             opened.write(
                 f"\n=== ReelForge desktop {time.strftime('%Y-%m-%d %H:%M:%S')} "
                 f"frozen={getattr(sys, 'frozen', False)} ===\n"
@@ -162,7 +192,8 @@ def wait_until_ready(url: str, *, timeout: float = 20.0, interval: float = 0.05)
     last: str = "no attempt"
     while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen(url, timeout=1.0) as resp:
+            client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with client.open(url, timeout=1.0) as resp:
                 if resp.status == 200:
                     return
                 last = f"HTTP {resp.status}"
@@ -191,16 +222,21 @@ class LocalServer:
             access_log=False,
         )
         self._server = uvicorn.Server(config)
+        app.state.stop_listener = self.request_stop
         self._thread = threading.Thread(
             target=self._server.run, name="reelforge-desktop", daemon=True
         )
+
+    def request_stop(self):
+        self._server.should_exit = True
 
     @property
     def url(self) -> str:
         """The bound URL; `port` is resolved by `start()` once uvicorn binds."""
         if self.port is None:
             raise DesktopError("server not started yet (no bound port)")
-        return f"http://{self.host}:{self.port}/"
+        host = f'[{self.host}]' if ':' in self.host else self.host
+        return f'http://{host}:{self.port}/'
 
     def _wait_bound(self, *, timeout: float = 30.0) -> None:
         """Resolve `self.port` from uvicorn's actually-bound socket.
@@ -210,8 +246,8 @@ class LocalServer:
         """
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if not self._thread.is_alive() and self.port is None:
-                raise DesktopError("uvicorn exited before binding a socket")
+            if not self._thread.is_alive():
+                raise DesktopError('Cannot bind dashboard. Check port use and permissions.')
             try:
                 sockets = self._server.servers[0].sockets
                 if sockets:
@@ -274,7 +310,7 @@ def open_window(url: str, *, title: str = "ReelForge") -> bool:
 
 
 def ui_available() -> bool:
-    return INDEX_HTML.is_file()
+    return all((INDEX_HTML.parent / name).is_file() for name in ('index.html', 'studio.html', 'dashboard.js'))
 
 
 def _applescript_string(text: str) -> str:
@@ -304,7 +340,11 @@ def _alert(title: str, message: str) -> None:
 
             # MB_SETFOREGROUND|MB_TOPMOST so the box is not hidden behind other
             # windows; the call itself blocks until the user dismisses it.
-            ctypes.windll.user32.MessageBoxW(None, message, title, 0x10 | 0x10000 | 0x4000)
+            result = ctypes.windll.user32.MessageBoxW(
+                None, message + '\n\nOpen the logs folder?', title, 0x10 | 0x10000 | 0x4000 | 4
+            )
+            if result == 6 and (path := _log_path()) and path.parent.is_dir():
+                os.startfile(str(path.parent))
             return
         except Exception:  # noqa: BLE001 - no user32 (Wine), headless CI
             pass
@@ -360,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="reelforge-desktop",
-        description="ReelForge desktop app (local web UI in a native window).",
+        description="ReelForge desktop app (local web UI in your default browser).",
     )
     parser.add_argument("--host", default="127.0.0.1", help="loopback host (default 127.0.0.1)")
     parser.add_argument("--port", type=int, default=None, help="port (default: any free one)")
@@ -399,67 +439,76 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if not ui_available():
         _say(f"error: UI assets missing ({INDEX_HTML})")
+        if not args.no_window and not args.exit_when_ready:
+            _alert('ReelForge', 'Dashboard files are missing. Repair installation and retry.')
         return 1
 
-    app = web.create_app()
-    server = LocalServer(app, args.host, args.port)
+    from reelforge.supervisor import owned_tools, ownership, workspace
+
     try:
-        server.start()
-    except DesktopError as exc:
-        _say(f"error: {exc}")
+        if args.port is None and os.getenv('REELFORGE_WEB_PORT'):
+            args.port = int(os.environ['REELFORGE_WEB_PORT'])
+        if args.port is not None and not 0 <= args.port <= 65535:
+            raise DesktopError('Choose a port between 0 and 65535')
+        if _frozen():
+            # HyperFrames spawns its own tools. Inherit the pinned binaries without
+            # editing the user or system PATH, even on a clean machine.
+            tools = Path(sys.executable).parent / 'bin'
+            if tools.is_dir():
+                os.environ['PATH'] = str(tools) + os.pathsep + os.environ.get('PATH', '')
+        with ownership(workspace()) as (existing, publish):
+            if existing:
+                _ready(args, existing)
+                if not (args.no_window or args.exit_when_ready):
+                    _browse(existing)
+                return 0
+            with owned_tools() as terminate:
+                app = web.create_app(work_root=workspace())
+                app.state.terminate = terminate
+                server = LocalServer(app, args.host, args.port)
+                try:
+                    server.start()
+                    publish(app, server.url)
+                    _ready(args, server.url)
+                    return _serve(args, server)
+                finally:
+                    server.stop()
+                    _say('Dashboard listener closed' if not server._thread.is_alive() else 'Stop timed out')
+    except (RuntimeError, ValueError, OSError, ImportError, DesktopError) as exc:
+        _say(f'Launch failed: {exc}')
+        if not args.no_window and not args.exit_when_ready:
+            _alert('ReelForge', f'Cannot open dashboard: {exc}\nCheck the port, permissions and browser. '
+                   f'Retry the shortcut. Log: {_log_path()}')
         return 1
 
-    _say(f"ReelForge is running at {server.url}")
+
+def _browse(url):
+    if webbrowser.open(url) is False:
+        raise DesktopError('Set a default browser and retry')
+
+
+def _ready(args, url):
+    _say(f'ReelForge is running at {url}')
     # The self-test in `reelforge.package` cannot see stdout of a windowed
     # build, so the URL also lands in a file it passes in and polls.
     ready = args.ready_file or os.environ.get("REELFORGE_READY_FILE")
     if ready:
         try:
-            Path(ready).write_text(server.url, encoding="utf-8")
+            Path(ready).write_text(url, encoding="utf-8")
         except OSError as exc:
             _say(f"warning: could not write ready file {ready}: {exc}")
-    if args.exit_when_ready:
-        server.stop()
-        return 0
-    if args.no_window:
-        # Serve without a window and stay up: this is what the packaging
-        # endpoint check drives. Exiting here (the earlier behaviour) made the
-        # check race a server that was already gone.
-        try:
-            while True:
-                time.sleep(0.5)
-        except KeyboardInterrupt:
-            pass
-        finally:
-            server.stop()
-        return 0
 
+
+def _serve(args, server):
+    if args.exit_when_ready:
+        return 0
+    if not args.no_window:
+        _browse(server.url)
     try:
-        displayed = False
-        if not args.browser:
-            displayed = open_window(server.url)
-        if not displayed:
-            if _frozen() and not args.browser:
-                # A packaged app that cannot open a window must not become an
-                # invisible server the user can only kill from Task Manager.
-                server.stop()
-                _alert(
-                    "ReelForge",
-                    "ReelForge could not open its window.\n\n"
-                    "On Windows this usually means the Microsoft Edge WebView2 "
-                    "runtime is missing - install it from "
-                    "https://developer.microsoft.com/microsoft-edge/webview2/\n\n"
-                    "You can also start it with --browser to use your default browser.",
-                )
-                return 1
-            webbrowser.open(server.url)
-            _say("(opened in your browser - close it and press Ctrl+C to quit)")
-            while True:
-                time.sleep(0.5)
+        while server._thread.is_alive():
+            time.sleep(.25)
     except KeyboardInterrupt:
         pass
-    finally:
-        server.stop()
     return 0
 
 

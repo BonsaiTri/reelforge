@@ -7,6 +7,7 @@ import logging
 import queue
 import re
 import threading
+import time
 import wave
 from pathlib import Path
 from typing import Literal
@@ -18,6 +19,8 @@ from pydantic import Field
 
 from ..studio import Brief, Project, Record, digest, load, save
 from ..studio.library import Sources, decode, read_library, resolve, scan, search
+from .production import Records, Stopped, event, problem
+from .queue_api import ACTIVE, ID, hidden
 
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}")
 FILES = {
@@ -50,14 +53,16 @@ def optional(path):
     return load(path) if path.is_file() else None
 
 
-class Studio:
-    def __init__(self, root):
+class Studio(Records):
+    def __init__(self, root, registry):
         self.root = root.resolve()
         self.pending = queue.PriorityQueue()
         self.sequence = itertools.count()
         self.active = set()
-        self.lock = threading.RLock()
+        self.registry = registry
+        self.lock = registry.lock
         self.worker = None
+        self.restore()
 
     def folder(self, name):
         path = self.root / name
@@ -65,7 +70,7 @@ class Studio:
             not NAME.fullmatch(name)
             or name.lower() == "voices"
             or path.is_reserved()
-            or path.resolve().parent != self.root
+            or path.resolve() != path
             or path.is_symlink()
         ):
             raise HTTPException(400, "Invalid project name")
@@ -74,13 +79,29 @@ class Studio:
     def status(self, path):
         with self.lock:
             state = optional(path / "status.json") or {"state": "idle", "log": []}
-            if path not in self.active and state["state"] in ("queued", "running"):
+            if hidden(self.root.parent, state.get("id", "")):
+                return {"state": "idle", "log": []}
+            if path not in self.active and state["state"] in ACTIVE:
                 state["state"] = "interrupted"
-            return state
+            if "created" not in state:
+                state['log'] = []
+                state.pop('error', None)
+            return {k: v for k, v in state.items() if k not in ("request", "fingerprint")}
 
-    def submit(self, name, job):
+    def submit(self, name, job, request_id=None):
         path = self.folder(name)
         with self.lock:
+            if self.registry.policy:
+                raise HTTPException(409, "Server is stopping")
+            fingerprint = digest([name, job.model_dump()])
+            if request_id:
+                if not re.fullmatch("[a-f0-9]{32}", request_id):
+                    raise HTTPException(422, "Invalid request key")
+                for key, (_, old) in self.records.items():
+                    if old.get("request") == request_id:
+                        if old["fingerprint"] != fingerprint or not self.lookup(key):
+                            raise HTTPException(409, "Request key used or removed")
+                        return {"id": key}
             if path in self.active:
                 raise HTTPException(409, "Project is busy")
             if len(self.active) >= 20:
@@ -118,8 +139,26 @@ class Studio:
                     return {"revision": digest(job.project.model_dump())}
             self.active.add(path)
             try:
-                state = dict(id=uuid4().hex, action=job.action, state="queued", log=[], voice=job.voice)
+                old = optional(path / "status.json") or {}
+                if ID.fullmatch(old.get("id", "")):
+                    save(path / (".attempt-" + old["id"] + ".json"), old)
+                now = time.time()
+                state = dict(
+                    id=uuid4().hex,
+                    action=job.action,
+                    state="queued",
+                    log=[],
+                    voice=job.voice,
+                    stage="Waiting for Studio worker",
+                    created=now,
+                    updated=now,
+                    attempt=old.get("attempt", 0) + 1,
+                    request=request_id,
+                    fingerprint=fingerprint,
+                )
                 save(path / "status.json", state)
+                self.records[state["id"]] = path, state
+                self.tokens[state["id"]] = threading.Event()
                 self.pending.put(
                     (0 if job.action in ("preview", "plan") else 1, next(self.sequence), path, job, state)
                 )
@@ -140,43 +179,76 @@ class Studio:
                 _, _, path, job, state = self.pending.get_nowait()
             try:
                 self.run(path, job, state)
-            except OSError:
-                logging.exception("Unable to persist production status for %s", path.name)
+            except Exception as exc:
+                logging.error('Worker interrupted: %s; recovery required', type(exc).__name__)
+                with self.lock:
+                    state.update(state='interrupted', stage='Storage error', updated=time.time(),
+                                 error='Check free space and permissions. Reopen the project to retry.')
+                    state.pop('release', None)
             finally:
                 with self.lock:
+                    self.tokens.pop(state["id"], None)
                     self.active.discard(path)
                     self.pending.task_done()
 
     def run(self, path, job, state):
+        token = self.tokens[state["id"]]
+
         def log(message):
-            state["log"].append(str(message)[:1000])
             with self.lock:
+                if token.is_set():
+                    raise Stopped()
+                event(state, str(message))
                 save(path / "status.json", state)
 
         try:
-            state["state"] = "running"
-            log("Starting " + job.action)
+            with self.lock:
+                state.update(state="running", stage="Preflight")
+                log("Starting " + job.action)
             board = job.project
             if job.action in ("plan", "produce"):
                 from ..studio.director import plan
 
+                log("Model discovery and planning")
                 board = plan(path, job.brief, log=log)
                 board.voice = job.voice
                 save(path / "project.json", board)
             if job.action != "plan":
                 from ..studio.finish import export
 
-                export(path, board, preview=job.action == "preview", remix=job.action == "remix", log=log)
-            state["state"] = "done"
+                preview = job.action == "preview"
+                state["scenes"] = len(board.scenes)
+                log("Audio-only remix" if job.action == "remix" else "Ming: preparing narration")
+                out = export(path, board, preview=preview, remix=job.action == "remix", log=log)
+                report = load(path / ("preview-release.json" if preview else "release.json"))
+                if (
+                    not out.is_file()
+                    or not out.stat().st_size
+                    or report["video"] != out.name
+                    or report["sha"] != digest(out)
+                    or not report["ok"]
+                ):
+                    raise RuntimeError("Invalid artifact")
+                state["release"] = dict(
+                    video=out.name, sha=report["sha"], frames=report["frames"], qa=state["log"][-1]
+                )
+        except Stopped:
+            pass
         except Exception as exc:
-            state["state"] = "failed"
-            state["log"].append(f"{type(exc).__name__}: {exc}"[:1200])
+            logging.warning('Production %s: %s at %s', state['id'], type(exc).__name__, state['stage'])
+            state["error"] = problem(exc, state["stage"])
         with self.lock:
-            save(path / "status.json", state)
+            final = "cancelled" if token.is_set() else "failed" if state.get("error") else "done"
+            settled = dict(state, state=final, stage=final.title(), units=None, updated=time.time())
+            if final != 'done':
+                settled.pop('release', None)
+            save(path / 'status.json', settled)
+            state.clear()
+            state.update(settled)
 
 
 def mount(app: FastAPI, root: Path):
-    studio = Studio(root / "studio")
+    studio = Studio(root / "studio", app.state.registry)
     app.state.studio = studio
 
     @app.get("/studio")
@@ -191,7 +263,7 @@ def mount(app: FastAPI, root: Path):
                 NAME.fullmatch(folder.name)
                 and folder.name != "voices"
                 and folder.is_dir()
-                and not folder.is_symlink()
+                and folder.resolve() == folder
                 and (folder / "brief.json").exists()
             ):
                 projects[folder.name] = studio.status(folder)
@@ -238,7 +310,18 @@ def mount(app: FastAPI, root: Path):
         from ..engine.tts import LocalMingTTS
         from ..studio.director import Directors
 
-        return {"ming": LocalMingTTS().available(), "llms": Directors().health}
+        rows = []
+        for index, raw in enumerate(Directors().health, 1):
+            item = dict(raw)
+            item['url'] = f'Provider {index}'
+            rows.append(item)
+        return {'ming': LocalMingTTS().available(), 'llms': rows}
+
+    @app.get('/api/setup')
+    def setup():
+        from .setup import profile
+
+        return profile(root)
 
     @app.post("/studio/api/voice")
     async def voice(request: Request):
@@ -280,8 +363,22 @@ def mount(app: FastAPI, root: Path):
         )
 
     @app.post("/studio/api/p/{name}")
-    def submit(name: str, job: Job):
-        return studio.submit(name, job)
+    def submit(name: str, job: Job, request: Request):
+        try:
+            return studio.submit(name, job, request.headers.get('idempotency-key'))
+        except OSError as exc:
+            raise HTTPException(503, 'Cannot save project. Check storage and permissions.') from exc
+
+    @app.get("/jobs/{key}/artifact")
+    def artifact(key: str):
+        job = studio.detail(key)
+        release = job.get("release")
+        if not release or job["status"] != "completed":
+            raise HTTPException(404, "No verified release")
+        response = asset(job["name"], release["video"])
+        if digest(Path(response.path)) != release["sha"]:
+            raise HTTPException(409, "This output has been replaced")
+        return response
 
     @app.get("/studio/api/p/{name}/{file}")
     def asset(name: str, file: str):

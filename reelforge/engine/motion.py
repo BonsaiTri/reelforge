@@ -568,14 +568,12 @@ _GSAP_LOCAL = "assets/gsap.min.js"
 
 def _local_hyperframes() -> tuple[str, Path, Path] | None:
     """Find the explicitly provisioned renderer and its matching local GSAP."""
-    package = os.environ.get("REELFORGE_MOTION_HYPERFRAMES_DIR")
-    node = shutil.which("node")
-    if not package or not node:
+    from ..studio.motion import runtime
+
+    try:
+        return runtime()
+    except (OSError, RuntimeError):
         return None
-    root = Path(package).expanduser().resolve()
-    cli = root / "bin" / "hyperframes.mjs"
-    gsap = root / "dist" / "vendor" / "npm" / "gsap@3.15.0" / "dist" / "gsap.min.js"
-    return (node, cli, gsap) if cli.is_file() and gsap.is_file() else None
 
 
 def _hyperframes_provisioned() -> bool:

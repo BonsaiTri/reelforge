@@ -1,5 +1,14 @@
 # ReelForge Master Implementation — Progress Ledger
 
+## Dashboard follow-up · 2026-12-20 · development candidate
+
+- [RF-22](rf22-design.md) — Implemented history-only removal, per-ID outcomes and durable markers. Unit, junction, live deletion and restart checks.
+- [RF-23](rf23-design.md) — Implemented attempt tracking, replay, cancel, playback and release verification. Chrome response-loss, reconnect and real production evidence.
+- [RF-24](rf24-design.md) — Per-user setup, pinned tools, local capability checks. Clean install, repair/upgrade and uninstall **blocked** pending authorized disposable Windows.
+- [RF-25](rf25-design.md) — GUI launcher, identity, lock, rotated logs and owned tools. Source/frozen smoke; normal desktop flash observation **unqualified**.
+- [RF-26](rf26-design.md) — Protected work-set confirmation, drain/cancel and restart. Tested via Chrome, API and local listener.
+- [RF-27](rf27-design.md) — Repeatable browser harness, revision/installer gate and evidence index. See external final logs; CI, licensing and signing still outstanding. RF-21 numbers below are historical.
+
 Canonical implementation ledger for the ReelForge Master Implementation Spec
 (`ReelForge-Master-Implementation-Spec.md`). Per §9 of the spec: one record per
 task, updated as work lands. `IMPLEMENTED` means code+tests exist; `VERIFIED`

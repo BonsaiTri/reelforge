@@ -302,7 +302,7 @@ def test_old_jobs_are_pruned(tmp_path, monkeypatch):
     # The job's upload + render are gigabytes; dropping the dict entry alone
     # left them on disk forever.
     for job_id in gone:
-        assert not dirs[job_id].exists()
+        assert dirs[job_id].is_dir()  # RF-22: eviction cannot erase media
 
     # A live job is never pruned and never deleted.
     live = web_server.WebJob(id="live-one", status="running", work_dir=tmp_path / "live")
@@ -500,7 +500,7 @@ def test_dry_run_reports_no_video(tmp_path, monkeypatch):
 def test_worker_finally_prunes_finished_jobs(tmp_path, monkeypatch):
     """Pruning is a side effect of the worker finishing (registry.prune() in the
     finally), not something that only happens if someone calls it by hand. With
-    keep=1, the two oldest finished job dirs must already be gone from disk."""
+    keep=1, old entries are evicted without destroying their files."""
     client = _client(tmp_path, monkeypatch)
     registry = client.app.state.registry
     registry.keep = 1
@@ -515,7 +515,7 @@ def test_worker_finally_prunes_finished_jobs(tmp_path, monkeypatch):
     pruned = [i for i in ids if i not in remaining]
     assert pruned, f"expected the worker to auto-prune; registry still holds {remaining}"
     for i in pruned:
-        assert not dirs[i].exists(), f"pruned job dir {dirs[i]} still on disk"
+        assert dirs[i].is_dir(), 'history eviction erased a project'
 
 
 # --------------------------------------------------------------------------

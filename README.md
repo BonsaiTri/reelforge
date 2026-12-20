@@ -8,6 +8,17 @@ inspect, hand-edit, and re-render at any time — the render path never
 touches ASR or the LLM.
 
 Works on Windows, macOS (Apple Silicon and Intel), and Linux.
+
+### Windows x64 · dashboard quick start
+
+**0.1.2 is a development candidate, not a qualified upgrade.** Use an isolated Windows test account/VM only. No signing or clean-install claim. See the [qualification notes](docs/implementation/rf27-design.md).
+
+1. Verify `ReelForge-Setup-<version>+<revision>.exe` against its `.exe.sha256` and a trusted handoff. Close any previous instance; back up `%LOCALAPPDATA%\ReelForge`, custom work/config folders and exports before an upgrade. Run Setup as your normal user. Keep the desktop shortcut if desired; choose **Launch ReelForge**. Do not bypass Windows security controls.
+2. Next time use **ReelForge** on the desktop or Start menu. It opens the browser after local readiness. Clicking twice reopens the same dashboard. Closing a tab **does not stop work**.
+3. **Environment → Check local components**, then **Motion Studio → Test connections**. Local models, a compatible Ming service, alignment weights, Node/HyperFrames and Chrome are separately provisioned; [offline setup paths](docs/implementation/rf24-design.md). No Python or shell is needed to open the installed dashboard. No service is started on another machine.
+4. In **Motion Studio**, name a new project, enter a topic and optionally a script, choose your voice and click **Produce film** once. Watch the job, reload its URL or reopen from **Jobs**. Play/download a verified result. If blocked, check the stage, use **Review project & retry**, or edit a script offline.
+5. **Jobs → Delete** or select up to 100 finished rows → **Delete selected**. Confirm the count. This hides history and dashboard resume only. Films, projects, manifests, media, caches, settings and models remain on disk. Cancel active work first and wait for it to settle.
+6. **Stop ReelForge** → confirm when idle. Otherwise keep running, finish all accepted work, or explicitly cancel it and stop. Disconnection alone does not prove exit. Use the same shortcut to reconnect or restart. For port, permission or browser failures check `%LOCALAPPDATA%\ReelForge\logs\desktop.log` (or `REELFORGE_HOME\logs`) and retry. Never kill unrelated processes.
 Speech recognition is **Voxtral** (Mistral), run locally through
 Transformers; any OpenAI-compatible LLM endpoint can be used for planning.
 ## Local motion studio
@@ -444,7 +455,7 @@ reelforge/            Python package
 │   └── …             signals, scenes, candidates, director, render, captions
 ├── presets/          caption style presets
 ├── doctor.py         environment report (`reelforge doctor`, GUI card)
-├── desktop.py        native window + loopback server supervisor
+├── desktop.py        browser launch + loopback server supervisor
 ├── package.py        PyInstaller bundle + platform installers
 └── web/              optional FastAPI job API (loopback only)
     └── ui/index.html single-page GUI (no build step, all assets inline)
@@ -551,14 +562,11 @@ Gotchas from a real build:
 
 ```bash
 uv sync --extra desktop
-uv run reelforge-desktop           # native window
-uv run reelforge-desktop --browser # same UI in your default browser
+uv run reelforge-desktop           # opens your default browser
+uv run reelforge-desktop --browser # compatible explicit spelling
 ```
 
-The desktop app is a thin native window (WebView2 / WKWebView / GTK) around the
-same loopback job API that `reelforge serve` exposes — it is not a second
-implementation. It picks a free port on `127.0.0.1`, starts uvicorn in a thread,
-waits for `/health`, then opens the window. Nothing is ever sent off the machine.
+The desktop app uses the same loopback job API as `reelforge serve`. It picks a free port on `127.0.0.1` unless configured, starts uvicorn, then checks health and instance identity. Provider traffic depends on your network profile.
 
 The window is a three-view studio, themed obsidian/emerald/bronze from the
 ReelForge mark, navigated from a left rail:
@@ -593,7 +601,7 @@ time, and the header pill shows the environment state at a glance.
 | Target | Produces | Needs |
 |--------|----------|-------|
 | `python -m reelforge.package app` | `dist/ReelForge/` (onedir bundle) | PyInstaller |
-| `python -m reelforge.package windows` | `dist/ReelForge-Setup-<ver>.exe` | [Inno Setup 6](https://jrsoftware.org/isdl.php) (`winget install JRSoftware.InnoSetup`) |
+| `python -m reelforge.package windows` | `dist/ReelForge-Setup-<ver>+<revision>.exe` | [Inno Setup 6](https://jrsoftware.org/isdl.php) (`winget install JRSoftware.InnoSetup`) |
 | `python -m reelforge.package macos` | `dist/ReelForge-<ver>.dmg` (drag-to-Applications) | macOS + `hdiutil` |
 | `python -m reelforge.package linux` | `dist/reelforge_<ver>_amd64.deb` + `ReelForge-<ver>-linux-x86_64.tar.gz` | Linux + `dpkg-deb` |
 | `python -m reelforge.package all` | all of the above + `SHA256SUMS.txt` | the above |
@@ -605,9 +613,9 @@ installed app does **not** depend on a system FFmpeg. The engine resolves in
 order: the `REELFORGE_FFMPEG`/`REELFORGE_FFPROBE` override, then the bundled
 copy, then a `ffmpeg-full` Homebrew prefix, then `PATH`. All three platforms
 pin a static build with
-`libass`/`fontconfig` (BtbN auto-builds on Windows/Linux; Martin Riedl's build
+`libass`/`fontconfig` (Gyan 9.0.2 on Windows, BtbN on Linux; Martin Riedl's build
 server 9.0.2 on macOS), so caption burn-in works out of the box in the
-installer. `--skip-ffmpeg` leaves them out for a smaller build, and
+installer. `--skip-ffmpeg` is for developer app builds only, and
 `--no-build` packages an existing bundle instead of rebuilding it (a rebuild
 replaces `dist/ReelForge/` and would drop the staged FFmpeg).
 
@@ -642,7 +650,7 @@ Notes:
 - Renderer dependencies (Node/Chromium for HyperFrames) and any LLM service are external prerequisites, not bundled.
 - Do not promote public redistribution of the Windows installer without a YOLO (ultralytics) licensing review — the `reframe` extra pulls AGPL-licensed code.
 
-### Verified platforms
+### Historical build notes (not evidence for 0.1.2)
 
 | Artifact | Built | Verified |
 |----------|-------|----------|
@@ -680,7 +688,7 @@ The GUI uses the same API plus three read-only helpers: `GET /health`
 (liveness probe used before opening a window), `GET /api/options` (the exact
 backend default sets, so the dropdowns can never drift from the CLI) and
 `GET /api/doctor` (the environment report as JSON). `GET /jobs` lists recent
-jobs newest-first. `/jobs/{id}` also reports `progress`, `elapsed` and the
+jobs, including Studio attempts. See [history](docs/implementation/rf22-design.md), [production](docs/implementation/rf23-design.md) and [shutdown](docs/implementation/rf26-design.md) for the API. For Forge/Motion, `/jobs/{id}` also reports `progress`, `elapsed` and the
 resolved `args`, which is what drives the progress bar.
 
 ## License

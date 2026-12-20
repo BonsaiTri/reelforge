@@ -362,7 +362,7 @@
     <header>
       <strong>ReelForge</strong><span> / Motion studio</span>
       <div class="spacer"></div>
-      <a href="/">Footage editor</a><button id="new">＋ New project</button>
+      <a href="/#jobs">Jobs</a><a href="/">Footage editor</a><button id="new">＋ New project</button>
     </header>
     <div role="alert" id="notice"></div>
     <main>
@@ -423,6 +423,19 @@
         </details>
       </aside>
       <article>
+        <section id="tracking" class="card" hidden>
+          <small id="jobKey"></small>
+          <h2 id="jobName">Connecting…</h2>
+          <p id="jobStage" role="status"></p>
+          <progress id="activity" style="width:100%;accent-color:currentColor"></progress>
+          <p id="jobTimes"></p>
+          <p id="jobLast"></p>
+          <p id="connection" role="alert"></p>
+          <div class="row"><button id="cancelProduction">Cancel production</button>
+            <button id="editProduction">Open project</button></div>
+          <div id="result"></div>
+          <details><summary>Recent production events</summary><pre id="events"></pre></details>
+        </section>
         <section id="blank" class="card">
           <div class="eyebrow">01 / CREATIVE BRIEF</div>
           <h1>What story are we telling?</h1>
@@ -540,6 +553,7 @@
         </section>
       </aside>
     </main>
+    <script src="/dashboard.js"></script>
     <script>
       "use strict";
       const $ = (id) => document.getElementById(id),
@@ -608,12 +622,12 @@
             options($("narrator"), voices, $("narrator").value || "builtin");
           $("projects").replaceChildren();
           for (let [id, s] of Object.entries(r.projects)) {
-            const b = button(id, () => openProject(id), id === current ? "selected" : "");
+            const b = button(id, () => s.id && live(s.state) && !dirty ? follow(s.id) : openProject(id), id === current ? "selected" : "");
             b.append(el("small", [s.action, s.state].filter(Boolean).join(" / ")));
             $("projects").append(b);
             if (id === current) {
               showLog(s);
-              if (waiting && waiting === s.id && !["queued", "running"].includes(s.state)) {
+              if (waiting && waiting === s.id && !live(s.state)) {
                 waiting = "";
                 if (!dirty) await openProject(id, true);
                 else error("Render finished. Save your new edits, then reopen to refresh media.");
@@ -628,6 +642,8 @@
         }
       }
       function toggle(edit) {
+        if (location.hash.startsWith('#job=')) history.replaceState(null, '', location.pathname);
+        stopTracking();
         $("board").hidden = $("editor").hidden = !edit;
         $("blank").hidden = $("guide").hidden = edit;
       }
@@ -648,6 +664,7 @@
       };
       $("brief").onsubmit = async (e) => {
         e.preventDefault();
+        if ($('brief').ariaBusy === 'true') return;
         $("notice").textContent = "";
         const name = $("name").value.trim();
         const brief = {
@@ -661,18 +678,39 @@
             .map((x) => x.trim())
             .filter(Boolean),
         };
+        const submit = e.submitter, label = submit?.textContent;
+        const action = submit?.value || 'plan';
+        const controls = [...$('brief').elements];
+        $('brief').ariaBusy = 'true';
+        controls.forEach(x => x.disabled = true);
+        if (submit) submit.textContent = 'Submitting…';
         try {
-          let r = await request(api + "/p/" + encodeURIComponent(name), {
-            action: e.submitter?.value || "plan",
-            brief,
-            voice: $("narrator").value,
-          });
-          waiting = r.id || "";
-          current = name;
-          if (r.revision) await openProject(name, true);
-          await poll();
-        } catch (err) {
-          error(err);
+          const path = api + '/p/' + encodeURIComponent(name);
+          const body = JSON.stringify({action, brief, voice: $('narrator').value});
+          const hash = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(path+body));
+          const key = 'submission:' + Array.from(new Uint8Array(hash)).join('-');
+          const id = sessionStorage.getItem(key) || crypto.randomUUID().replaceAll('-','');
+          sessionStorage.setItem(key,id);
+          for (let attempt=0;; attempt++) {
+            try {
+              const r = await RF.request(path, {method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':id},body});
+              sessionStorage.removeItem(key);
+              $('notice').textContent = '';
+              if (r.id) follow(r.id);
+              else await openProject(name,true);
+              break;
+            } catch(err) {
+              if (err.status && err.status<500) throw err;
+              if (attempt===3) throw Error('Acceptance unknown. Retry this unchanged brief or check Jobs.');
+              error('Reconnecting to confirm submission…');
+              await new Promise(r=>setTimeout(r,700*2**attempt));
+            }
+          }
+        } catch (err) { error(err); }
+        finally {
+          $('brief').ariaBusy = 'false';
+          controls.forEach(x => x.disabled = false);
+          if (submit) submit.textContent = label;
         }
       };
       $("register").onsubmit = async (e) => {
@@ -727,7 +765,7 @@
           $("notice").textContent = "";
           $("player").pause();
           showLog(r.status);
-          waiting = ["queued", "running"].includes(r.status.state) ? r.status.id : "";
+          waiting = live(r.status.state) ? r.status.id : '';
           toggle(!!board);
           if (!board) {
             $("name").value = id;
@@ -1163,8 +1201,7 @@
               data.revision = r.revision;
               $("save").textContent = "Saved";
             } else {
-              waiting = r.id;
-              await poll();
+              follow(r.id);
             }
           } catch (e) {
             error(e);
@@ -1176,6 +1213,75 @@
           e.returnValue = "";
         }
       };
+      const live = s => ['running','queued','cancelling'].includes(s);
+      let generation=0, tick;
+      function stopTracking(){
+        generation++;
+        clearTimeout(tick);
+        $('tracking').hidden=true;
+        $('result').replaceChildren();
+      }
+      function follow(id){
+        if (location.hash==='#job='+id) track();
+        else location.hash='job='+id;
+      }
+      function track(){
+        const id=location.hash.match(/^#job=([0-9a-f]{32})$/)?.[1];
+        if(!id){toggle(!!board);return;}
+        stopTracking();
+        const version=generation;
+        current=waiting='';
+        for(const k of ['board','editor','blank','guide','cancelProduction','editProduction']) $(k).hidden=true;
+        for(const k of ['jobName','jobStage','jobTimes','jobLast','events','connection']) $(k).textContent='';
+        $('jobKey').textContent=id;
+        $('activity').hidden=false;
+        $('tracking').hidden=false;
+        $('tracking').scrollIntoView({block:'nearest'});
+        let delay=1000;
+        async function update(){
+          try {
+            const j=await RF.request('/jobs/'+id);
+            if(version!==generation || j.id!==id) return;
+            delay=1000;
+            $('connection').textContent='';
+            $('jobName').textContent=j.name+' · '+j.args.mode;
+            $('jobStage').textContent=[j.status,j.stage,j.units].filter(Boolean).join(' / ');
+            $('jobTimes').textContent=`Attempt ${j.attempt} · ${j.elapsed}s elapsed · updated ${new Date(j.updated*1000).toLocaleTimeString()}`;
+            $('events').textContent=j.log.join('\n');
+            $('jobLast').textContent=j.error || j.log.at(-1) || 'Waiting for a worker';
+            $('activity').hidden=!live(j.status);
+            $('cancelProduction').hidden=!live(j.status)||j.status==='cancelling';
+            $('cancelProduction').onclick=async()=>{
+              if(!confirm('Cancel this production at the next safe checkpoint?'))return;
+              try {await RF.request('/jobs/'+id+'/cancel',{method:'POST'});}
+              catch(e){if(version===generation) $('connection').textContent=e.message;}
+            };
+            if(!live(j.status)){
+              $('editProduction').hidden=false;
+              $('editProduction').textContent=j.status==='completed'?'Open project':'Review project & retry';
+              $('editProduction').onclick=()=>openProject(j.name);
+              if(j.release && j.status==='completed'){
+                const a=el('a','Download verified '+j.release.video), v=el('video');
+                a.download=j.release.video;
+                a.href=v.src='/jobs/'+id+'/artifact';
+                v.controls=true; v.preload='metadata';
+                v.onerror=()=>{a.remove();v.replaceWith(el('p','Output unavailable or replaced. Open the project to review its latest release.'));};
+                $('result').append(el('p',`${j.release.frames} frames · ${j.release.qa}`),v,a);
+              }
+              return;
+            }
+          }catch(e){
+            if(version!==generation)return;
+            if(e.status===404){$('connection').textContent='Job not found or removed from history.';$('activity').hidden=true;return;}
+            $('connection').textContent='Connection interrupted · reconnecting…';
+            delay=Math.min(delay*2,10000);
+          }
+          tick=setTimeout(update,delay);
+        }
+        update();
+      }
+      window.addEventListener('hashchange',track);
+      track();
       poll();
       setInterval(poll, 2200);
     </script>

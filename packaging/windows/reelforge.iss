@@ -39,6 +39,9 @@ ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayName=ReelForge
 UninstallDisplayIcon={app}\ReelForge.exe
 SetupLogging=yes
+CloseApplications=no
+RestartApplications=no
+ExtraDiskSpaceRequired=104857600
 ; ~250 MB unpacked: a one-file installer of that size is fine, but the *app*
 ; must stay onedir or every launch pays the unpack cost.
 DiskSpanning=no
@@ -60,16 +63,34 @@ Name: "{autodesktop}\ReelForge"; Filename: "{app}\ReelForge.exe"; Tasks: desktop
 [Run]
 Filename: "{app}\ReelForge.exe"; Description: "{cm:LaunchProgram,ReelForge}"; Flags: nowait postinstall skipifsilent
 
-[UninstallDelete]
-; Work dirs, cache and logs live in %LOCALAPPDATA%\ReelForge and are removed
-; with the app: leaving gigabytes of renders behind after an uninstall is worse
-; than losing a job someone forgot to export.
-Type: filesandordirs; Name: "{localappdata}\ReelForge"
-
+; No UninstallDelete: only remove installer-owned files and shortcuts.
 [Code]
-{ Fail early and clearly if the payload is missing rather than installing an
-  empty directory (a stale SourceDir is an easy mistake to make). }
-function InitializeSetup(): Boolean;
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Probe: String;
+  DataDir: String;
+  Exe: String;
+  Handle: TFileStream;
 begin
-  Result := True;
+  Result := '';
+  Exe := ExpandConstant('{app}\ReelForge.exe');
+  if FileExists(Exe) then begin
+    try
+      Handle := TFileStream.Create(Exe, fmOpenReadWrite or fmShareExclusive);
+      Handle.Free;
+    except
+      Result := 'Stop ReelForge in the dashboard before updating. Check folder permissions and retry.';
+      exit;
+    end;
+  end;
+  DataDir := ExpandConstant('{localappdata}\ReelForge');
+  if not ForceDirectories(DataDir) then begin
+    Result := 'Cannot create the per-user ReelForge data folder.';
+    exit;
+  end;
+  Probe := DataDir + '\.setup-' + IntToStr(Random(1000000000));
+  if not CreateDir(Probe) then
+    Result := 'Cannot write ReelForge app data. Check disk space and permissions.'
+  else
+    RemoveDir(Probe);
 end;

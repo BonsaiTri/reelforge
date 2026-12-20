@@ -73,7 +73,7 @@ def load_history(work_root: Path, limit: int, offset: int = 0) -> list[dict]:
     except (OSError, RuntimeError):
         return []
     for child in children:
-        if not _SESSION_RE.fullmatch(child.name):
+        if not _SESSION_RE.fullmatch(child.name) or (root / ('.hidden-' + child.name)).exists():
             continue
         jobs = child / "jobs"
         if not _resolve_child(child, jobs):

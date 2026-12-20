@@ -89,8 +89,8 @@ switch ($Target) {
         if ($LASTEXITCODE -ne 0) { Write-Error "smoke test failed."; exit 1 }
     }
     "desktop" {
-        Step "Installing web + desktop extras"
-        & uv sync --extra web --extra desktop
+        Step "Installing locked dashboard + Whisper + alignment + packaging dependencies"
+        & uv sync --locked --extra web --extra whisper --extra align --extra package
         if ($LASTEXITCODE -ne 0) { Write-Error "uv sync failed."; exit 1 }
         Step "Building the desktop app + staging FFmpeg"
         # The step that matters: this self-tests the bundle (starts it, requires
@@ -100,8 +100,8 @@ switch ($Target) {
         if ($LASTEXITCODE -ne 0) { Write-Error "desktop build failed."; exit 1 }
     }
     "installer" {
-        Step "Installing web + desktop + packaging extras"
-        & uv sync --extra web --extra desktop --extra package
+        Step "Installing locked dashboard + Whisper + alignment + packaging dependencies"
+        & uv sync --locked --extra web --extra whisper --extra align --extra package
         if ($LASTEXITCODE -ne 0) { Write-Error "uv sync failed."; exit 1 }
         Step "Building the desktop app, FFmpeg and the installer"
         & uv run python -m reelforge.package windows

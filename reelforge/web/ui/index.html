@@ -868,11 +868,13 @@ footer {
       <h2 class="forged">Recent jobs</h2>
       <span class="muted" id="jobs-count"></span>
       <span class="hspace"></span>
+      <button class="btn sm ghost danger" id="remove-selected" disabled>Delete selected</button>
       <button class="btn sm ghost" id="jobs-refresh" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
         Refresh
       </button>
     </div>
+    <p role="status" id="remove-result"></p>
     <div id="jobs-list"></div>
     <div class="empty-big hidden" id="jobs-empty">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"/></svg>
@@ -892,6 +894,13 @@ footer {
       </button>
     </div>
     <div class="card env-sum" id="env-summary"></div>
+    <div class="card" style="padding:18px;line-height:1.6">
+      <h3>Motion Studio · local setup</h3>
+      <p>Manual storyboards work without a provider. Plan needs a local model; narrated animation also needs local Ming, alignment and the renderer. No downloads or service changes.</p>
+      <button type="button" id="profile-check" class="btn sm ghost">Check local components</button>
+      <a href="/studio" class="btn sm ghost">Studio → Test connections</a>
+      <p id="profile-report" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></p>
+    </div>
     <div class="checks" id="checks"></div>
     <div class="card" style="margin-top:14px">
       <div class="group-label">
@@ -1596,45 +1605,95 @@ $("m-adv-head").addEventListener("click", () => {
 wireFilePick("m-vo-ref_f", "m-vo-ref-name");
 
 /* ================= jobs list ================= */
+$('profile-check').onclick=async()=>{
+  const out=$('profile-report'); out.textContent='Checking local components…';
+  try {
+    const {checks,mode,runtime}=await RF.request('/api/setup');
+    out.textContent=[`Network: ${mode} · offline runtime: ${runtime}`,
+      ...checks.map(c=>`${c.detected?'•':'Check'} ${c.name}: ${c.detail}`),
+      'Start your own loopback Ming service for narration. Test connections checks model responses and Ming health, not synthesis. Use Preview before a full render.'
+    ].join('\n');
+  } catch(e){out.textContent=e.message;}
+};
+let jobsVersion = 0;
+async function removeHistory(ids) {
+  if (!ids.length || document.getElementById('confirm-remove')) return;
+  const dialog = document.createElement('dialog');
+  dialog.id = 'confirm-remove';
+  dialog.style.cssText = 'margin:auto;width:min(460px,94vw);padding:24px;background:#16232b;color:white;border:1px solid #425159;border-radius:12px;line-height:1.6';
+  dialog.innerHTML = `<form method="dialog"><h3>Delete ${ids.length} finished job(s)?</h3>
+    <p style="margin:16px 0">Remove from history and dashboard resume only. Projects, films, sources and caches stay on disk.</p>
+    <button class="btn sm ghost" value="keep" autofocus>Keep jobs</button>
+    <button class="btn sm danger" value="delete">Delete from history</button></form>`;
+  document.body.append(dialog);
+  const accepted = await new Promise(resolve=>{
+    dialog.onclose=()=>resolve(dialog.returnValue==='delete');
+    dialog.showModal();
+  });
+  dialog.remove();
+  if (!accepted) return;
+  try {
+    const {results} = await RF.command('/jobs/delete', {ids});
+    const failed = results.filter(x => x.status !== 200);
+    $('remove-result').textContent = `${ids.length - failed.length} removed. ` + failed.map(x=>`${x.id}: ${x.reason}`).join('; ');
+  } catch(e) { $('remove-result').textContent = e.message; }
+  refreshJobs();
+}
+const checkedJobs = () => Array.from(document.querySelectorAll('#jobs-list input:checked'), e=>e.value);
+$('remove-selected').onclick=()=>removeHistory(checkedJobs());
+$('jobs-list').onchange=()=>{const n=checkedJobs().length; $('remove-selected').disabled=!n || n>100; $('remove-selected').textContent=`Delete selected (${n}/100)`;};
 async function refreshJobs() {
+  const version=++jobsVersion;
   let jobs = [];
   try { ({ jobs } = await (await fetch("/jobs")).json()); } catch { return; }
-  const active = jobs.filter((j) => j.status === "queued" || j.status === "running").length;
+  if (version !== jobsVersion) return;
+  const live=j=>['queued','running','cancelling'].includes(j.status);
+  jobs.sort((a,b)=>Number(live(b))-Number(live(a)));
+  const active = jobs.filter(live).length;
   const badge = $("nav-jobs-badge");
   badge.textContent = active;
   badge.classList.toggle("hidden", !active);
   $("jobs-count").textContent = jobs.length ? jobs.length + " job" + (jobs.length > 1 ? "s" : "") : "";
   $("jobs-empty").classList.toggle("hidden", jobs.length > 0);
   const box = $("jobs-list");
-  box.innerHTML = "";
-  for (const j of jobs) {
+  const selected = new Set(checkedJobs());
+  box.innerHTML = active ? '<h3>Active & queued</h3>' : '';
+  for (const [index,j] of jobs.entries()) {
+    if (index===active) box.insertAdjacentHTML('beforeend','<h3>Finished history</h3>');
+    const studio = j.args?.kind==='studio';
+    const open = ()=>studio ? location.assign('/studio#job='+j.id) : j.args?.kind==='motion' ? mWatch(j.id) : watch(j.id);
     const cls = { completed: "ok", running: "run", queued: "q", failed: "fail", cancelled: "canc", interrupted: "canc" }[j.status] || "q";
     const row = document.createElement("div");
     row.className = "job-row";
     row.innerHTML =
-      '<span class="jstat ' + cls + '">' + esc(j.status).toUpperCase() + "</span>" +
+      (live(j) ? '' : `<input aria-label="Select ${esc(j.id)}" type="checkbox" style="width:auto" value="${esc(j.id)}" ${selected.has(j.id)?'checked':''}>`) +
+      '<span class="jstat ' + cls + '">'  + esc(j.status).toUpperCase() + "</span>" +
       '<div class="jmeta"><span class="jid">' + esc(j.id) + "</span> · " +
-      esc((j.args && j.args.mode) || "—") + " · " + esc(j.stage || "") +
+      esc((j.name ? j.name+' · ' : '') + (j.args?.mode || '—')) + ' · ' + esc(j.stage || '') +
       (j.elapsed ? " · " + fmtDur(j.elapsed) : "") + "</div>" +
       '<span class="jact">' +
       '<button class="btn sm ghost" data-act="open" type="button">Open</button>' +
+      (live(j) ? '' : '<button class="btn sm ghost danger" data-act="delete">Delete</button>') +
+      (j.resumable && j.manifest ? '<button class="btn sm ghost" data-act="resume">Resume</button>' : '') +
       (j.status === "completed" && j.has_video ? '<a class="btn sm" href="/preview/' + esc(j.id) + '" download>Video</a>' : "") +
       (j.status === "completed" && j.edl ? '<a class="btn sm" href="/edl/' + esc(j.id) + '" download>EDL</a>' : "") +
       ((j.status === "running" || j.status === "queued") ? '<button class="btn sm ghost danger" data-act="cancel" type="button">Cancel</button>' : "") +
       "</span>";
     row.addEventListener("click", (e) => {
-      const act = e.target.closest("[data-act]");
-      if (act) {
-        e.stopPropagation();
-        if (act.dataset.act === "cancel") cancelJob(j.id);
-        else (j.args && j.args.kind === "motion" ? mWatch(j.id) : watch(j.id));
-        return;
-      }
-      if (j.args && j.args.kind === "motion") mWatch(j.id); else watch(j.id);
+      if(e.target.closest('input,a')) return;
+      const act = e.target.closest('[data-act]')?.dataset.act;
+      if (act==='cancel') cancelJob(j.id).then(refreshJobs);
+      else if (act==='delete') removeHistory([j.id]);
+      else if (act==='resume') fetch(`/jobs/${j.id}/resume`,{method:'POST'}).then(async r=>r.ok?open():toast('err','Resume refused',(await r.json()).detail));
+      else open();
     });
     box.appendChild(row);
   }
+  if (active===jobs.length && active) box.insertAdjacentHTML('beforeend','<p>No finished jobs.</p>');
+  box.onchange();
 }
+if(location.hash==='#jobs') setView('jobs');
+setInterval(()=>{if(!$('view-jobs').classList.contains('hidden') && !document.hidden) refreshJobs()},3200);
 $("jobs-refresh").addEventListener("click", refreshJobs);
 
 /* ================= boot ================= */
@@ -1651,5 +1710,6 @@ fetch("/health")
   .then((d) => { $("ver").textContent = (d.app || "reelforge") + " · local"; })
   .catch(() => { $("ver").textContent = "offline"; });
 </script>
+<script src="/dashboard.js"></script>
 </body>
 </html>

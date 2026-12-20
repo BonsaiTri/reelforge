@@ -102,6 +102,7 @@ def _installed(name: str) -> bool:
 _datas = [
     (os.path.join(_ROOT, "reelforge", "web", "ui", "index.html"), "reelforge/web/ui"),
     (os.path.join(_ROOT, "reelforge", "web", "ui", "studio.html"), "reelforge/web/ui"),
+    (os.path.join(_ROOT, "reelforge", "web", "ui", "dashboard.js"), "reelforge/web/ui"),
     (_write_build_info(), "reelforge"),
 ]
 _preset_dir = os.path.join(_ROOT, "reelforge", "presets")

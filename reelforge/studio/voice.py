@@ -200,6 +200,8 @@ def timeline(root: Path, project: Project, speaker: Speaker | None = None, log=p
             log(f"Ming: take {scene.take}, scene {i + 1}")
             speaker.speak(text, raw)
             save(stamp, {"sha": digest(raw)})
+        else:
+            log(f"Ming: narration cache hit, scene {i + 1}")
         clip = folder / digest([digest(raw), scene.rate, scene.narration, "align-1"])
         wav, meta = clip.with_suffix(".wav"), clip.with_suffix(".json")
         if not meta.exists() or not wav.exists() or load(meta)["sha"] != digest(wav):

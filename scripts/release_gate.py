@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import platform
 import shutil
 import subprocess
@@ -236,7 +237,11 @@ def gate_frozen_runtime() -> Gate:
         return g.blocked(f"package module unavailable: {exc}")
     try:
         exe = pkg.build_app()
+        if sys.platform == 'win32':
+            pkg.fetch_ffmpeg()
+            pkg.verify_bundled_tools(pkg.app_dir(exe))
         pkg.self_test(exe)
+        pkg.verify_windowed(exe)
         pkg.verify_endpoints(exe)
     except Exception as exc:
         return g.fail(f"desktop build or endpoint smoke failed: {exc}")
@@ -244,21 +249,32 @@ def gate_frozen_runtime() -> Gate:
                      "Isolated bundled-tool and frozen media workflows are not qualified.")
 
 
-def gate_installer() -> Gate:
+def gate_installer(*, reuse: bool = False) -> Gate:
     """G8 — Windows installer (Inno Setup)."""
     g = Gate("G8 Windows installer")
-    iscc = shutil.which("ISCC") or Path(
-        r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe").exists()
+    iscc = (shutil.which('ISCC') or Path(r'C:\Program Files (x86)\Inno Setup 6\ISCC.exe').is_file()
+            or (Path(os.getenv('LOCALAPPDATA', '')) / 'Programs/Inno Setup 6/ISCC.exe').is_file())
     if not iscc:
         return g.blocked("Inno Setup (ISCC) not installed — winget install "
                          "JRSoftware.InnoSetup; installer build needs it")
-    r = _run(["uv", "run", "python", "-m", "reelforge.package", "windows"])
+    args = [sys.executable, '-m', 'reelforge.package', 'windows']
+    if reuse:
+        args.append('--no-build')
+    r = _run(args)
     if r.returncode != 0:
         return g.fail(f"installer build failed: {r.stderr.strip()[-300:]}")
-    setups = sorted(DIST.glob("ReelForge-Setup-*.exe"))
-    if not setups:
-        return g.fail("installer build produced no Setup exe")
-    return g.ok(f"{setups[-1].name} built")
+    revision = _run(['git', 'rev-parse', '--short=12', 'HEAD'], check=True).stdout.strip()
+    setup = DIST / f'ReelForge-Setup-{_read_version()}+{revision}.exe'
+    if not setup.is_file():
+        return g.fail('installer missing or not stamped with this clean revision')
+    with setup.open('rb') as f:
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: f.read(1048576), b''):
+            digest.update(chunk)
+    check = setup.with_suffix('.exe.sha256')
+    if not check.exists() or check.read_text().strip() != f'{digest.hexdigest()}  {setup.name}':
+        return g.fail('installer SHA256 missing or mismatched')
+    return g.ok(f'{setup.name} built, SHA256 {digest.hexdigest()}')
 
 
 def gate_disposable_install() -> Gate:
@@ -360,10 +376,11 @@ def main() -> int:
         gates.extend([gate_source_build(), gate_checksums(), gate_stamp(), gate_ffmpeg(),
                       gate_contents_audit(), gate_profiles()])
     DIST = ROOT / "dist"
-    gates.extend([
-                  gate_frozen_runtime() if args.frozen else
-                  Gate("G7 frozen runtime smoke").blocked("Not run; requires --frozen."),
-                  gate_installer(), gate_disposable_install(), gate_other_os(), gate_ci(commit),
+    frozen = (gate_frozen_runtime() if args.frozen else
+              Gate('G7 frozen runtime smoke').blocked('Not run; requires --frozen.'))
+    installer = (Gate('G8 Windows installer').blocked('Frozen build failed; refusing stale bundle')
+                 if frozen.status == FAIL else gate_installer(reuse=args.frozen and frozen.detail.startswith('Built ')))
+    gates.extend([frozen, installer, gate_disposable_install(), gate_other_os(), gate_ci(commit),
                   gate_signing(), gate_licensing()])
     if (_run(["git", "rev-parse", "HEAD"], check=True).stdout.strip() != commit
             or _run(["git", "status", "--porcelain"], check=True).stdout.strip() != status):

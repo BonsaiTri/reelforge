@@ -399,12 +399,13 @@ def test_frozen_fallback_reports_instead_of_hanging(monkeypatch, tmp_path):
 
     monkeypatch.setattr(desktop, "open_window", lambda *a, **k: False)
     monkeypatch.setattr(desktop, "_frozen", lambda: True)
+    monkeypatch.setattr(desktop.webbrowser, 'open', lambda url: False)
     monkeypatch.setenv("REELFORGE_WORK", str(tmp_path / "work"))
     alerted = {}
     monkeypatch.setattr(desktop, "_alert", lambda title, msg: alerted.update(m=msg))
 
     assert desktop.main([]) == 1
-    assert "WebView2" in alerted["m"]
+    assert 'default browser' in alerted['m']
 
 
 def test_source_fallback_keeps_serving(monkeypatch, tmp_path):

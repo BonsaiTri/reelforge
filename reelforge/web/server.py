@@ -50,6 +50,7 @@ class WebJob:
     id: str
     # queued: accepted, waiting for a pool slot. The distinction matters: a
     # queued job has no pipeline running, so "cancel" must not claim it did.
+    busy: bool = False
     status: str = "queued"  # queued | running | completed | failed | cancelled
     stage: str = "queued"
     log: list = field(default_factory=list)
@@ -104,7 +105,8 @@ class WebJob:
                 "llm_endpoint": self.llm_endpoint,
                 "args": {
                     **{k: v for k, v in self.args.items()
-                       if k not in ("work_dir", "llm_url", "tts_url", "script_text")},
+                       if k not in ('work_dir', 'llm_url', 'tts_url', 'script_text', 'prompt',
+                                    'ref_text', 'instructions', 'vo_ref')},
                     **({"script_input": bool(self.args.get("script_text"))}
                        if self.args.get("kind") == "motion" else {}),
                 },
@@ -134,7 +136,8 @@ class JobRegistry:
         from concurrent.futures import ThreadPoolExecutor
 
         self.jobs: dict[str, WebJob] = {}
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        self.policy = None
         self.keep = keep
         self.executor = ThreadPoolExecutor(
             max_workers=max_workers, thread_name_prefix="reelforge-web"
@@ -143,6 +146,14 @@ class JobRegistry:
     def add(self, job: WebJob) -> None:
         with self.lock:
             self.jobs[job.id] = job
+
+    def enqueue(self, job):
+        with self.lock:
+            if self.policy:
+                raise HTTPException(409, "Server is stopping")
+            job.busy = True
+            self.add(job)
+            self.executor.submit(_worker, job, self)
 
     def get(self, job_id: str) -> WebJob | None:
         with self.lock:
@@ -154,25 +165,19 @@ class JobRegistry:
         return jobs[:limit]
 
     def prune(self) -> None:
-        """Forget old finished jobs and delete the disk they occupy.
-
-        Pruning only the dict left every job's upload, intermediate files and
-        render on disk forever — about 1 GB per job in a long session.
-        """
+        """Bound the in-memory list only. History eviction isn't disk cleanup."""
         with self.lock:
             excess = len(self.jobs) - self.keep
             if excess <= 0:
                 return
             finished = sorted(
-                (j for j in self.jobs.values() if j.status not in ("queued", "running")),
+                (j for j in self.jobs.values() if not j.busy and j.status not in ("queued", "running")),
                 key=lambda j: j.started,
             )
             dropped = finished[:excess]
             for job in dropped:
                 self.jobs.pop(job.id, None)
-        for job in dropped:
-            if job.work_dir:
-                shutil.rmtree(job.work_dir, ignore_errors=True)
+
 
     def shutdown(self) -> None:
         """Stop the pool so closing the window actually exits the process.
@@ -533,7 +538,9 @@ def _worker(job: WebJob, registry: JobRegistry) -> None:
         # The pool threads are long-lived: without this, `_tls.job` kept every
         # finished job and its log alive for the life of the process.
         _tls.job = None
-        registry.prune()
+        with registry.lock:
+            job.busy = False
+            registry.prune()
 
 
 def _worker_resume(job: WebJob, registry: JobRegistry, job_dir: Path) -> None:
@@ -553,7 +560,7 @@ def _worker_resume(job: WebJob, registry: JobRegistry, job_dir: Path) -> None:
             _settle(job, "cancelled", stage="cancelled")
             return
         try:
-            result = pipeline.resume_job(job_dir)
+            result = pipeline.resume_job(job_dir, cancel_event=job.cancel)
         except Cancelled:
             _settle(job, "cancelled", stage="cancelled")
             return
@@ -581,7 +588,9 @@ def _worker_resume(job: WebJob, registry: JobRegistry, job_dir: Path) -> None:
         _settle(job, "completed", stage="done", progress=1.0)
     finally:
         _tls.job = None
-        registry.prune()
+        with registry.lock:
+            job.busy = False
+            registry.prune()
 
 
 def _settle(
@@ -636,6 +645,7 @@ def create_app(
     max_bytes = max_upload_mb * 1024 * 1024
     max_workers = int(os.environ.get("REELFORGE_WEB_WORKERS", max_workers or 2))
     work_root.mkdir(parents=True, exist_ok=True)
+    work_root = work_root.resolve()
 
     _ensure_listener()
     # RF-06: after a crash/restart, manifests left in queued/running are
@@ -741,6 +751,11 @@ def create_app(
                         status_code=403,
                     )
         return await call_next(request)
+
+    @app.get('/dashboard.js')
+    def dashboard_js():
+        return FileResponse(Path(__file__).parent / 'ui/dashboard.js', media_type='text/javascript',
+                            headers={'Cache-Control': 'no-store'})
 
     @app.get("/health")
     def health() -> dict:
@@ -955,8 +970,7 @@ def create_app(
                 "llm_url": (llm_url or "").strip() or None,
             },
         )
-        registry.add(job)
-        registry.executor.submit(_worker, job, registry)
+        registry.enqueue(job)
         return {"id": job_id, "status": job.status, "work_dir": str(job_dir)}
 
     # Motion aspect whitelist: full-frame generated video needs a fixed
@@ -1092,27 +1106,27 @@ def create_app(
                 **({"instructions": instructions.strip()} if instructions and instructions.strip() else {}),
             },
         )
-        registry.add(job)
-        registry.executor.submit(_worker, job, registry)
+        registry.enqueue(job)
         return {"id": job_id, "status": job.status, "work_dir": str(job_dir)}
 
     @app.get("/jobs")
     def list_jobs() -> dict:
         """Recent jobs, newest first — what the desktop app shows on open."""
-        return {"jobs": [j.snapshot() for j in registry.recent(50)]}
+        rows = [j.snapshot() for j in registry.recent(len(registry.jobs) + 1)]
+        return {"jobs": rows + app.state.studio.history()}
 
     @app.get("/jobs/{job_id}")
     def get_job(job_id: str) -> dict:
         job = registry.get(job_id)
         if job is None:
-            raise HTTPException(404, f"unknown job: {job_id}")
+            return app.state.studio.detail(job_id)
         return job.snapshot()
 
     @app.post("/jobs/{job_id}/cancel")
     def cancel_job(job_id: str) -> dict:
         job = registry.get(job_id)
         if job is None:
-            raise HTTPException(404, f"unknown job: {job_id}")
+            return app.state.studio.cancel(job_id)
         with job.lock:
             # A queued job can be cancelled too: the worker checks the event
             # before it starts the pipeline.
@@ -1129,11 +1143,17 @@ def create_app(
         Never automatic. Valid upstream stages are reused through the engine
         cache; the job re-queues in the SAME job directory with attempts+1.
         """
+        with registry.lock:
+            return resume_locked(job_id)
+
+    def resume_locked(job_id):
+        if registry.policy:
+            raise HTTPException(409, "Server is stopping")
         job = registry.get(job_id)
         if job is None:
             raise HTTPException(404, f"unknown job: {job_id}")
         with job.lock:
-            if job.status not in ("failed", "cancelled", "interrupted"):
+            if job.busy or job.status not in ("failed", "cancelled", "interrupted"):
                 raise HTTPException(409, f"job is {job.status}, not resumable")
             if job.manifest is None or not job.manifest.is_file():
                 raise HTTPException(409, "job manifest missing — nothing to resume from")
@@ -1147,6 +1167,7 @@ def create_app(
             job.progress = 0.0
             job.started = time.monotonic()
             job.cancel = threading.Event()
+            job.busy = True
         registry.executor.submit(_worker_resume, job, registry, job_dir)
         return {"id": job_id, "status": "queued", "job_dir": str(job_dir)}
 
@@ -1186,6 +1207,9 @@ def create_app(
     from .studio import mount
 
     mount(app, work_root)
+    from . import lifecycle, queue_api
+    queue_api.mount(app)
+    lifecycle.mount(app)
     return app
 
 
@@ -1193,7 +1217,8 @@ def main(host: str | None = None, port: int | None = None) -> int:
     """Run the job API. Loopback only: the API is unauthenticated and can read
     and write local files through `source_path`, so binding it to a public
     interface would be a footgun."""
-    import uvicorn
+    from ..desktop import LocalServer
+    from ..supervisor import ownership, workspace
 
     host = host or os.environ.get("REELFORGE_WEB_HOST", "127.0.0.1")
     if not is_loopback(host):
@@ -1210,7 +1235,19 @@ def main(host: str | None = None, port: int | None = None) -> int:
     # Built here, not at import: `create_app()` owns a ThreadPoolExecutor, and a
     # module-level instance leaked that pool (never shut down) for every process
     # that merely imported the module — including the test suite.
-    uvicorn.run(create_app(), host=host, port=port)
+    with ownership(workspace()) as (existing, publish):
+        if existing:
+            print(f'ReelForge is already running at {existing}')
+            return 0
+        app = create_app(work_root=workspace())
+        with LocalServer(app, host, port) as listener:
+            publish(app, listener.url)
+            print(f'ReelForge is running at {listener.url}', flush=True)
+            try:
+                while listener._thread.is_alive():
+                    time.sleep(.25)
+            except KeyboardInterrupt:
+                pass
     return 0
 
 
