@@ -200,12 +200,13 @@ def tts_settings(
     base_url: str | None = None,
     ref_audio: str | Path | None = None,
     ref_text: str | None = None,
+    instructions: str | None = None,
     config_path: str | Path | None = None,
 ) -> TtsSettings:
     """Per-job overrides on top of the layered config.
 
-    `base_url`/`ref_audio`/`ref_text` win when non-empty; everything else
-    falls through to env / tts.json / defaults.
+    `base_url`/`ref_audio`/`ref_text`/`instructions` win when non-empty;
+    everything else falls through to env / tts.json / defaults.
     """
     s = load_tts_config(config_path)
     if base_url:
@@ -214,6 +215,8 @@ def tts_settings(
         s = _replace(s, ref_audio=Path(ref_audio).expanduser())
     if ref_text is not None:
         s = _replace(s, ref_text=ref_text)
+    if instructions:
+        s = _replace(s, instructions=instructions)
     return s
 
 
@@ -424,10 +427,18 @@ class TTS:
         if self.settings.voice:
             payload["voice"] = self.settings.voice
         if self.settings.instructions:
+            # `instruction` (singular) is the field Ming-3.0-tts servers use;
+            # `instructions` is the vLLM-Omni/SGLang spelling. Send both —
+            # unknown fields are ignored by either dialect.
+            payload["instruction"] = self.settings.instructions
             payload["instructions"] = self.settings.instructions
         if self.settings.ref_audio is not None:
             payload["ref_audio"] = encode_ref_audio(self.settings.ref_audio)
         if self.settings.ref_text:
+            # `prompt_text` pairs with a server-side reference voice
+            # (`voice` = a .wav stem in the server's voices dir); `ref_text`
+            # is the vLLM-Omni spelling. Send both.
+            payload["prompt_text"] = self.settings.ref_text
             payload["ref_text"] = self.settings.ref_text
         receipt = self._post_speech(payload, cancel_event=cancel_event)
         return self._write_atomic(out, receipt.data)

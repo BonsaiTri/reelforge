@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import time
@@ -10,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.request import Request
 
-from pydantic import ValidationError
+from pydantic import Field, ValidationError, create_model
 
 from ..engine import network
 from ..engine.context import context_from_entry, estimate_tokens
@@ -128,7 +129,7 @@ class Directors:
         for attempt in range(self.retries + 1):
             for i in range(len(self.nodes)):
                 p = self.nodes[(i + offset) % len(self.nodes)]
-                budget = 2048 if contract is Script else 512
+                budget = 2048 if issubclass(contract, Script) else 512
                 if p.context_tokens and estimate_tokens(content) * 1.3 + budget + 256 > p.context_tokens:
                     errors.append("context exhausted")
                     continue
@@ -183,6 +184,73 @@ def manual_board(brief: Brief) -> Project:
     return Project(brief=brief, scenes=scenes)
 
 
+def long_script(cache, brief, team, log):
+    """Keep writer/editor responses bounded, checkpointing each coherent section independently."""
+    sections = math.ceil(brief.seconds / 90)
+    outline_type = create_model(
+        "Outline",
+        __base__=Script,
+        lines=(Script.model_fields["lines"].annotation, Field(min_length=sections, max_length=sections)),
+    )
+    outline_path = cache / "outline.json"
+    if outline_path.exists():
+        outline = outline_type.model_validate(load(outline_path))
+    else:
+        log(f"Outlining {sections} chapters")
+        outline = team.ask(
+            "outline editor",
+            outline_type,
+            f"Outline one continuous English documentary in exactly {sections} distinct chapters. "
+            "One short sentence per chapter describing its new contribution. Open with a puzzle, "
+            "develop an explanation with examples, close with a useful takeaway. No invented evidence. "
+            + brief.model_dump_json(),
+        )
+        save(outline_path, outline)
+    lines = []
+    target = round(brief.seconds * 2.2)
+    for i, focus in enumerate(outline.lines):
+        path = cache / f"chapter-{i + 1:02}.json"
+        if path.exists():
+            lines.extend(Script.model_validate(load(path)).lines)
+            continue
+        words = round(target * (i + 1) / sections) - round(target * i / sections)
+        shots = round(words / 16)
+        log(f"Writing chapter {i + 1}/{sections} · {words} words")
+        context = json.dumps(dict(brief=brief.model_dump(), outline=outline.lines, previous=lines[-2:]))
+        rules = f"""Write ONLY chapter {i + 1} of {sections}: {focus}
+Target {words} words in about {shots} short narration lines, one per scene, at most 18 lines.
+Use natural spoken English. Spell numbers out. No labels, headings, stage directions or sound cues.
+Continue from the previous lines without repeating them. Only the first chapter opens the film;
+only the last concludes it. Keep the argument consistent. Use the source notes as evidence;
+never invent quotations or statistics. Context: {context}"""
+        draft_path = path.with_suffix(".draft.json")
+        if draft_path.exists():
+            draft = Script.model_validate(load(draft_path))
+        else:
+            draft = team.ask("chapter writer", Script, rules, i)
+            save(draft_path, draft)
+        for attempt in range(2):
+            count = sum(len(line.split()) for line in draft.lines)
+            edited = team.ask(
+                "chapter editor",
+                Script,
+                f"{rules}\nEdit this {count}-word draft for pacing, clarity and accuracy. "
+                f"Aim for {words} words. Return only the revised lines: {draft.model_dump_json()}",
+                i + 1 + attempt,
+            )
+            count = sum(len(line.split()) for line in edited.lines)
+            if 0.8 * words <= count <= 1.2 * words and 1 <= len(edited.lines) <= 18:
+                save(path, edited)
+                lines.extend(edited.lines)
+                break
+            draft = edited
+        else:
+            raise RuntimeError(
+                f"Chapter {i + 1}: unable to fit narration budget. Resume the same brief to retry."
+            )
+    return Script(lines=lines)
+
+
 def plan(root: Path, brief: Brief, *, timeout=120, retries=1, log=print):
     root.mkdir(exist_ok=True, parents=True)
     if (root / "project.json").exists():
@@ -200,6 +268,8 @@ def plan(root: Path, brief: Brief, *, timeout=120, retries=1, log=print):
         script = Script(lines=brief.script)
     elif path.exists():
         script = Script.model_validate(load(path))
+    elif brief.seconds > 180:
+        script = long_script(cache, brief, team, log)
     else:
         draft = cache / "draft.json"
         target = round(brief.seconds * 2.2)
@@ -213,6 +283,7 @@ def plan(root: Path, brief: Brief, *, timeout=120, retries=1, log=print):
 Target {target} words TOTAL in {min(24, max(1, round(brief.seconds / 5)))} short lines.
 Open with a concrete puzzle, explain the mechanism, finish with a useful insight. Use the supplied evidence;
 no invented statistics, quotations or stage directions. Spell numbers for speech.
+Only spoken words. Never include music, sound cues, timestamps or production instructions.
 Brief: {brief.model_dump_json()}""",
             )
         )
@@ -222,7 +293,7 @@ Brief: {brief.model_dump_json()}""",
             Script,
             f"""Review this draft against the brief. Return the revised script only.
 Remove contradictions, unsupported claims, awkward phrasing and unsafe advice. Keep the shot count.
-Use a worked example. Make every line speakable, no isolated punctuation, no numerals.
+Use a worked example. Spoken words only: no isolated punctuation, numerals, sound cues or directions.
 Fit in {target} words across all lines combined. This is a hard voiceover budget.
 Brief: {brief.model_dump_json()}\nDraft: {script.model_dump_json()}""",
             1,
@@ -257,7 +328,7 @@ Anchor: one exact spoken word to trigger the reveal.
 Graphic options: signal (waves traveling from A to B), storm (lightning), flow (steps), orbit (system),
 type (one big takeaway), bars (only for comparable explicit quantities; one number per label).
 Short labels, at most two except for flow/bars. Values [] unless chart. Vary shots.
-Choose subtle sound on the reveal: tick for numbers, rush for travel, pulse for impact, none for quiet.
+Choose a sound design hint from tick, rush, pulse or none. Prefer quiet where a cue adds little.
 Prefer a type shot with a short numeric label for a worked example.
 Don't contradict the evidence: {brief.notes}""",
             i,
@@ -266,7 +337,11 @@ Don't contradict the evidence: {brief.notes}""",
         return d
 
     with ThreadPoolExecutor(max_workers=max(1, len(team.nodes))) as pool:
-        shots = list(pool.map(direct, enumerate(script.lines)))
+        shots = []
+        for shot in pool.map(direct, enumerate(script.lines)):
+            shots.append(shot)
+            if len(shots) % 10 == 0:
+                log(f"Storyboard: {len(shots)}/{len(script.lines)} scenes")
     project = Project(
         brief=brief,
         scenes=[Scene(narration=line, **d.model_dump()) for line, d in zip(script.lines, shots, strict=True)],

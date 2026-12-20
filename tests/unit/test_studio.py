@@ -9,11 +9,11 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from reelforge.studio import Brief, Project, Scene, Script, digest, load, save
-from reelforge.studio.director import Directors, capacity, plan, probe
-from reelforge.studio.finish import clock, mix, score
+from reelforge.studio import Brief, Placement, Project, Scene, Script, digest, load, save
+from reelforge.studio.director import Directors, capacity, long_script, manual_board, plan, probe
+from reelforge.studio.finish import clock, mix
 from reelforge.studio.motion import composition, phrases
-from reelforge.studio.voice import RATE, align, check_speech, pcm, register
+from reelforge.studio.voice import RATE, align, check_speech, pcm, prompt_excerpt, register
 from reelforge.web.server import create_app
 
 
@@ -105,6 +105,39 @@ def test_check_speech_and_timing():
         align("missing", [], 0.1, {}, (0, 1))
 
 
+def test_short_voice_prompt_unchanged():
+    data = audio()
+    assert prompt_excerpt(data, "Hello.") == (data, "Hello.")
+
+
+def test_excerpt_keeps_wav_and_transcript_together(monkeypatch):
+    original = io.BytesIO()
+    with wave.open(original, "wb") as f:
+        f.setparams((2, 2, 16000, 0, "NONE", "not compressed"))
+        f.writeframes(np.arange(2 * 16000 * 32, dtype="<i2").tobytes())
+
+    class Speech:
+        _vocab = {"A": 1, "B": 2, "C": 3, "D": 4, "E": 5}
+
+        def __init__(self, device, local_only):
+            assert device == "cpu" and local_only
+
+        def emissions(self, path):
+            assert path.exists()
+            return [1, 2, 3, 4, 5], 3.0
+
+    monkeypatch.setattr("reelforge.studio.voice.Wav2Vec2Aligner", Speech)
+    data = original.getvalue()
+    excerpt, text = prompt_excerpt(data, "A B. C D E")
+    assert text == "A B."
+    with wave.open(io.BytesIO(excerpt)) as part, wave.open(io.BytesIO(data)) as source:
+        assert part.getnchannels() == 2 and part.getframerate() == 16000
+        assert 5.9 < part.getnframes() / 16000 < 6
+        assert part.readframes(part.getnframes()) == source.readframes(part.getnframes())
+    with pytest.raises(ValueError, match="5–10 second"):
+        prompt_excerpt(data, "Not the right transcript")
+
+
 def test_authorization(tmp_path):
     with pytest.raises(ValueError):
         register(tmp_path, audio(), "text", authorized=False)
@@ -127,8 +160,11 @@ def test_mix_exact_sample_clock(tmp_path):
         assert max(np.abs(np.frombuffer(f.readframes(f.getnframes()), "<i2").astype(int))) < 32767
     assert "00:00:01,440" in (tmp_path / "subtitles.srt").read_text()
     assert clock(3661.9999) == "01:01:02,000"
-    assert not score(0, 1024, "off").any()
-    assert np.allclose(score(0, 2 * RATE, "clock")[RATE:], score(1, RATE, "clock"))
+    for name in ("music", "sfx", "ambience"):
+        with wave.open(str(tmp_path / f"{name}.wav")) as f:
+            assert not any(f.readframes(f.getnframes()))
+    assert digest(tmp_path / "voice.wav") == digest(tmp_path / "mix.wav")
+    assert wav.read_bytes() == audio()
 
 
 def test_phrasing_does_not_orphan_last_word():
@@ -144,6 +180,55 @@ def test_local_policy_and_context():
     assert not probe("https://example.com/v1")["ready"]
     assert capacity({"context_length": 1048576, "status": {"args": ["--ctx-size", "262144"]}}) == 262144
     assert capacity({}) is None
+
+
+def test_longform_limits_and_late_audio():
+    script = [f"Spoken scene {i}." for i in range(360)]
+    project = manual_board(Brief(topic="Long", seconds=1800, script=script))
+    assert len(Project.model_validate(project.model_dump()).scenes) == 360
+    assert Placement(scene=360, asset="0" * 16, track="music").scene == 360
+    with pytest.raises(ValidationError):
+        Brief(topic="Long", seconds=1801)
+    with pytest.raises(ValidationError):
+        Brief(topic="Long", script=script + ["One too many."])
+    with pytest.raises(ValidationError):
+        Placement(scene=361, asset="0" * 16, track="music")
+
+
+def test_chapter_checkpoints_resume_and_pacing(tmp_path):
+    calls = []
+
+    class Team:
+        def ask(self, role, contract, prompt, offset=0):
+            calls.append(role)
+            if role == "outline editor":
+                return contract(lines=["Start", "Develop", "Close"])
+            if role == "chapter writer" and offset == 1 and calls.count(role) == 2:
+                raise RuntimeError("interrupted")
+            if role == "chapter editor" and calls.count(role) == 1:
+                return contract(lines=["Too short."])
+            return contract(lines=["A paragraph of spoken words. " * 3] * 12)
+
+    brief = Brief(topic="Wind", seconds=240)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        long_script(tmp_path, brief, Team(), print)
+    script = long_script(tmp_path, brief, Team(), print)
+    assert len(script.lines) == 36
+    assert calls.count("outline editor") == 1 and calls.count("chapter editor") == 4
+    assert long_script(tmp_path, brief, None, print) == script
+
+
+def test_longform_web(tmp_path):
+    with TestClient(create_app(work_root=tmp_path), base_url="http://localhost") as client:
+        assert 'max="1800"' in client.get("/studio").text
+        url = "/studio/api/p/long"
+        brief = dict(topic="Long", seconds=1800, script=["A short line."] * 30)
+        assert client.post(url, json=dict(action="manual", brief=brief)).status_code == 200
+        data = client.get(url).json()
+        assert len(data["project"]["scenes"]) == 30
+        assert data["project"]["brief"]["seconds"] == 1800
+        brief["seconds"] = 1801
+        assert client.post(url + "er", json=dict(action="manual", brief=brief)).status_code == 422
 
 
 def test_resume_without_model_does_not_overwrite_edits(tmp_path):

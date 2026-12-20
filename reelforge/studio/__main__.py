@@ -9,7 +9,11 @@ from . import Brief, Project, load, save
 
 def main():
     cli = argparse.ArgumentParser(description="ReelForge local studio")
-    cli.add_argument("action", choices=["probe", "plan", "produce", "render", "preview", "register"])
+    cli.add_argument(
+        "action", choices=["probe", "plan", "produce", "render", "preview", "register", "library", "remix"]
+    )
+    cli.add_argument("--sources", type=Path, help="Library JSON with sfx, music, ambience path lists")
+    cli.add_argument("--search", default="")
     cli.add_argument("folder", nargs="?", type=Path, default=Path("work/studio/film"))
     cli.add_argument("--brief", type=Path)
     cli.add_argument("--topic")
@@ -23,6 +27,15 @@ def main():
     from .director import Directors, plan
 
     root = a.folder.resolve()
+    if a.action == "library":
+        from .library import Sources, scan, search
+
+        sources = Sources.model_validate(load(a.sources)) if a.sources else None
+        _, assets, errors = scan(root.parent, sources)
+        print(json.dumps(dict(total=len(assets), items=search(assets, a.search), errors=errors), indent=2))
+        return
+    if a.action == "remix" and a.voice:
+        cli.error("Changing voice requires render, not remix")
     if a.action == "probe":
         print(json.dumps(Directors(a.timeout).health, indent=2))
         return
@@ -49,7 +62,7 @@ def main():
     if a.action != "plan":
         from .finish import export
 
-        print(export(root, project, preview=a.action == "preview"))
+        print(export(root, project, preview=a.action == "preview", remix=a.action == "remix"))
 
 
 if __name__ == "__main__":

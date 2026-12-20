@@ -13,10 +13,11 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import Field
 
 from ..studio import Brief, Project, Record, digest, load, save
+from ..studio.library import Sources, decode, read_library, resolve, scan, search
 
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}")
 FILES = {
@@ -29,11 +30,16 @@ FILES = {
     "qa.json",
     "preview-qa.json",
     "mix.wav",
+    "voice.wav",
+    "sfx.wav",
+    "music.wav",
+    "ambience.wav",
+    "audio-edit.json",
 }
 
 
 class Job(Record):
-    action: Literal["manual", "plan", "produce", "save", "preview", "render"]
+    action: Literal["manual", "plan", "produce", "save", "preview", "render", "remix"]
     brief: Brief | None = None
     project: Project | None = None
     revision: str | None = None
@@ -99,6 +105,14 @@ class Studio:
             else:
                 if not job.project or not board or job.revision != digest(board):
                     raise HTTPException(409, "Missing or changed storyboard; reopen it before editing")
+                from ..studio.finish import lock_legacy, locked
+
+                lock_legacy(path, board)
+                if job.action == "remix":
+                    try:
+                        locked(path, job.project)
+                    except (OSError, ValueError) as exc:
+                        raise HTTPException(409, str(exc)) from exc
                 save(path / "project.json", job.project)
                 if job.action == "save":
                     return {"revision": digest(job.project.model_dump())}
@@ -152,7 +166,7 @@ class Studio:
             if job.action != "plan":
                 from ..studio.finish import export
 
-                export(path, board, preview=job.action == "preview", log=log)
+                export(path, board, preview=job.action == "preview", remix=job.action == "remix", log=log)
             state["state"] = "done"
         except Exception as exc:
             state["state"] = "failed"
@@ -185,6 +199,39 @@ def mount(app: FastAPI, root: Path):
             p.stem for p in (studio.root / "voices").glob("voice-*.json") if p.with_suffix(".wav").exists()
         ]
         return {"projects": projects, "voices": ["builtin", *sorted(voices)]}
+
+    @app.get("/studio/api/library")
+    def library(q: str = "", kind: str = ""):
+        sources, assets, errors = read_library(studio.root)
+        hits = [
+            {k: v for k, v in a.items() if k not in ("path", "stamp", "metadata")}
+            for a in search(assets, q, kind)
+        ]
+        return dict(sources=sources, total=len(assets), items=hits, errors=errors[:20])
+
+    @app.post("/studio/api/library")
+    def configure(sources: Sources):
+        try:
+            scan(studio.root, sources)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+        return library()
+
+    @app.get("/studio/api/library/{asset_id}")
+    def audition(asset_id: str):
+        import io
+        import subprocess
+
+        sources, assets, _ = read_library(studio.root)
+        try:
+            x = decode(resolve(assets[asset_id], sources), 15, rate=24000)
+        except (OSError, KeyError, ValueError, subprocess.SubprocessError) as e:
+            raise HTTPException(404, "Audio unavailable. Rescan the library.") from e
+        data = io.BytesIO()
+        with wave.open(data, "wb") as wav:
+            wav.setparams((2, 2, 24000, 0, "NONE", "not compressed"))
+            wav.writeframes((x.clip(-1, 1) * 32767).astype("<i2").tobytes())
+        return Response(data.getvalue(), media_type="audio/wav", headers={"Cache-Control": "no-store"})
 
     @app.post("/studio/api/probe")
     def probe():
@@ -221,7 +268,8 @@ def mount(app: FastAPI, root: Path):
             raise HTTPException(404, "Project not found")
         board = optional(path / "project.json")
         return dict(
-            project=board,
+            project=Project.model_validate(board).model_dump() if board else None,
+            audio=optional(path / "audio-edit.json"),
             brief=optional(path / "brief.json"),
             revision=digest(board) if board else None,
             status=studio.status(path),

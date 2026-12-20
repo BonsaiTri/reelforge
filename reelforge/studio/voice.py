@@ -6,6 +6,7 @@ import io
 import json
 import math
 import re
+import tempfile
 import wave
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -18,7 +19,7 @@ from ..engine.alignment import Wav2Vec2Aligner
 from ..engine.ffmpeg import ffmpeg
 from ..engine.network import open_restricted_service
 from ..engine.scheduler import get_scheduler
-from ..engine.tts import LocalMingTTS
+from ..engine.tts import LocalMingTTS, TtsError
 from . import Project, digest, load, save
 
 RATE = 48000
@@ -45,6 +46,47 @@ def register(library: Path, audio: bytes, transcript: str, *, authorized: bool):
     return name
 
 
+def prompt_excerpt(audio: bytes, transcript: str) -> tuple[bytes, str]:
+    """Keep room in Ming's 512-position window for actual speech, without guessing transcript cuts."""
+    with wave.open(io.BytesIO(audio)) as src:
+        rate = src.getframerate()
+        duration = src.getnframes() / rate
+    if duration <= 10 and len(transcript) <= 180:
+        return audio, transcript
+    hint = "Use a clean 5–10 second voice reference with its exact English transcript."
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        (folder / "reference.wav").write_bytes(audio)
+        ffmpeg(["-i", "reference.wav", "-ar", "16000", "-ac", "1", "speech.wav"], cwd=folder)
+        aligner = Wav2Vec2Aligner(device="cpu", local_only=True)
+        with get_scheduler().acquire("align"):
+            ids, step = aligner.emissions(folder / "speech.wav")
+        try:
+            words = align(transcript, ids, step, {v: k for k, v in aligner._vocab.items()}, (0, duration))
+        except ValueError as exc:
+            raise ValueError("Could not align the long reference. " + hint) from exc
+    # Prefer a complete phrase before a confidently aligned next word. Remove leading silence.
+    start = max(0, words[0]["start"] - 0.15)
+    options = []
+    for i, w in enumerate(words[1:], 1):
+        length = w["start"] - start
+        text = " ".join(x["text"] for x in words[:i])
+        if length > 9.8 or len(text) > 180:
+            break
+        if length >= 2.5 and w["method"] == "ctc":
+            score = (length >= 4, text.endswith((".", "?", "!")), text.endswith((",", ";")), -abs(length - 7))
+            options.append((score, w["start"] - 0.045, text))
+    if not options:
+        raise ValueError("Could not find a safe reference boundary. " + hint)
+    _, stop, excerpt = max(options)
+    buf = io.BytesIO()
+    with wave.open(io.BytesIO(audio)) as src, wave.open(buf, "wb") as dest:
+        src.setpos(round(start * rate))
+        dest.setparams(src.getparams())
+        dest.writeframes(src.readframes(round((stop - start) * rate)))
+    return buf.getvalue(), excerpt
+
+
 class Ming:
     def __init__(self, library, name):
         self.tts = LocalMingTTS()
@@ -58,12 +100,20 @@ class Ming:
             self.reference = (library / (name + ".wav")).read_bytes()
             if not meta["authorized"] or meta["hash"] != digest(self.reference):
                 raise ValueError("Reference changed or not authorized")
-            self.transcript = meta["transcript"]
+            self.reference, self.transcript = prompt_excerpt(self.reference, meta["transcript"])
         self.identity = digest([health, name, digest(self.reference), self.transcript])
 
     def speak(self, text, out):
         with get_scheduler().acquire("tts"):
-            self.tts.synthesize(text, out, reference=self.reference, ref_text=self.transcript)
+            try:
+                self.tts.synthesize(text, out, reference=self.reference, ref_text=self.transcript)
+            except TtsError as exc:
+                if self.reference and "Synthesis failed" in str(exc):
+                    raise TtsError(
+                        "Ming could not synthesize the cloned voice. Try a clean 5–10 second WAV "
+                        "with an exact transcript, or shorten the narration line."
+                    ) from exc
+                raise
 
 
 def pcm(path):
@@ -127,6 +177,13 @@ def align(text, ids, step, vocabulary, window):
 
 
 def timeline(root: Path, project: Project, speaker: Speaker | None = None, log=print):
+    # Fail before contacting Ming, rather than silently changing a user's spoken copy.
+    for i, scene in enumerate(project.scenes, 1):
+        for line in (scene.narration, scene.pronunciation):
+            if re.search(r"(?i)(?:^|\[|\()\s*(?:sfx|music|sound effects?|ambience|bgm|fx)\s*[:\]\-)]", line):
+                raise ValueError(f"Scene {i}: move audio cues out of narration and into the audio timeline")
+    if not speaker and project.voice != "builtin":
+        log("Ming: preparing authorized voice reference locally")
     speaker = speaker or Ming(root.parent / "voices", project.voice)
     aligner = Wav2Vec2Aligner(device="cpu", local_only=True)
     fps = project.fps

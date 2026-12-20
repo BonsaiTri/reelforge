@@ -14,6 +14,7 @@ Transformers; any OpenAI-compatible LLM endpoint can be used for planning.
 
 For topic → storyboard → narrated animation, see [Motion Studio setup and operation](docs/STUDIO.md).
 The studio runs alongside the original editor at `/studio` and uses a separate editable project format.
+Use [Local audio library and the mixer](docs/STUDIO.md#local-audio-library-and-non-destructive-remixing) to index your own sounds and music, audition four stems, and remix a locked master without regenerating speech or animation. Ming is for narration only.
 Run `python -m reelforge.studio --help` for CLI entry points. The local Ming sidecar returns audio bytes;
 it does not need a remote TTS account or a shared filesystem. Models and renderer binaries are not bundled.
 

@@ -1543,6 +1543,7 @@ def run_motion(
     script_text: str | None = None,
     voice_backend: str | None = None,
     ref_text: str | None = None,
+    instructions: str | None = None,
     script: motion.MotionScript | None = None,
     job_dir: str | Path | None = None,
 ) -> tuple[None, Job]:
@@ -1734,7 +1735,7 @@ def run_motion(
                     from .engine.windows_voice import WindowsVoiceSynthesizer
                     tts = WindowsVoiceSynthesizer()
                 else:
-                    tts_settings = tts_mod.tts_settings(base_url=tts_url, ref_audio=vo_ref)
+                    tts_settings = tts_mod.tts_settings(base_url=tts_url, ref_audio=vo_ref, ref_text=ref_text, instructions=instructions)
                     tts = tts_mod.TTS(tts_settings)
                     if not tts.available():
                         raise motion.MotionError(

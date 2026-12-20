@@ -306,6 +306,56 @@
           gap: 5px;
         }
       }
+      #catalog {
+        max-height: 340px;
+        overflow: auto;
+      }
+      #catalog small {
+        display: block;
+        margin-top: 4px;
+        line-height: 1.4;
+      }
+      #catalog button {
+        width: 100%;
+        text-align: left;
+        overflow-wrap: anywhere;
+        margin: 3px 0;
+      }
+      #audition,
+      #stemPlayer {
+        width: 100%;
+        height: 34px;
+        margin-top: 8px;
+      }
+      #mixPanel .knobs {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+        gap: 4px 14px;
+      }
+      #mixPanel .knobs label {
+        min-width: 0;
+      }
+      #mixPanel summary,
+      #available {
+        overflow-wrap: anywhere;
+      }
+      #mixPanel button {
+        margin: 3px;
+      }
+      #mixPanel .lane {
+        position: relative;
+        height: 18px;
+        background: #192534;
+        border-radius: 4px;
+        overflow: hidden;
+      }
+      #mixPanel .lane span {
+        position: absolute;
+        background: var(--accent, #edb75a);
+        height: 100%;
+        border-left: 1px solid #0f1620;
+        opacity: 0.8;
+      }
     </style>
   </head>
   <body>
@@ -329,7 +379,38 @@
           <pre id="nodes">Tests model discovery, constrained chat and local Ming.</pre>
         </details>
         <details>
+          <summary>Local audio library</summary>
+          <p class="muted">
+            Studio-wide · one absolute path per line, outside Studio’s work folder. Sources stay read-only.
+            Audition up to 15 seconds.
+          </p>
+          <label
+            >Effects folders<textarea id="sfxRoots" rows="2" placeholder="D:\Audio\SFX"></textarea>
+          </label>
+          <label
+            >Music folders or tracks<textarea
+              id="musicRoots"
+              rows="2"
+              placeholder="D:\Audio\Music\theme.flac"
+            ></textarea>
+          </label>
+          <label>Ambience folders or tracks<textarea id="ambienceRoots" rows="2"></textarea></label>
+          <label><input type="checkbox" id="describe" /> Enrich tags with local AI (slower)</label>
+          <button id="indexAudio">Save &amp; rescan</button>
+          <pre id="libraryState"></pre>
+          <label>Search by name, mood or tag<input id="searchAudio" type="search" /></label>
+          <select id="category">
+            <option value="">All sources</option>
+            <option>sfx</option>
+            <option>music</option>
+            <option>ambience</option>
+          </select>
+          <audio controls id="audition" hidden></audio>
+          <div id="catalog"></div>
+        </details>
+        <details>
           <summary>Voice library</summary>
+          <small>For best results use 5–10 seconds of clean speech. Longer clips are aligned and excerpted locally.</small>
           <form id="register">
             <label>PCM WAV · 1–60 seconds<input name="audio" type="file" accept="audio/wav" required /></label
             ><label>Exact transcript<textarea name="transcript" required maxlength="2000"></textarea></label
@@ -354,7 +435,7 @@
                   pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,47}"
                   placeholder="e.g. night-sky" /></label
               ><label
-                >Target seconds<input type="number" id="seconds" min="5" max="180" value="24" required
+                >Target seconds · up to 30 min<input type="number" id="seconds" min="5" max="1800" value="24" required
               /></label>
             </div>
             <label
@@ -369,7 +450,7 @@
               >Source notes · evidence and creative direction<textarea id="notes" maxlength="6000"></textarea>
             </label>
             <label
-              >Optional English script · one scene per line<textarea
+              >Optional English script · up to 360 lines, 250 characters per scene<textarea
                 id="script"
                 rows="5"
                 placeholder="Leave blank for local scriptwriting and editorial review."
@@ -396,12 +477,30 @@
           <div class="row">
             <button id="save">Save edits</button><span class="spacer"></span
             ><button id="preview">Preview · 540p</button
+            ><button id="remix" title="Reuse the master picture and narration">Remix only</button
             ><button id="render" class="primary">Render master</button>
           </div>
           <video controls id="player" preload="metadata" hidden></video>
           <div id="quality"></div>
           <div id="versions" class="row"></div>
           <div id="timeline"></div>
+          <details id="mixPanel">
+            <summary>Audio timeline &amp; mixer</summary>
+            <p class="muted">
+              Choose a clip in Local audio library to audition it, then add it to the selected scene. Changes
+              are non-destructive. Times are seconds. Remix only keeps narration and picture locked.
+            </p>
+            <div id="available"></div>
+            <div class="row">
+              <button id="insertClip">＋ Add selected sound</button
+              ><button id="adopt">Edit last mix as manual clips</button>
+            </div>
+            <div class="knobs" id="direction"></div>
+            <div id="lanes"></div>
+            <audio controls id="stemPlayer" hidden></audio>
+            <div id="placements"></div>
+            <pre id="mixReport"></pre>
+          </details>
           <div class="row">
             <h2>Script &amp; storyboard</h2>
             <span class="spacer"></span><button id="add">＋ Scene</button>
@@ -517,7 +616,7 @@
               if (waiting && waiting === s.id && !["queued", "running"].includes(s.state)) {
                 waiting = "";
                 if (!dirty) await openProject(id, true);
-                else error('Render finished. Save your new edits, then reopen to refresh media.');
+                else error("Render finished. Save your new edits, then reopen to refresh media.");
               }
             }
           }
@@ -564,11 +663,11 @@
         };
         try {
           let r = await request(api + "/p/" + encodeURIComponent(name), {
-            action: e.submitter?.value || 'plan',
+            action: e.submitter?.value || "plan",
             brief,
             voice: $("narrator").value,
           });
-          waiting = r.id || '';
+          waiting = r.id || "";
           current = name;
           if (r.revision) await openProject(name, true);
           await poll();
@@ -655,6 +754,7 @@
           if (releases.length) play(r.status.action === "preview" && r.preview ? r.preview : releases[0]);
           draw();
           settings();
+          mixer();
         } catch (e) {
           error(e);
         }
@@ -716,7 +816,7 @@
         field(s, board, "voice", "Voice", voices);
         field(s, board.brief, "style", "Palette", ["midnight", "marine"]);
         for (let x of [
-          ["music", "Score", ["drift", "clock", "off"]],
+          ["music", "Local music · tempo preference", ["auto", "drift", "clock", "off"]],
           ["music_gain", "Music gain · 0–0.5"],
           ["fx_gain", "Effects gain · 0–0.6"],
           ["captions", "Burn in captions"],
@@ -767,7 +867,7 @@
           ["anchor", "Reveal on spoken word"],
           ["camera", "Camera", ["push", "pull", "lock"]],
           ["transition", "Entry", ["cut", "fade", "wipe"]],
-          ["sound", "Sound cue", ["none", "tick", "rush", "pulse"]],
+          ["sound", "Sound design hint", ["none", "tick", "rush", "pulse"]],
           ["pronunciation", "Optional alternate spoken line"],
           ["rate", "Speech rate · 0.8–1.25"],
           ["pause", "Tail pause · 0.1–2 s"],
@@ -776,12 +876,17 @@
           field(scene, board.scenes[selected], ...x);
         $("timeline").children[selected].scrollIntoView({ block: "nearest", inline: "nearest" });
         $("remove").disabled = board.scenes.length === 1;
-        $("add").disabled = board.scenes.length >= 24;
+        $("add").disabled = board.scenes.length >= 360;
         $("left").disabled = selected === 0;
         $("right").disabled = selected === board.scenes.length - 1;
       }
       function move(delta) {
         const s = board.scenes;
+        for (const c of board.audio.clips) {
+          if (c.scene === selected + 1) c.scene += delta;
+          else if (c.scene === selected + 1 + delta) c.scene -= delta;
+        }
+        mixer();
         s.splice(selected + delta, 0, ...s.splice(selected, 1));
         selected += delta;
         changed();
@@ -790,6 +895,12 @@
       $("left").onclick = () => move(-1);
       $("right").onclick = () => move(1);
       $("remove").onclick = () => {
+        const attached = board.audio.clips.filter((c) => c.scene === selected + 1);
+        if (attached.length && !confirm("Remove the manual audio clips attached to this scene as well?"))
+          return;
+        board.audio.clips = board.audio.clips.filter((c) => c.scene !== selected + 1);
+        for (const c of board.audio.clips) if (c.scene > selected + 1) c.scene--;
+        mixer();
         board.scenes.splice(selected, 1);
         selected = Math.max(0, selected - 1);
         changed();
@@ -797,18 +908,253 @@
       };
       $("add").onclick = () => {
         const copy = structuredClone(board.scenes[selected]);
+        for (const c of board.audio.clips) if (c.scene > selected + 1) c.scene++;
+        mixer();
         board.scenes.splice(++selected, 0, copy);
         changed();
         draw();
       };
-      for (let action of ["save", "preview", "render"])
+      let chosen = null,
+        libraryTimer,
+        searchVersion = 0;
+      const audioNames = new Map(),
+        channels = ["sfx", "music", "ambience"];
+      function displayAssets(r, initial) {
+        if (initial) {
+          for (const k of channels) $(k + "Roots").value = r.sources[k].join("\n");
+          $("describe").checked = r.sources.describe;
+        }
+        $("libraryState").textContent =
+          `${r.total} indexed · showing ${r.items.length}` +
+          (r.errors.length ? "\n" + r.errors.join("\n") : "");
+        $("catalog").replaceChildren();
+        for (const a of r.items) {
+          audioNames.set(a.id, a.name);
+          const b = button(a.name, () => {
+            chosen = a;
+            $("available").textContent = a.kind + " / " + a.name;
+            const player = $("audition");
+            player.hidden = false;
+            player.src = api + "/library/" + a.id;
+            player.play().catch(error);
+          });
+          b.append(
+            el(
+              "small",
+              `${a.kind} · ${a.duration.toFixed(2)} s · ${a.mood}${a.bpm ? " · " + a.bpm + " BPM" : ""}`,
+            ),
+          );
+          b.title = a.description + " / " + a.tags.join(", ");
+          $("catalog").append(b);
+        }
+      }
+      async function findSounds(initial = false) {
+        const version = ++searchVersion;
+        try {
+          const r = await request(
+            api + "/library?" + new URLSearchParams({ q: $("searchAudio").value, kind: $("category").value }),
+          );
+          if (version === searchVersion) displayAssets(r, initial);
+        } catch (e) {
+          error(e);
+        }
+      }
+      $("searchAudio").oninput = () => {
+        clearTimeout(libraryTimer);
+        libraryTimer = setTimeout(() => findSounds(), 200);
+      };
+      $("category").onchange = () => findSounds();
+      $("indexAudio").onclick = async () => {
+        $("indexAudio").disabled = true;
+        $("libraryState").textContent = "Scanning local audio…";
+        let source = { describe: $("describe").checked };
+        for (const k of channels)
+          source[k] = $(k + "Roots")
+            .value.split("\n")
+            .map((x) => x.trim())
+            .filter(Boolean);
+        try {
+          await request(api + "/library", source);
+          chosen = null;
+          $("available").textContent = "";
+          $("audition").pause();
+          await findSounds(true);
+        } catch (e) {
+          $("libraryState").textContent = e.message;
+        } finally {
+          $("indexAudio").disabled = false;
+        }
+      };
+      findSounds(true);
+      const players = [$("player"), $("audition"), $("stemPlayer")];
+      for (const player of players)
+        player.addEventListener("play", () => {
+          for (const other of players) if (other !== player) other.pause();
+        });
+      function mixer() {
+        const edit = board.audio,
+          last = data.audio;
+        $("remix").disabled = !data.release;
+        for (const id of ["direction", "lanes", "placements"]) $(id).replaceChildren();
+        $("stemPlayer").pause();
+        $("stemPlayer").hidden = true;
+        for (const [key, title] of [
+          ["ai", "Local AI director"],
+          ["auto_sfx", "Automatic effects"],
+          ["max_effects", "Max auto FX · 0 adaptive"],
+          ["auto_music", "Auto music if no manual track"],
+          ["review", "AI review of levels"],
+          ["direction", "Sound direction"],
+          ["revision", "New selection · increment"],
+        ])
+          field($("direction"), edit, key, title);
+        $("mixReport").textContent = [
+          ...(last?.decisions || []).map(
+            (x) => `${x.track} ${x.scene || "bed"} · ${x.reason || "Skipped: " + x.skip}`,
+          ),
+          last?.review,
+        ]
+          .filter(Boolean)
+          .join("\n");
+        $("adopt").disabled = !last?.clips.length || last.clips.length > 128;
+        for (const c of last?.clips || []) audioNames.set(c.asset, c.name);
+        for (const k of ["voice", ...channels]) {
+          const d = el("details"),
+            controls = el("div", undefined, "knobs"),
+            t = edit[k];
+          let summary = el(
+            "summary",
+            k.toUpperCase() + (last ? ` · ${last.stems[k].rms_db} dB RMS · last mix` : ""),
+          );
+          d.append(summary);
+          if (last) {
+            const lane = el("div", undefined, "lane");
+            const items =
+              k === "voice"
+                ? (data.timeline?.cuts || []).map((c) => ({
+                    sample: (c.start * last.rate) / data.timeline.fps,
+                    samples: c.samples,
+                    name: "Narration",
+                  }))
+                : last.clips.filter((c) => c.track === k);
+            for (const c of items) {
+              const mark = el("span");
+              const settings = last.settings[k],
+                start = settings.trim * last.rate,
+                end = last.samples - settings.end_trim * last.rate;
+              const shift = settings.offset * last.rate - start;
+              const first = Math.max(0, Math.max(c.sample, start) + shift),
+                stop = Math.min(last.samples, Math.min(c.sample + c.samples, end) + shift);
+              if (stop <= first) continue;
+              mark.style.left = (100 * first) / last.samples + "%";
+              mark.style.width = (100 * (stop - first)) / last.samples + "%";
+              mark.title = c.name + " @ " + (first / last.rate).toFixed(3) + "s";
+              lane.append(mark);
+            }
+            d.append(
+              lane,
+              button("Listen to stem", () => {
+                const a = $("stemPlayer");
+                a.hidden = false;
+                a.src = url() + "/" + k + ".wav";
+                a.play().catch(error);
+              }),
+            );
+          }
+          for (const [key, title] of Object.entries({
+            mute: "Mute",
+            solo: "Solo",
+            gain: "Gain ×",
+            offset: "Shift ±",
+            trim: "Trim start",
+            end_trim: "Trim end",
+            fade_in: "Fade in",
+            fade_out: "Fade out",
+            bass: "Bass dB",
+            treble: "Treble dB",
+            compress: "Compress",
+            ...(k === "voice" ? {} : { duck: "Voice duck · 0–1" }),
+          }))
+            field(controls, t, key, title);
+          d.append(controls);
+          $("lanes").append(d);
+        }
+        edit.clips.forEach((c, i) => {
+          const d = el("details"),
+            controls = el("div", undefined, "knobs");
+          d.append(el("summary", `${c.track} · Scene ${c.scene} · ${audioNames.get(c.asset) || c.asset}`));
+          field(controls, c, "event", "Anchor", ["entry", "reveal", "exit"]);
+          for (const [key, title] of Object.entries({
+            scene: "Scene",
+            offset: "Shift ±",
+            trim: "Source in",
+            duration: "Length · 0 auto",
+            gain: "Gain ×",
+            fade_in: "Fade in",
+            fade_out: "Fade out",
+            loop: "Loop",
+          }))
+            field(controls, c, key, title);
+          d.append(
+            controls,
+            button("Replace with selection", () => {
+              if (chosen?.kind !== c.track) return error("Select a " + c.track + " asset first");
+              c.asset = chosen.id;
+              changed();
+              mixer();
+            }),
+            button("Remove", () => {
+              edit.clips.splice(i, 1);
+              changed();
+              mixer();
+            }),
+          );
+          $("placements").append(d);
+        });
+      }
+      $("insertClip").onclick = () => {
+        if (!chosen) return error("Select a sound from Local audio library first");
+        const fx = chosen.kind === "sfx";
+        board.audio.clips.push({
+          asset: chosen.id,
+          track: chosen.kind,
+          scene: selected + 1,
+          event: fx ? "reveal" : "entry",
+          offset: 0,
+          gain: 1,
+          trim: 0,
+          duration: 0,
+          fade_in: fx ? 0.005 : 0.6,
+          fade_out: fx ? 0.08 : 0.8,
+          loop: !fx,
+        });
+        if (chosen.kind === "music" && board.music === "off") {
+          board.music = "auto";
+          settings();
+        }
+        changed();
+        mixer();
+        $("placements").lastChild.open = true;
+      };
+      $("adopt").onclick = () => {
+        if (!confirm("Replace manual clips with the last mix and turn off automatic selection?")) return;
+        board.audio.clips = data.audio.clips.map(
+          ({ name, sample, samples, actual_fades, source_version, ...clip }) => clip,
+        );
+        board.audio.auto_sfx = board.audio.auto_music = false;
+        changed();
+        mixer();
+      };
+      for (let action of ["save", "preview", "render", "remix"])
         $(action).onclick = async () => {
           try {
             if (waiting) throw Error("This project is already in production.");
-            if (action !== 'save') {
-              $('player').pause();
-              $('player').removeAttribute('src');
-              $('player').load();
+            if (action !== "save") {
+              for (const player of [$("player"), $("stemPlayer")]) {
+                player.pause();
+                player.removeAttribute("src");
+                player.load();
+              }
             }
             $("notice").textContent = "";
             const r = await request(url(), { action, project: board, revision: data.revision });

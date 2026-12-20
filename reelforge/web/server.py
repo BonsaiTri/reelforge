@@ -480,6 +480,8 @@ def _worker(job: WebJob, registry: JobRegistry) -> None:
                     _motion_kw["voice_backend"] = job.args["voice_backend"]
                 if job.args.get("ref_text"):
                     _motion_kw["ref_text"] = job.args["ref_text"]
+                if job.args.get("instructions"):
+                    _motion_kw["instructions"] = job.args["instructions"]
                 result = pipeline.run_motion(
                     job.args["prompt"],
                     job.output,
@@ -974,6 +976,7 @@ def create_app(
         script_text: str | None = Form(None),
         voice_backend: str | None = Form(None),
         ref_text: str | None = Form(None),
+        instructions: str | None = Form(None),
     ) -> dict:
         """Render a prompt or pasted narration as a narrated motion-graphics MP4."""
         if voice_backend is not None:
@@ -1086,6 +1089,7 @@ def create_app(
                 **({"script_text": script_text} if script_text else {}),
                 **({"voice_backend": voice_backend} if voice_backend else {}),
                 **({"ref_text": ref_text} if ref_text else {}),
+                **({"instructions": instructions.strip()} if instructions and instructions.strip() else {}),
             },
         )
         registry.add(job)

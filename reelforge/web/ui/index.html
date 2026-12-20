@@ -815,7 +815,7 @@ footer {
               <option value="ming">Ming TTS (configured endpoint)</option>
               <option value="ming-local">Local Ming TTS</option>
             </select>
-            <p class="muted" style="margin-top:4px">Auto uses Local Ming when launched with the Ming launcher. Otherwise, pasted scripts use Windows voice on Windows unless you choose another backend. Local Ming clones the voice from your reference clip; add its exact transcript below for best similarity. Configured Ming sends narration and any reference audio to its configured endpoint.</p>
+            <p class="muted" style="margin-top:4px">Auto uses Local Ming when launched with the Ming launcher. Otherwise, pasted scripts use Windows voice on Windows unless you choose another backend. Local Ming clones the voice from your reference clip; add its exact transcript below for best similarity. Configured Ming speaks with the voice named in tts.json (a .wav stem in the server's voices dir) and honors the delivery instructions below — it cannot ingest a reference clip over HTTP.</p>
           </div>
           <div class="field" id="m-f-vo-ref">
             <label class="filepick" for="m-vo-ref_f">
@@ -828,6 +828,10 @@ footer {
           <div class="field" id="m-f-ref-text">
             <label class="lbl" for="m-ref-text">Reference transcript (optional)</label>
             <textarea id="m-ref-text" rows="2" placeholder="Exact words spoken in the reference clip improves cloning."></textarea>
+          </div>
+          <div class="field" id="m-f-instructions">
+            <label class="lbl" for="m-instructions">Voice style / delivery (optional)</label>
+            <textarea id="m-instructions" rows="2" placeholder="e.g. Deep, gravelly narrator voice; slow, dramatic pace. Applied to configured Ming endpoints."></textarea>
           </div>
           <label class="toggle">
             <input type="checkbox" id="m-f-dry_run">
@@ -1565,6 +1569,7 @@ $("m-go").addEventListener("click", async () => {
   const usesCloning = motionUsesCloningControls();
   if (usesCloning && $("m-vo-ref_f").files.length) fd.append("vo_ref", $("m-vo-ref_f").files[0]);
   if (usesCloning && $("m-ref-text").value.trim()) fd.append("ref_text", $("m-ref-text").value.trim());
+  if ($("m-instructions").value.trim()) fd.append("instructions", $("m-instructions").value.trim());
   try {
     const res = await fetch("/motion", { method: "POST", body: fd });
     if (!res.ok) {
