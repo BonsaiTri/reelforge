@@ -1,0 +1,837 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Motion studio · ReelForge</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #101215;
+        --panel: #181b20;
+        --line: #30353f;
+        --fg: #edf0f4;
+        --dim: #99a3b1;
+        --accent: #c4f078;
+        --teal: #7bd8ce;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font:
+          14px/1.45 system-ui,
+          sans-serif;
+        background: var(--bg);
+        color: var(--fg);
+      }
+      header,
+      .row,
+      .tools {
+        display: flex;
+        gap: 9px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      header {
+        padding: 14px 22px;
+        border-bottom: 1px solid var(--line);
+        background: var(--panel);
+      }
+      header strong {
+        letter-spacing: -0.05em;
+        font-size: 21px;
+      }
+      header span,
+      small,
+      .muted {
+        color: var(--dim);
+      }
+      a {
+        color: var(--teal);
+        text-decoration: none;
+      }
+      a:hover {
+        text-decoration: underline;
+      }
+      .spacer {
+        flex: 1;
+      }
+      main {
+        display: grid;
+        grid-template-columns: 230px minmax(0, 1fr) 310px;
+        min-height: calc(100vh - 65px);
+      }
+      aside,
+      article {
+        min-width: 0;
+        padding: 20px;
+      }
+      aside {
+        background: var(--panel);
+        border-right: 1px solid var(--line);
+      }
+      aside:last-child {
+        border-left: 1px solid var(--line);
+      }
+      h1 {
+        font-size: 26px;
+        line-height: 1.2;
+        letter-spacing: -0.04em;
+        margin: 5px 0 15px;
+        overflow-wrap: anywhere;
+      }
+      h2,
+      summary {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.14em;
+        color: #bec8d4;
+        font-weight: 700;
+        margin: 0 0 14px;
+      }
+      summary {
+        cursor: pointer;
+      }
+      details {
+        border-top: 1px solid var(--line);
+        padding-top: 15px;
+        margin-top: 20px;
+      }
+      label {
+        display: block;
+        color: #b9c3d1;
+        font-size: 12px;
+        margin: 9px 0;
+        min-width: 0;
+      }
+      input,
+      select,
+      textarea,
+      button {
+        font: inherit;
+        border: 1px solid #373d48;
+        background: #111419;
+        color: var(--fg);
+        padding: 9px;
+        border-radius: 6px;
+        min-width: 0;
+      }
+      input,
+      select,
+      textarea {
+        display: block;
+        margin-top: 5px;
+        width: 100%;
+        font-size: 14px;
+      }
+      textarea {
+        resize: vertical;
+        min-height: 70px;
+      }
+      input[type="checkbox"] {
+        display: inline;
+        width: auto;
+        accent-color: var(--accent);
+      }
+      :focus-visible {
+        outline: 2px solid var(--teal);
+      }
+      button {
+        font-size: 13px;
+        font-weight: 600;
+        background: #262b32;
+        cursor: pointer;
+        padding: 8px 12px;
+      }
+      button:hover,
+      button.selected {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      button.primary {
+        background: var(--accent);
+        color: #182012;
+        border-color: var(--accent);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: wait;
+      }
+      #projects button {
+        display: block;
+        text-align: left;
+        width: 100%;
+        margin-bottom: 6px;
+        overflow-wrap: anywhere;
+      }
+      #projects small {
+        display: block;
+        margin-top: 4px;
+        font-weight: 400;
+      }
+      .pair {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+      .pair label {
+        margin: 3px 0;
+      }
+      .card {
+        max-width: 760px;
+        margin: 5vh auto 0;
+        padding: clamp(18px, 3vw, 40px);
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+      }
+      .eyebrow {
+        font: 12px monospace;
+        letter-spacing: 0.12em;
+        color: var(--accent);
+        margin-bottom: 16px;
+      }
+      video {
+        width: 100%;
+        background: #08090a;
+        max-height: 49vh;
+        border-radius: 9px;
+        display: block;
+        margin: 14px 0;
+      }
+      #timeline {
+        display: flex;
+        gap: 4px;
+        overflow: auto;
+        margin: 14px 0;
+        padding-bottom: 6px;
+      }
+      #timeline button {
+        min-width: 115px;
+        flex: 1;
+        text-align: left;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        border-top: 3px solid var(--teal);
+      }
+      #timeline .selected {
+        border-top-color: var(--accent);
+      }
+      #timeline small {
+        display: block;
+        font: 11px monospace;
+        margin-bottom: 9px;
+      }
+      #lines {
+        display: grid;
+        gap: 6px;
+        margin: 10px 0;
+      }
+      #lines textarea {
+        margin: 0;
+        min-height: 60px;
+        flex: 1;
+      }
+      #lines button {
+        align-self: stretch;
+      }
+      pre {
+        font:
+          12px/1.55 ui-monospace,
+          Consolas,
+          monospace;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-height: 240px;
+        overflow: auto;
+        color: #b7c4d6;
+      }
+      #notice {
+        position: sticky;
+        top: 0;
+        z-index: 3;
+        color: #ffcb89;
+        background: #302619;
+        padding: 10px 18px;
+        overflow-wrap: anywhere;
+      }
+      #notice:empty {
+        display: none;
+      }
+      #links {
+        margin: 15px 0;
+        font-size: 12px;
+      }
+      .tools {
+        margin-top: 15px;
+      }
+      #quality {
+        font: 12px/1.5 monospace;
+        color: var(--teal);
+        margin: 12px 0;
+      }
+      #scene {
+        margin-bottom: 20px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (max-width: 1060px) {
+        main {
+          grid-template-columns: 190px minmax(0, 1fr);
+        }
+        aside:last-child {
+          grid-column: 1/-1;
+          border-top: 1px solid var(--line);
+        }
+      }
+      @media (max-width: 670px) {
+        main {
+          display: block;
+        }
+        aside,
+        article {
+          padding: 14px;
+        }
+        .card {
+          margin-top: 0;
+        }
+        header {
+          padding: 12px;
+        }
+        .tools {
+          gap: 5px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>ReelForge</strong><span> / Motion studio</span>
+      <div class="spacer"></div>
+      <a href="/">Footage editor</a><button id="new">＋ New project</button>
+    </header>
+    <div role="alert" id="notice"></div>
+    <main>
+      <aside>
+        <h2>Projects &amp; queue</h2>
+        <div id="projects"></div>
+        <details open>
+          <summary>Production log</summary>
+          <pre id="log">No active project</pre>
+        </details>
+        <details>
+          <summary>Local servers</summary>
+          <button id="probe">Test connections</button>
+          <pre id="nodes">Tests model discovery, constrained chat and local Ming.</pre>
+        </details>
+        <details>
+          <summary>Voice library</summary>
+          <form id="register">
+            <label>PCM WAV · 1–60 seconds<input name="audio" type="file" accept="audio/wav" required /></label
+            ><label>Exact transcript<textarea name="transcript" required maxlength="2000"></textarea></label
+            ><label
+              ><input type="checkbox" name="authorized" value="yes" required /> I have permission to clone
+              this voice.</label
+            ><button>Register locally</button>
+          </form>
+          <small id="registered"></small>
+        </details>
+      </aside>
+      <article>
+        <section id="blank" class="card">
+          <div class="eyebrow">01 / CREATIVE BRIEF</div>
+          <h1>What story are we telling?</h1>
+          <form id="brief">
+            <div class="pair">
+              <label
+                >Project ID<input
+                  id="name"
+                  required
+                  pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,47}"
+                  placeholder="e.g. night-sky" /></label
+              ><label
+                >Target seconds<input type="number" id="seconds" min="5" max="180" value="24" required
+              /></label>
+            </div>
+            <label
+              >Topic or working title<input
+                id="topic"
+                required
+                maxlength="500"
+                placeholder="Why does thunder follow lightning?"
+            /></label>
+            <label>Audience<input id="audience" value="curious adults" maxlength="100" /></label>
+            <label
+              >Source notes · evidence and creative direction<textarea id="notes" maxlength="6000"></textarea>
+            </label>
+            <label
+              >Optional English script · one scene per line<textarea
+                id="script"
+                rows="5"
+                placeholder="Leave blank for local scriptwriting and editorial review."
+              ></textarea>
+            </label>
+            <div class="pair">
+              <label
+                >Palette<select id="style">
+                  <option value="midnight">Midnight / gold</option>
+                  <option value="marine">Marine / jade</option>
+                </select></label
+              ><label>Narrator<select id="narrator"></select></label>
+            </div>
+            <div class="tools">
+              <button value="manual">Edit script offline</button>
+              <button value="plan">Build storyboard</button
+              ><button class="primary" value="produce">Produce film →</button>
+            </div>
+          </form>
+        </section>
+        <section id="board" hidden>
+          <div class="eyebrow" id="projectId"></div>
+          <h1 id="title"></h1>
+          <div class="row">
+            <button id="save">Save edits</button><span class="spacer"></span
+            ><button id="preview">Preview · 540p</button
+            ><button id="render" class="primary">Render master</button>
+          </div>
+          <video controls id="player" preload="metadata" hidden></video>
+          <div id="quality"></div>
+          <div id="versions" class="row"></div>
+          <div id="timeline"></div>
+          <div class="row">
+            <h2>Script &amp; storyboard</h2>
+            <span class="spacer"></span><button id="add">＋ Scene</button>
+          </div>
+          <div id="lines"></div>
+          <details open>
+            <summary>Asset library · latest outputs</summary>
+            <div id="links" class="row"></div>
+          </details>
+        </section>
+      </article>
+      <aside>
+        <section id="editor" hidden>
+          <h2 id="sceneTitle">Shot</h2>
+          <div id="scene"></div>
+          <div class="row">
+            <button id="left">← Earlier</button><button id="right">Later →</button
+            ><button id="remove">Delete</button>
+          </div>
+          <details open>
+            <summary>Master &amp; mix</summary>
+            <div id="settings"></div>
+          </details>
+        </section>
+        <section id="guide">
+          <h2>Production notes</h2>
+          <p>Supply evidence in the brief. The writer uses your notes, not an internet search.</p>
+          <p>
+            Choose <b>Build storyboard</b> to review the script before recording, or <b>Produce film</b> for
+            automatic delivery.
+          </p>
+          <p>Timing follows measured speech. Duration is a writing target, not a hard cut.</p>
+          <p class="muted">
+            Built-in narration is not a voice clone. Register an authorized recording in the voice library to
+            use your own voice.
+          </p>
+        </section>
+      </aside>
+    </main>
+    <script>
+      "use strict";
+      const $ = (id) => document.getElementById(id),
+        api = "/studio/api";
+      let current = "",
+        data = null,
+        board = null,
+        selected = 0,
+        voices = ["builtin"],
+        dirty = false,
+        waiting = "",
+        loading = false;
+      const url = () => api + "/p/" + encodeURIComponent(current);
+      function el(tag, text, cls) {
+        const e = document.createElement(tag);
+        if (text !== undefined) e.textContent = text;
+        if (cls) e.className = cls;
+        return e;
+      }
+      function button(text, fn, cls) {
+        const e = el("button", text, cls);
+        e.type = "button";
+        e.onclick = fn;
+        return e;
+      }
+      function error(e) {
+        $("notice").textContent = String(e.message || e);
+      }
+      async function request(path, post) {
+        let r = await fetch(
+          path,
+          post === undefined
+            ? { cache: "no-store" }
+            : post instanceof FormData
+              ? { method: "POST", body: post }
+              : {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify(post),
+                },
+        );
+        let j = await r.json();
+        if (!r.ok)
+          throw Error(
+            typeof j.detail === "string"
+              ? j.detail
+              : (j.detail || []).map((x) => x.loc.join(".") + ": " + x.msg).join(" · ") || r.statusText,
+          );
+        return j;
+      }
+      function options(e, items, choice) {
+        e.replaceChildren(...items.map((v) => new Option(v === "builtin" ? "Built-in Ming" : v, v)));
+        e.value = choice ?? items[0];
+      }
+      function showLog(s) {
+        $("log").textContent = [s.action, s.state].filter(Boolean).join(" / ") + "\n" + s.log.join("\n");
+        $("log").scrollTop = $("log").scrollHeight;
+      }
+      async function poll() {
+        if (loading) return;
+        loading = true;
+        try {
+          const r = await request(api);
+          voices = r.voices;
+          if ([...$("narrator").options].map((o) => o.value).join() != voices.join())
+            options($("narrator"), voices, $("narrator").value || "builtin");
+          $("projects").replaceChildren();
+          for (let [id, s] of Object.entries(r.projects)) {
+            const b = button(id, () => openProject(id), id === current ? "selected" : "");
+            b.append(el("small", [s.action, s.state].filter(Boolean).join(" / ")));
+            $("projects").append(b);
+            if (id === current) {
+              showLog(s);
+              if (waiting && waiting === s.id && !["queued", "running"].includes(s.state)) {
+                waiting = "";
+                if (!dirty) await openProject(id, true);
+                else error('Render finished. Save your new edits, then reopen to refresh media.');
+              }
+            }
+          }
+          if (!$("projects").children.length) $("projects").textContent = "No projects yet.";
+        } catch (e) {
+          error(e);
+        } finally {
+          loading = false;
+        }
+      }
+      function toggle(edit) {
+        $("board").hidden = $("editor").hidden = !edit;
+        $("blank").hidden = $("guide").hidden = edit;
+      }
+      function unsaved() {
+        return dirty && !confirm("Discard unsaved edits?");
+      }
+      $("new").onclick = () => {
+        if (unsaved()) return;
+        current = waiting = "";
+        board = data = null;
+        dirty = false;
+        $("brief").reset();
+        $("player").pause();
+        $("notice").textContent = "";
+        $("log").textContent = "New project";
+        toggle(false);
+        poll();
+      };
+      $("brief").onsubmit = async (e) => {
+        e.preventDefault();
+        $("notice").textContent = "";
+        const name = $("name").value.trim();
+        const brief = {
+          topic: $("topic").value,
+          audience: $("audience").value,
+          seconds: +$("seconds").value,
+          notes: $("notes").value,
+          style: $("style").value,
+          script: $("script")
+            .value.split("\n")
+            .map((x) => x.trim())
+            .filter(Boolean),
+        };
+        try {
+          let r = await request(api + "/p/" + encodeURIComponent(name), {
+            action: e.submitter?.value || 'plan',
+            brief,
+            voice: $("narrator").value,
+          });
+          waiting = r.id || '';
+          current = name;
+          if (r.revision) await openProject(name, true);
+          await poll();
+        } catch (err) {
+          error(err);
+        }
+      };
+      $("register").onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const r = await request(api + "/voice", new FormData(e.target));
+          e.target.reset();
+          await poll();
+          $("registered").textContent = "Registered: " + r.voice;
+          $("narrator").value = r.voice;
+          if (board && !waiting) {
+            board.voice = r.voice;
+            changed();
+            settings();
+          }
+        } catch (err) {
+          error(err);
+        }
+      };
+      $("probe").onclick = async () => {
+        $("nodes").textContent = "Testing…";
+        try {
+          let r = await request(api + "/probe", {});
+          $("nodes").textContent =
+            "Ming: " +
+            (r.ming ? "ready" : "offline") +
+            "\n\n" +
+            r.llms
+              .map((n) =>
+                [
+                  n.url,
+                  n.model || "Unavailable",
+                  n.ready
+                    ? `${n.context || "?"} context · ${n.schema ? "schema" : "JSON"} · ${n.latency}s`
+                    : n.error,
+                ].join("\n"),
+              )
+              .join("\n\n");
+        } catch (e) {
+          error(e);
+        }
+      };
+      async function openProject(id, force = false) {
+        if (!force && unsaved()) return;
+        try {
+          const r = await request(api + "/p/" + encodeURIComponent(id));
+          current = id;
+          data = r;
+          board = r.project;
+          dirty = false;
+          selected = 0;
+          $("notice").textContent = "";
+          $("player").pause();
+          showLog(r.status);
+          waiting = ["queued", "running"].includes(r.status.state) ? r.status.id : "";
+          toggle(!!board);
+          if (!board) {
+            $("name").value = id;
+            for (let k of ["topic", "audience", "seconds", "notes", "style"]) $(k).value = r.brief[k];
+            $("script").value = r.brief.script.join("\n");
+            $("narrator").value = r.status.voice || "builtin";
+            return;
+          }
+          $("projectId").textContent = id;
+          $("title").textContent = board.brief.topic;
+          $("save").textContent = "Save edits";
+          $("links").replaceChildren();
+          for (let f of r.files) {
+            const a = el("a", f);
+            a.href = url() + "/" + f;
+            a.download = f;
+            $("links").append(a);
+          }
+          $("player").hidden = true;
+          $("versions").replaceChildren();
+          $("quality").textContent = "Render to measure timing and review the animation.";
+          let releases = [r.release, r.preview].filter(Boolean);
+          for (const v of releases) $("versions").append(button(v.video, () => play(v)));
+          if (releases.length) play(r.status.action === "preview" && r.preview ? r.preview : releases[0]);
+          draw();
+          settings();
+        } catch (e) {
+          error(e);
+        }
+      }
+      function play(v) {
+        const p = $("player");
+        p.hidden = false;
+        p.src = url() + "/" + v.video + "?v=" + v.sha;
+        const t = v.timing;
+        const warnings = (v.visual || []).reduce(
+          (n, c) => n + Object.values(c.warnings).reduce((a, b) => a + b, 0),
+          0,
+        );
+        $("quality").textContent =
+          `${v.video} · ${v.verdict} · ${v.frames} frames${t ? " · " + t.actual.toFixed(2) + "s" : ""} · ${warnings} visual advisories` +
+          (v.project !== data.revision ? " · different settings or earlier edit" : "");
+      }
+      function changed() {
+        dirty = true;
+        $("save").textContent = "Save edits •";
+        $("quality").textContent = "Edited · media and timing reflect the last render.";
+      }
+      function field(parent, obj, key, title, choices) {
+        const l = el("label", title),
+          v = obj[key],
+          e = el(choices ? "select" : "input");
+        if (choices) options(e, choices, v);
+        else if (typeof v === "boolean") {
+          e.type = "checkbox";
+          e.checked = v;
+        } else {
+          if (typeof v === "number") {
+            e.type = "number";
+            e.step = "any";
+          }
+          e.value = Array.isArray(v) ? v.join(" | ") : v;
+        }
+        e.oninput = () => {
+          obj[key] =
+            typeof v === "boolean"
+              ? e.checked
+              : typeof v === "number"
+                ? Number(e.value)
+                : Array.isArray(v)
+                  ? e.value
+                      .split("|")
+                      .map((x) => x.trim())
+                      .filter(Boolean)
+                      .map((x) => (key === "values" ? Number(x) : x))
+                  : e.value;
+          changed();
+        };
+        l.append(e);
+        parent.append(l);
+      }
+      function settings() {
+        let s = $("settings");
+        s.replaceChildren();
+        field(s, board, "voice", "Voice", voices);
+        field(s, board.brief, "style", "Palette", ["midnight", "marine"]);
+        for (let x of [
+          ["music", "Score", ["drift", "clock", "off"]],
+          ["music_gain", "Music gain · 0–0.5"],
+          ["fx_gain", "Effects gain · 0–0.6"],
+          ["captions", "Burn in captions"],
+          ["resolution", "Resolution", [540, 1080, 1440, 2160]],
+          ["aspect", "Frame", ["16:9", "9:16", "1:1"]],
+          ["fps", "Frames / second", [24, 25, 30, 50, 60]],
+          ["format", "Container", ["mp4", "mov"]],
+        ])
+          field(s, board, ...x);
+      }
+      function draw() {
+        let lines = $("lines"),
+          track = $("timeline"),
+          scene = $("scene");
+        lines.replaceChildren();
+        track.replaceChildren();
+        scene.replaceChildren();
+        $("sceneTitle").textContent = "Scene " + (selected + 1) + " / " + board.scenes.length;
+        board.scenes.forEach((s, i) => {
+          let c = data.timeline?.cuts[i],
+            fps = data.timeline?.fps;
+          const jump = () => {
+            selected = i;
+            draw();
+            if (c && !$("player").hidden) $("player").currentTime = c.start / fps;
+          };
+          let b = button(s.title, jump, i === selected ? "selected" : "");
+          b.prepend(el("small", `${i + 1} • ${s.graphic}` + (c ? ` • ${(c.frames / fps).toFixed(1)}s` : "")));
+          b.style.flexGrow = c?.frames || 1;
+          track.append(b);
+          const line = el("div", undefined, "row"),
+            e = el("textarea");
+          e.value = s.narration;
+          e.maxLength = 250;
+          e.setAttribute("aria-label", "Scene " + (i + 1) + " narration");
+          e.oninput = () => {
+            s.narration = e.value;
+            changed();
+          };
+          line.append(button(String(i + 1), jump, i === selected ? "selected" : ""), e);
+          lines.append(line);
+        });
+        for (let x of [
+          ["title", "Headline"],
+          ["graphic", "Visual", ["type", "flow", "bars", "orbit", "signal", "storm"]],
+          ["labels", "Labels · separate with |"],
+          ["values", "Chart values · separate with |"],
+          ["anchor", "Reveal on spoken word"],
+          ["camera", "Camera", ["push", "pull", "lock"]],
+          ["transition", "Entry", ["cut", "fade", "wipe"]],
+          ["sound", "Sound cue", ["none", "tick", "rush", "pulse"]],
+          ["pronunciation", "Optional alternate spoken line"],
+          ["rate", "Speech rate · 0.8–1.25"],
+          ["pause", "Tail pause · 0.1–2 s"],
+          ["take", "Take · increment to re-record"],
+        ])
+          field(scene, board.scenes[selected], ...x);
+        $("timeline").children[selected].scrollIntoView({ block: "nearest", inline: "nearest" });
+        $("remove").disabled = board.scenes.length === 1;
+        $("add").disabled = board.scenes.length >= 24;
+        $("left").disabled = selected === 0;
+        $("right").disabled = selected === board.scenes.length - 1;
+      }
+      function move(delta) {
+        const s = board.scenes;
+        s.splice(selected + delta, 0, ...s.splice(selected, 1));
+        selected += delta;
+        changed();
+        draw();
+      }
+      $("left").onclick = () => move(-1);
+      $("right").onclick = () => move(1);
+      $("remove").onclick = () => {
+        board.scenes.splice(selected, 1);
+        selected = Math.max(0, selected - 1);
+        changed();
+        draw();
+      };
+      $("add").onclick = () => {
+        const copy = structuredClone(board.scenes[selected]);
+        board.scenes.splice(++selected, 0, copy);
+        changed();
+        draw();
+      };
+      for (let action of ["save", "preview", "render"])
+        $(action).onclick = async () => {
+          try {
+            if (waiting) throw Error("This project is already in production.");
+            if (action !== 'save') {
+              $('player').pause();
+              $('player').removeAttribute('src');
+              $('player').load();
+            }
+            $("notice").textContent = "";
+            const r = await request(url(), { action, project: board, revision: data.revision });
+            dirty = false;
+            if (r.revision) {
+              data.revision = r.revision;
+              $("save").textContent = "Saved";
+            } else {
+              waiting = r.id;
+              await poll();
+            }
+          } catch (e) {
+            error(e);
+          }
+        };
+      window.onbeforeunload = (e) => {
+        if (dirty) {
+          e.preventDefault();
+          e.returnValue = "";
+        }
+      };
+      poll();
+      setInterval(poll, 2200);
+    </script>
+  </body>
+</html>

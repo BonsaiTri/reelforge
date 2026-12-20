@@ -201,8 +201,10 @@ class Wav2Vec2Aligner:
         *,
         device: str | None = None,
         hf_cache: str | Path | None = None,
+        local_only: bool = False,
         log=None,
     ) -> None:
+        self.local_only = local_only
         self.model_id = model_id
         self.device = device
         self.hf_cache = hf_cache
@@ -241,6 +243,8 @@ class Wav2Vec2Aligner:
         from transformers import AutoProcessor, Wav2Vec2ForCTC
 
         kwargs = {"cache_dir": str(cache)}
+        if self.local_only:
+            kwargs['local_files_only'] = True
         self._processor = AutoProcessor.from_pretrained(self.model_id, **kwargs)
         self._model = Wav2Vec2ForCTC.from_pretrained(self.model_id, **kwargs)
         if self.device:

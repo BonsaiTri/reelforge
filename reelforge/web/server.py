@@ -1179,6 +1179,9 @@ def create_app(
             response.headers["X-Reelforge-Draft"] = "true"
         return response
 
+    from .studio import mount
+
+    mount(app, work_root)
     return app
 
 

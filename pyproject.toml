@@ -85,6 +85,7 @@ packages = ["reelforge"]
 # wheel and the packaged app opens a blank page.
 [tool.hatch.build.targets.wheel.force-include]
 "reelforge/web/ui/index.html" = "reelforge/web/ui/index.html"
+"reelforge/web/ui/studio.html" = "reelforge/web/ui/studio.html"
 
 [tool.uv]
 # whisperx 3.3.1 pins ctranslate2<4.5.0, but 4.4.x ships no cp313 wheels, so
@@ -136,6 +137,8 @@ select = ["E", "F", "W", "I", "UP", "B"]
 ignore = ["BLE001"]
 
 [tool.ruff.lint.per-file-ignores]
+# Generated SVG, CSS and timeline JavaScript inside the composition template.
+"reelforge/studio/motion.py" = ["E501"]
 # Web tests set up sys.path / environment before importing the package.
 "tests/test_web.py" = ["E402"]
 "tests/test_web_resume.py" = ["E402"]

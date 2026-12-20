@@ -1615,7 +1615,6 @@ def run_motion(
             )
 
     # ---- Parse script_text before work dir; map ValueError -> PipelineError ------
-    script = None
     if _has_script:
         try:
             script = motion.script_from_text(script_text)

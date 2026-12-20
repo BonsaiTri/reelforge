@@ -299,7 +299,9 @@ class LLM:
         llm_secondary_url: str | None = None,
         allow_cloud_fallback: bool | None = None,
         on_attempt=None,
+        direct_local: bool = False,
     ) -> None:
+        self._transport = network.open_restricted_service if direct_local else _open_service
         # Explicit providers win and disable discovery entirely (tests,
         # hermetic callers). Otherwise discovery runs on the first call.
         self._explicit = providers is not None
@@ -450,7 +452,7 @@ class LLM:
         if provider.api_key:
             headers["Authorization"] = f"Bearer {provider.api_key}"
         req = urllib.request.Request(provider.url(path), data=body, headers=headers, method="POST")
-        with _open_service(req, timeout=timeout) as resp:
+        with self._transport(req, timeout=timeout) as resp:
             if not self.stream:
                 return json.loads(resp.read().decode())
             content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -491,7 +493,7 @@ class LLM:
         if provider.api_key:
             headers["Authorization"] = f"Bearer {provider.api_key}"
         req = urllib.request.Request(provider.url(path), headers=headers)
-        with _open_service(req, timeout=timeout) as resp:
+        with self._transport(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode())
 
     def model_for(self, provider: Provider, *, timeout: float = 10.0) -> str:

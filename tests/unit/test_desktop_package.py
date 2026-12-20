@@ -24,7 +24,7 @@ def test_report_shape_is_stable():
     assert isinstance(data["checks"], list) and data["checks"]
     for check in data["checks"]:
         assert set(check) == {"key", "label", "status", "detail", "hint", "extra"}
-        assert check["status"] in {doctor.OK, doctor.MISSING, doctor.DEGRADED}
+        assert check["status"] in {doctor.OK, doctor.MISSING, doctor.DEGRADED, doctor.UNVERIFIED}
         assert check["key"] in doctor.REQUIREMENTS
 
 

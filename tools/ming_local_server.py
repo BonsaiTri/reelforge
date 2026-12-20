@@ -34,6 +34,8 @@ def _parse_args():
     p.add_argument("--port", default=18765, type=int)
     p.add_argument("--device", default="cuda:0")
     p.add_argument("--language", default="English")
+    p.add_argument("--speaker", choices=("UK_George", "US_Emma"),
+                   help="Built-in English speaker for requests without a reference")
     args = p.parse_args()
     if not (1 <= args.port <= 65535):
         p.error("port must be between 1 and 65535")
@@ -67,7 +69,19 @@ def _load_engine(args):
     from loguru import logger
     logger.disable("modeling_bailingmm")
     from ming_tts import MingTTS
-    _engine = MingTTS(str(checkpoint), device=args.device, text_normalization=False)
+    engine_type = MingTTS
+    if args.device == "cpu":
+        import torch
+
+        class CPUMing(MingTTS):
+            def _load_prompt(self, paths):
+                # Resampling and CAMPPlus run in float32. NumPy/ONNX cannot
+                # consume bfloat16 from the surrounding decoder autocast.
+                with torch.autocast("cpu", enabled=False):
+                    return super()._load_prompt(paths)
+
+        engine_type = CPUMing
+    _engine = engine_type(str(checkpoint), device=args.device, text_normalization=False, cache_prompts=False)
     sr = getattr(_engine, "sample_rate", 24000)
     _sample_rate = int(sr) if isinstance(sr, (int, float)) else 24000
 
@@ -86,6 +100,7 @@ def _validate_wav(data: bytes) -> bool:
 
 class Handler(BaseHTTPRequestHandler):
     language = "English"
+    speaker = None
 
     def setup(self, *args, **kwargs):
         super().setup(*args, **kwargs)
@@ -126,6 +141,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {
                 "status": "ok",
                 "model": MODEL_ID,
+                "speaker": self.speaker,
                 "sample_rate": _sample_rate,
             })
         elif self.path == "/v1/models":
@@ -273,6 +289,14 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(audio_bytes)
 
     def _synthesize(self, text: str, prompt_wav_path=None, prompt_text=None) -> bytes:
+        # Upstream uses CUDA-only autocast around float32 speaker features.
+        if getattr(_engine, 'device', None) == 'cpu':
+            import torch
+            with torch.autocast('cpu', dtype=torch.bfloat16):
+                return self._generate(text, prompt_wav_path, prompt_text)
+        return self._generate(text, prompt_wav_path, prompt_text)
+
+    def _generate(self, text, prompt_wav_path, prompt_text):
         import soundfile as sf
         if prompt_wav_path is not None:
             waveform = _engine.synthesize(
@@ -284,6 +308,10 @@ class Handler(BaseHTTPRequestHandler):
                 use_spk_emb=True,
                 use_zero_spk_emb=False,
             )
+        elif self.speaker:
+            waveform = _engine.synthesize(task="IP", text=text,
+                                          controls={"ip": self.speaker},
+                                          use_zero_spk_emb=True)
         else:
             waveform = _engine.synthesize(
                 task="TTS",
@@ -300,6 +328,7 @@ def main():
     args = _parse_args()
     _load_engine(args)
     Handler.language = args.language
+    Handler.speaker = args.speaker
     server = HTTPServer(("127.0.0.1", args.port), Handler)
     print(f"Ming TTS sidecar listening on 127.0.0.1:{args.port}")
     try:

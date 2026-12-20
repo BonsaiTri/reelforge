@@ -10,6 +10,13 @@ touches ASR or the LLM.
 Works on Windows, macOS (Apple Silicon and Intel), and Linux.
 Speech recognition is **Voxtral** (Mistral), run locally through
 Transformers; any OpenAI-compatible LLM endpoint can be used for planning.
+## Local motion studio
+
+For topic → storyboard → narrated animation, see [Motion Studio setup and operation](docs/STUDIO.md).
+The studio runs alongside the original editor at `/studio` and uses a separate editable project format.
+Run `python -m reelforge.studio --help` for CLI entry points. The local Ming sidecar returns audio bytes;
+it does not need a remote TTS account or a shared filesystem. Models and renderer binaries are not bundled.
+
 ## Script to video
 
 Motion → **Script to video** → paste plain text → choose aspect ratio and style → Generate motion. Each newline separates a scene; every word in the script is used for narration, and the runtime follows the voice-over length. Limits: 6 000 characters, 80 scenes. The output is animated text and graphics — not sourced footage.
