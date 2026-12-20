@@ -11,6 +11,9 @@ build/
 dist/
 *.egg-info/
 
+# Locally provisioned HyperFrames runtime (see docs/STUDIO.md)
+/tools/hyperframes-pkg/
+
 # Application
 work/
 *.log
@@ -24,6 +27,7 @@ work/
 # Model caches
 .huggingface/
 models/
+/.*.pt.*.part
 
 # Environment
 .env
