@@ -110,8 +110,17 @@ class Studio(Records):
             if job.action in ("manual", "produce", "plan"):
                 if not job.brief:
                     raise HTTPException(422, "A brief is required")
-                if board or (optional(path / "brief.json") not in (None, job.brief.model_dump())):
-                    raise HTTPException(409, "Choose a new name for a new brief")
+                stored = optional(path / "brief.json")
+                if board or stored not in (None, job.brief.model_dump()):
+                    # Same brief already planned — use the editor or a new name.
+                    if stored is not None and stored == job.brief.model_dump():
+                        raise HTTPException(409, "Choose a new name for a new brief")
+                    # A changed brief on an unrendered project re-plans: drop
+                    # the old board so plan() regenerates from the new brief.
+                    # A rendered master locks the brief.
+                    if (path / "release.json").is_file() or (path / "film.mp4").is_file():
+                        raise HTTPException(409, "A master already exists for this brief — choose a new name for a new brief")
+                    (path / "project.json").unlink(missing_ok=True)
                 if job.action == "manual":
                     from ..studio.director import manual_board
 

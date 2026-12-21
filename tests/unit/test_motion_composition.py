@@ -1,5 +1,7 @@
 """Tests for the motion-graphics composition builder (B31)."""
 
+from unittest.mock import Mock
+
 import pytest
 
 import reelforge.engine.motion as motion_engine
@@ -213,3 +215,28 @@ def test_prerequisites_offline_gate_provisioned(monkeypatch):
     ok, detail = motion_engine.prerequisites()
     assert ok is True
     assert "provisioned locally" in detail
+
+
+def test_pick_palette_explicit_style_wins():
+    assert pick_palette("paper", "fire volcano", "warm sunset") == "paper"
+
+
+def test_pick_palette_inferred_from_theme():
+    assert pick_palette(None, "tides of the moon", "warm desert sunset") == "ember"
+    assert pick_palette(None, "a film about the ocean", "") == "teal"
+    assert pick_palette(None, "", "vintage paper editorial") == "paper"
+    assert pick_palette(None, "a cosmic journey", "") == "violet"
+
+
+def test_pick_palette_no_hint_is_deterministic():
+    assert pick_palette(None, "xyzzy", "") == pick_palette(None, "xyzzy", "")
+    assert pick_palette(None, "xyzzy", "") in PALETTES
+
+
+def test_generate_script_injects_theme():
+    from reelforge.engine.motion import generate_script
+
+    llm = Mock()
+    generate_script("tides of the moon", llm, target_seconds=30.0, theme="warm desert sunset")
+    user = llm.json.call_args.args[0][-1]["content"]
+    assert "Theme and design direction: warm desert sunset" in user

@@ -31,3 +31,17 @@ class TestScriptBudget(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestThemeInjection(unittest.TestCase):
+    def test_theme_reaches_user_prompt(self):
+        llm = Mock()
+        generate_script("tides", llm, target_seconds=30.0, theme="hand-drawn desert")
+        user = llm.json.call_args.args[0][-1]["content"]
+        self.assertIn("Theme and design direction: hand-drawn desert", user)
+
+    def test_no_theme_no_line(self):
+        llm = Mock()
+        generate_script("tides", llm, target_seconds=30.0)
+        user = llm.json.call_args.args[0][-1]["content"]
+        self.assertNotIn("Theme and design direction", user)

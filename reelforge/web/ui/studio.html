@@ -468,6 +468,12 @@
                 </select></label
               ><label>Narrator<select id="narrator"></select></label>
             </div>
+            <label
+              >Theme · mood and imagery (optional)<input id="theme" maxlength="300" placeholder="e.g. Warm desert sunset, calm and curious" />
+            </label>
+            <label
+              >Design · visual direction (optional)<input id="design" maxlength="300" placeholder="e.g. Hand-drawn diagrams, big numbers, slow pushes" />
+            </label>
             <div class="tools">
               <button value="manual">Edit script offline</button>
               <button value="plan">Build storyboard</button
@@ -664,6 +670,8 @@
           seconds: +$("seconds").value,
           notes: $("notes").value,
           style: $("style").value,
+          theme: $("theme").value,
+          design: $("design").value,
           script: $("script")
             .value.split("\n")
             .map((x) => x.trim())
@@ -764,7 +772,7 @@
           toggle(!!board);
           if (!board) {
             $("name").value = id;
-            for (let k of ["topic", "audience", "seconds", "notes", "style"]) $(k).value = r.brief[k];
+            for (let k of ["topic", "audience", "seconds", "notes", "style", "theme", "design"]) $(k).value = r.brief[k] ?? "";
             $("script").value = r.brief.script.join("\n");
             $("narrator").value = r.status.voice || "builtin";
             return;

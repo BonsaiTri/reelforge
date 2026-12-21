@@ -848,6 +848,10 @@ body:not([data-view=forge]):not([data-view=motion]) .foot-job {display:none;}
             <label class="lbl" for="m-style">Style</label>
             <select id="m-style"></select>
           </div>
+          <div class="field">
+            <label class="lbl" for="m-theme">Theme / design notes (optional)</label>
+            <textarea id="m-theme" rows="2" placeholder="e.g. Warm desert sunset, hand-drawn feel — or leave blank and the palette follows the prompt."></textarea>
+          </div>
         </div>
       </div>
       <div class="col config-col">
@@ -1649,6 +1653,7 @@ $("m-go").addEventListener("click", async () => {
     if ($("m-llm_url").value.trim()) fd.append("llm_url", $("m-llm_url").value.trim());
   }
   if ($("m-style").value) fd.append("style", $("m-style").value);
+  if (!isScript && $("m-theme").value.trim()) fd.append("theme", $("m-theme").value.trim());
   fd.append("dry_run", $("m-f-dry_run").checked ? "1" : "0");
   const usesMing = motionUsesMingControls();
   if (usesMing && $("m-tts_url").value.trim()) fd.append("tts_url", $("m-tts_url").value.trim());

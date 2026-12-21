@@ -1531,6 +1531,7 @@ def run_motion(
     target_seconds: float = 30.0,
     strict_duration: bool = False,
     style: str | None = None,
+    theme: str | None = None,
     work_dir: str | Path | None = None,
     llm: LLM | None = None,
     dry_run: bool = False,
@@ -1699,7 +1700,9 @@ def run_motion(
                     log(message)
 
                 with _permit("llm", cancel):
-                    script = motion.generate_script(prompt, llm, target_seconds, progress=report_section)
+                    script = motion.generate_script(
+                        prompt, llm, target_seconds, theme=(theme or ""), progress=report_section
+                    )
             script_path = job_dir / "script.json"
             _write_json_atomic(script_path, script.to_dict())
             if _has_script:
@@ -1840,7 +1843,8 @@ def run_motion(
 
             # 3. HyperFrames: write the deterministic composition, render it.
             palette_key = motion.pick_palette(
-                style, script.title if (_has_script or _has_script_obj) else prompt
+                style, script.title if (_has_script or _has_script_obj) else prompt,
+                theme or "",
             )
             html_text = motion.composition_html(
                 script, width, height, palette_key=palette_key
@@ -1886,6 +1890,7 @@ def run_motion(
                 job.detail(
                     "hyperframes",
                     {"renderer": "hyperframes", "palette": palette_key,
+                     "style": style, "aspect": aspect, "theme": theme or "",
                      "seconds": round(script.total_seconds, 1),
                      # RF-07: HyperFrames renders one composition; there is no
                      # per-scene entry point, so the motion path keeps the
@@ -2164,6 +2169,7 @@ def resume_job(job_dir: str | Path, *,
         voice_backend = {"ming-local": "ming-local", "windows-sapi": "windows",
                          "ming-tts": "ming"}.get(_vb)
         _strict = (details.get("duration") or {}).get("mode") == "strict"
+        _hf = details.get("hyperframes") or {}
         return run_motion(
             "", out,
             script=script,
@@ -2172,6 +2178,9 @@ def resume_job(job_dir: str | Path, *,
             work_dir=work,
             voice_backend=voice_backend,
             strict_duration=_strict,
+            style=_hf.get("style"),
+            theme=_hf.get("theme") or None,
+            aspect=_hf.get("aspect") or "9:16",
             tts_url=getattr(settings, "tts_url", None) or None,
             llm_url=settings.llm_url or None,
             cancel_event=cancel_event,

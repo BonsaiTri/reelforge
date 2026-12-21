@@ -494,6 +494,7 @@ def _worker(job: WebJob, registry: JobRegistry) -> None:
                     aspect=job.args.get("aspect") or "9:16",
                     target_seconds=float(job.args.get("target_seconds") or 30.0),
                     style=job.args.get("style"),
+                    theme=job.args.get("theme") or None,
                     work_dir=job.work_dir,
                     dry_run=bool(job.args.get("dry_run")),
                     vo_ref=Path(job.args["vo_ref"]) if job.args.get("vo_ref") else None,
@@ -993,6 +994,7 @@ def create_app(
         aspect: str | None = Form(None),
         target: str | None = Form(None),
         style: str | None = Form(None),
+        theme: str | None = Form(None),
         dry_run: str | None = Form(None),
         vo_ref: UploadFile | None = Form(None),
         tts_url: str | None = Form(None),
@@ -1046,6 +1048,9 @@ def create_app(
         if not math.isfinite(target_s) or target_s < 5:
             raise HTTPException(400, "target must be a finite number of at least 5 seconds")
         style = (style or "").strip() or None
+        theme = (theme or "").strip() or None
+        if theme and len(theme) > 600:
+            raise HTTPException(400, "theme must be at most 600 characters")
         if style and style not in motion_engine.PALETTES:
             raise HTTPException(
                 400, f"invalid style: {style!r} (expected one of {', '.join(motion_engine.PALETTES)})"
@@ -1105,6 +1110,7 @@ def create_app(
                 "aspect": aspect,
                 "target_seconds": target_s,
                 "style": style,
+                **({"theme": theme} if theme else {}),
                 "work_dir": job_dir,
                 "dry_run": dry_run in _TRUE,
                 "vo_ref": vo_ref_path,

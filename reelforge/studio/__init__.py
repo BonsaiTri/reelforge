@@ -28,6 +28,8 @@ class Brief(Record):
     notes: str = Field(default="", max_length=6000)
     script: list[Line] = Field(default_factory=list)
     style: Literal["midnight", "marine"] = "midnight"
+    theme: str = Field(default="", max_length=300)
+    design: str = Field(default="", max_length=300)
 
 
 class Script(Record):

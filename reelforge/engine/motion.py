@@ -175,12 +175,12 @@ _SCRIPT_SYSTEM = (
 )
 
 
-def generate_script(prompt: str, llm, target_seconds: float = 30.0, *, progress=None) -> MotionScript:
+def generate_script(prompt: str, llm, target_seconds: float = 30.0, *, theme: str = "", progress=None) -> MotionScript:
     """Use bounded model calls, with a single opening and conclusion for the film."""
     if not math.isfinite(target_seconds) or target_seconds < 5:
         raise ValueError("target must be a finite number of at least 5 seconds")
     if target_seconds <= 180:
-        return _write_segment(prompt, llm, target_seconds)
+        return _write_segment(prompt, llm, target_seconds, theme=theme)
 
     count = math.ceil(target_seconds / 75)
     seconds = target_seconds / count
@@ -201,6 +201,7 @@ def generate_script(prompt: str, llm, target_seconds: float = 30.0, *, progress=
             "repeating previous material. Conclude only in the final section. Do not announce sections. "
             f"Do not cover the entire topic in this section. Aim for {round(budget * 2.2)} spoken words. "
             f"Film title: {film.title}. Recently covered: {covered}. Prior narration: {context}.",
+            theme=theme,
         )
         if not i:
             film.title = segment.title
@@ -213,7 +214,7 @@ def generate_script(prompt: str, llm, target_seconds: float = 30.0, *, progress=
     return film
 
 
-def _write_segment(prompt, llm, target_seconds, direction="") -> MotionScript:
+def _write_segment(prompt, llm, target_seconds, direction="", *, theme="") -> MotionScript:
     n = max(3, min(12, int(round(target_seconds / 4))))
     tail = (n - 1) * TAIL_SECONDS + OUTRO_TAIL_SECONDS
     char_budget = max(8 * n, round((target_seconds - tail) * DEFAULT_CHARS_PER_SEC))
@@ -224,6 +225,12 @@ def _write_segment(prompt, llm, target_seconds, direction="") -> MotionScript:
         f"excluding scene holds. "
         f"For clips under ten seconds use only a short phrase for each scene. {direction}"
     )
+    if theme and theme.strip():
+        user += (
+            f" Theme and design direction: {theme.strip()} "
+            "Match the tone, imagery, and visual design of the theme throughout. "
+            "Do not name the theme itself or describe the design in the narration."
+        )
     obj = llm.json(
         [
             {"role": "system", "content": _SCRIPT_SYSTEM},
@@ -392,12 +399,37 @@ def _hex_rgba(value: str, alpha: float) -> str:
     return f"rgba({r}, {g}, {b}, {alpha:.2f})"
 
 
-def pick_palette(style: str | None, seed: str) -> str:
-    """Resolve a palette key; 'auto' (or anything unknown) hashes onto one."""
+# Keyword hints for inferring a palette from a prompt or explicit theme when
+# the caller did not pick a style. Deterministic and offline: no model call.
+_PALETTE_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "ember": ("fire", "flame", "sunset", "desert", "volcano", "warm", "ember", "heat", "sunrise"),
+    "teal": ("ocean", "sea", "teal", "mint", "ice", "glacier", "reef", "tide", "river", "water"),
+    "paper": ("vintage", "paper", "editorial", "retro", "light", "cream", "journal", "print", "hand"),
+    "violet": ("galaxy", "neon", "cosmic", "space", "purple", "violet", "night sky", "star"),
+    "ink": ("night", "dark", "moody", "noir", "midnight", "shadow", "storm", "ink"),
+}
+
+
+def pick_palette(style: str | None, seed: str, theme: str = "") -> str:
+    """Resolve a palette key.
+
+    An explicit style wins. Otherwise score the theme plus the seed (prompt or
+    title) against keyword hints; the best match wins, and ties (or no match)
+    fall back to a deterministic hash of seed + theme.
+    """
     if style and style in PALETTES:
         return style
+    haystack = f"{theme} {seed}".lower()
+    best: str | None = None
+    best_score = 0
+    for key, words in _PALETTE_KEYWORDS.items():
+        score = sum(1 for word in words if word in haystack)
+        if score > best_score:
+            best, best_score = key, score
+    if best is not None:
+        return best
     keys = sorted(PALETTES)
-    return keys[int(hashlib.sha256(seed.encode("utf-8")).hexdigest(), 16) % len(keys)]
+    return keys[int(hashlib.sha256(f"{seed}|{theme}".encode("utf-8")).hexdigest(), 16) % len(keys)]
 
 
 def _scene_background(i: int, accent: str) -> str:

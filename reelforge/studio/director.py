@@ -341,6 +341,8 @@ type (one big takeaway), bars (only for comparable explicit quantities; one numb
 Short labels, at most two except for flow/bars. Values [] unless chart. Vary shots.
 Choose a sound design hint from tick, rush, pulse or none. Prefer quiet where a cue adds little.
 Prefer a type shot with a short numeric label for a worked example.
+Palette: {brief.style}. Theme: {brief.theme or '(follow the topic)'}.
+Design direction: {brief.design or '(match the theme)'} — let the theme and design choose the graphic and labels.
 Don't contradict the evidence: {brief.notes}""",
             i,
         )

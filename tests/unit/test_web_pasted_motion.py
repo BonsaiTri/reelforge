@@ -98,3 +98,34 @@ def test_rejected_forms_no_job_dirs(tmp_path, form_data):
             assert not any(jobs_dir.iterdir()), (
                 f"Unexpected job dirs found under {child}"
             )
+
+
+def test_motion_theme_and_style_forwarded(tmp_path, monkeypatch):
+    """Theme and explicit style reach run_motion; overlong themes are rejected."""
+    captured = {}
+
+    def fake_run_motion(prompt, output, **kw):
+        captured.update(kw)
+        captured["prompt"] = prompt
+        return None, SimpleNamespace(edl=None, manifest_path=None)
+
+    monkeypatch.setattr("reelforge.web.server.pipeline.run_motion", fake_run_motion)
+
+    with TestClient(create_app(work_root=tmp_path)) as client:
+        r = client.post("/motion", data={
+            "prompt": "A short film about tides and the moon",
+            "target": "30",
+            "style": "paper",
+            "theme": "warm desert sunset, hand-drawn",
+            "dry_run": "1",
+        })
+        assert r.status_code == 200
+        assert client.get(f"/jobs/{r.json()['id']}").json()["status"] == "completed"
+        assert captured["style"] == "paper"
+        assert captured["theme"] == "warm desert sunset, hand-drawn"
+
+        bad = client.post("/motion", data={
+            "prompt": "A short film about tides and the moon",
+            "theme": "t" * 601,
+        })
+        assert bad.status_code == 400

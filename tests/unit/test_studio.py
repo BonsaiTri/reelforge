@@ -335,3 +335,31 @@ def test_legacy_resume_retains_parsed_script(tmp_path: Path):
         "", tmp_path / "out.mp4", script=script, work_dir=tmp_path / "jobs", dry_run=True, quiet=True
     )
     assert job.status == "completed" and "script" in load(job.manifest_path)["completed_stages"]
+
+
+def test_brief_theme_design_defaults_and_cap():
+    brief = Brief(topic="Thunder")
+    assert brief.style == "midnight" and brief.theme == "" and brief.design == ""
+    with pytest.raises(Exception):
+        Brief(topic="x", theme="t" * 301)
+
+
+def test_changed_brief_replans_until_master_exists(tmp_path, monkeypatch):
+    """Theme/palette/design changes re-plan an unrendered project; a
+    rendered master locks the brief."""
+    monkeypatch.setenv("REELFORGE_LLM_URL", "")
+    monkeypatch.setenv("REELFORGE_LLM_SECONDARY_URL", "")
+    with TestClient(create_app(work_root=tmp_path)) as c:
+        path = "/studio/api/p/theme-test"
+        body = {"action": "manual", "brief": {"topic": "Sunrise", "style": "midnight",
+                    "script": ["Light spills over the hills."]}}
+        assert c.post(path, json=body).status_code == 200
+        changed = {"action": "manual", "brief": {**body["brief"], "style": "marine",
+                    "theme": "warm desert sunset", "design": "hand-drawn diagrams"}}
+        assert c.post(path, json=changed).status_code == 200
+        assert c.get(path).json()["project"]["brief"]["theme"] == "warm desert sunset"
+        # A master on disk locks the brief: duplicates and changes both 409.
+        (tmp_path / "studio" / "theme-test" / "release.json").write_text("{}")
+        assert c.post(path, json=changed).status_code == 409
+        other = {"action": "manual", "brief": {**changed["brief"], "theme": "stormy night"}}
+        assert c.post(path, json=other).status_code == 409
