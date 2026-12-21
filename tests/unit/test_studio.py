@@ -92,6 +92,19 @@ def test_no_executable_copy(graphic):
     assert html != composition(p, 0, c)
 
 
+@pytest.mark.parametrize('aspect', ['16:9', '9:16', '1:1'])
+def test_shots_show_no_scene_numbers_or_role_labels(aspect):
+    import re
+
+    p = board(title='Peak wind', graphic='flow', labels=['Wind', '42 mph'])
+    p.aspect = aspect
+    p.scenes *= 103
+    for i in (0, 1, 102):
+        page = composition(p, i, cut())
+        stage = page.split('<body>')[1].split('<script>')[0]
+        assert ' '.join(re.sub('<[^>]+>', ' ', stage).split()) == 'Peak wind Wind 42 mph Go now.'
+
+
 def test_check_speech_and_timing():
     with pytest.raises(ValueError, match="silence"):
         check_speech(np.zeros(RATE * 4))
@@ -183,16 +196,16 @@ def test_local_policy_and_context():
 
 
 def test_longform_limits_and_late_audio():
-    script = [f"Spoken scene {i}." for i in range(360)]
-    project = manual_board(Brief(topic="Long", seconds=1800, script=script))
-    assert len(Project.model_validate(project.model_dump()).scenes) == 360
-    assert Placement(scene=360, asset="0" * 16, track="music").scene == 360
+    script = [f"Spoken scene {i}." for i in range(720)]
+    project = manual_board(Brief(topic="Long", seconds=7200, script=script))
+    assert len(Project.model_validate(project.model_dump()).scenes) == 720
+    assert Placement(scene=720, asset="0" * 16, track="music").scene == 720
     with pytest.raises(ValidationError):
-        Brief(topic="Long", seconds=1801)
+        Brief(topic="Long", seconds=4)
     with pytest.raises(ValidationError):
-        Brief(topic="Long", script=script + ["One too many."])
+        Brief(topic="Long", script=script + ["x" * 251])
     with pytest.raises(ValidationError):
-        Placement(scene=361, asset="0" * 16, track="music")
+        Placement(scene=0, asset="0" * 16, track="music")
 
 
 def test_chapter_checkpoints_resume_and_pacing(tmp_path):
@@ -220,14 +233,14 @@ def test_chapter_checkpoints_resume_and_pacing(tmp_path):
 
 def test_longform_web(tmp_path):
     with TestClient(create_app(work_root=tmp_path), base_url="http://localhost") as client:
-        assert 'max="1800"' in client.get("/studio").text
+        assert 'max="1800"' not in client.get("/studio").text
         url = "/studio/api/p/long"
-        brief = dict(topic="Long", seconds=1800, script=["A short line."] * 30)
+        brief = dict(topic="Long", seconds=7200, script=["A short line."] * 30)
         assert client.post(url, json=dict(action="manual", brief=brief)).status_code == 200
         data = client.get(url).json()
         assert len(data["project"]["scenes"]) == 30
-        assert data["project"]["brief"]["seconds"] == 1800
-        brief["seconds"] = 1801
+        assert data["project"]["brief"]["seconds"] == 7200
+        brief["seconds"] = 4
         assert client.post(url + "er", json=dict(action="manual", brief=brief)).status_code == 422
 
 

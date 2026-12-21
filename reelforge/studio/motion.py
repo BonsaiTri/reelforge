@@ -104,8 +104,9 @@ def diagram(s):
             if s.graphic == "orbit":
                 marker = f'<circle cx="{x}" cy="{y}" r="21" fill="var(--hot)"/>'
             else:
-                marker = f'<circle cx="{x}" cy="{y}" r="42" fill="#244056"/>' + text(
-                    x, y + 12, str(i + 1), 36, 70, "var(--hot)"
+                marker = (
+                    f'<circle cx="{x}" cy="{y}" r="42" fill="#244056"/>'
+                    f'<circle cx="{x}" cy="{y}" r="14" fill="var(--hot)"/>'
                 )
             items.append(
                 f'<g class="step">{marker}{text(x, y + 86 if y < 340 else y - 58, label, 37, 245)}</g>'
@@ -194,7 +195,7 @@ def composition(p, i, cut):
     title_html = " ".join(f"<span>{escape(t)}</span>" for t in title)
     # Vertical exports reserve space for platform controls and the caption tray.
     safe = (
-        ".meta{top:16%;left:12%;right:20%}.head,.art{left:12%;width:68%}"
+        ".head,.art{left:12%;width:68%}"
         ".head{top:20%;font-size:8vmin}.art{top:34%;height:19%}"
         ".caption{top:54%;left:12%;width:59%;font-size:5vmin;line-height:1.1;white-space:normal;text-wrap:balance}"
         ".progress{bottom:35%;left:12%;width:59%}"
@@ -207,7 +208,6 @@ def composition(p, i, cut):
 #root{{--base:{base};--hot:{hot};position:relative;width:{w}px;height:{h}px;overflow:hidden;
 background:radial-gradient(ellipse at center,#163047 0%,var(--base) 72%)}}
 .stage,.grid{{position:absolute;inset:0}}.grid{{opacity:.13;background-image:radial-gradient(#b1d8ee 1px,transparent 1.6px);background-size:2.5vmin 2.5vmin}}
-.meta{{position:absolute;left:6%;right:6%;top:6%;display:flex;justify-content:space-between;font:bold 2.7vmin Consolas,monospace;letter-spacing:.14em;color:var(--hot)}}
 .head,.caption{{position:absolute;left:5%;width:90%;text-align:center;white-space:nowrap}}
 .head{{top:12%;font-size:9vmin;font-weight:900;letter-spacing:-.032em;word-spacing:.06em;line-height:1.1}}.head span{{display:inline-block}}.head span:last-child{{color:var(--hot)}}
 .art{{position:absolute;width:88%;height:51%;left:6%;top:27%;overflow:visible}}
@@ -217,7 +217,6 @@ background:radial-gradient(ellipse at center,#163047 0%,var(--base) 72%)}}
 {safe}</style><script src="assets/gsap.min.js"></script></head><body>
 <div id="root" data-composition-id="main" data-width="{w}" data-height="{h}" data-start="0" data-duration="{duration}" data-fps="{p.fps}">
 <div class="grid"></div><div id="shot" class="stage clip" data-start="0" data-duration="{duration}" data-track-index="0">
-<div class="meta"><span>FIG. {i + 1:02}</span><span>{i + 1:02} / {len(p.scenes):02}</span></div>
 <div class="head fit">{title_html}</div><svg class="art" viewBox="0 0 1080 450">{diagram(s)}</svg>
 {"".join(caption)}<div class="progress"><div></div></div></div></div>
 <script>

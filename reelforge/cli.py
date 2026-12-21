@@ -156,7 +156,7 @@ def build_parser() -> argparse.ArgumentParser:
     sm.add_argument("--aspect", default="9:16", choices=("9:16", "16:9", "1:1", "4:5", "4:3"),
                     help="canvas — no 'source': generated film needs a fixed canvas")
     sm.add_argument("--target", type=float, default=30.0,
-                    help="target runtime in seconds, 5-180 (default 30)")
+                    help="target runtime in seconds, at least 5 (default 30; no fixed maximum)")
     sm.add_argument("--style", default=None, choices=("ink", "ember", "teal", "paper", "violet"),
                     help="color palette (default: LLM picks)")
     sm.add_argument("--vo-ref", default=None,

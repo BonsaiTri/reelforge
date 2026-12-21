@@ -1694,8 +1694,12 @@ def run_motion(
                               llm_secondary_url=_fs.llm_secondary_url if not llm_url else None)
                     llm.on_attempt = job.record_llm_attempt  # RF-11 manifest records
                 # RF-09: script generation is a provider request — llm lane.
-                with _permit("llm"):
-                    script = motion.generate_script(prompt, llm, target_seconds)
+                def report_section(message):
+                    cancel.check()
+                    log(message)
+
+                with _permit("llm", cancel):
+                    script = motion.generate_script(prompt, llm, target_seconds, progress=report_section)
             script_path = job_dir / "script.json"
             _write_json_atomic(script_path, script.to_dict())
             if _has_script:
@@ -1870,7 +1874,10 @@ def run_motion(
                 else:
                     # RF-09: Node/Chromium composition render — render lane.
                     with _permit("render"):
-                        motion.render_video(project, video, log=log)
+                        if script.total_seconds > 180:
+                            motion.render_video(project, video, log=log, timeout=script.total_seconds * 10)
+                        else:
+                            motion.render_video(project, video, log=log)
                     try:
                         with _permit("io"):
                             Cache(work).write_file(_render_entry, video)
@@ -2145,7 +2152,7 @@ def resume_job(job_dir: str | Path, *,
                 "resume rejected: motion job has no script.json to resume from")
         try:
             script = motion._normalize_script(
-                json.loads(script_path.read_text(encoding="utf-8")))
+                json.loads(script_path.read_text(encoding="utf-8")), assembled=True)
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             raise PipelineError(
                 f"resume rejected: unreadable script.json ({exc})") from exc
@@ -2160,6 +2167,7 @@ def resume_job(job_dir: str | Path, *,
         return run_motion(
             "", out,
             script=script,
+            target_seconds=(details.get("script") or {}).get("target_seconds", 30.0),
             job_dir=job_dir,
             work_dir=work,
             voice_backend=voice_backend,

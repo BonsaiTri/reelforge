@@ -16,7 +16,7 @@ Pipeline order (mirrors `pipeline.run_motion`):
    the per-scene WAVs at their timeline offsets and muxes the narration in.
 
 The composition builder deliberately emits a small fixed set of templates
-(kicker / headline / sub with GSAP entrances) instead of free-form HTML:
+(headline / sub with GSAP entrances) instead of free-form HTML:
 prompt-injected text must never become executable markup, and renders must
 stay reproducible. All injected text is HTML-escaped.
 """
@@ -26,9 +26,11 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import math
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -118,7 +120,7 @@ class MotionScript:
         }
 
 
-def _normalize_script(obj) -> MotionScript:
+def _normalize_script(obj, *, assembled: bool = False) -> MotionScript:
     """Validate an LLM reply and return a MotionScript.
 
     Raises ValueError on a schema violation — `LLM.json` re-asks with the
@@ -130,7 +132,7 @@ def _normalize_script(obj) -> MotionScript:
     if not (3 <= len(title) <= 90):
         raise ValueError(f"title must be 3-90 chars, got {len(title)}")
     raw_scenes = obj.get("scenes")
-    if not isinstance(raw_scenes, list) or not (3 <= len(raw_scenes) <= 12):
+    if not isinstance(raw_scenes, list) or len(raw_scenes) < 3 or (not assembled and len(raw_scenes) > 12):
         got = len(raw_scenes) if isinstance(raw_scenes, list) else type(raw_scenes).__name__
         raise ValueError(f"scenes must be a list of 3-12 entries, got {got}")
     scenes: list[MotionScene] = []
@@ -164,6 +166,8 @@ _SCRIPT_SYSTEM = (
     '             "kind": "title" | "beat" | "outro"}]}\n'
     "Rules: the first scene has kind \"title\" (its visual is the film title), "
     "the last scene has kind \"outro\", everything between is \"beat\". "
+    "Kinds are internal metadata only. Never put scene numbers, intro/outro labels, "
+    "or section headings in the film title, visuals, or narration. "
     "The narration must read as one continuous voice-over when the scenes are "
     "played in order — no scene numbers, no stage directions, no markdown. "
     "Match the tone the prompt asks for; keep every sentence short enough to "
@@ -171,8 +175,45 @@ _SCRIPT_SYSTEM = (
 )
 
 
-def generate_script(prompt: str, llm, target_seconds: float = 30.0) -> MotionScript:
-    """Ask the LLM for a scene script shaped to `target_seconds`."""
+def generate_script(prompt: str, llm, target_seconds: float = 30.0, *, progress=None) -> MotionScript:
+    """Use bounded model calls, with a single opening and conclusion for the film."""
+    if not math.isfinite(target_seconds) or target_seconds < 5:
+        raise ValueError("target must be a finite number of at least 5 seconds")
+    if target_seconds <= 180:
+        return _write_segment(prompt, llm, target_seconds)
+
+    count = math.ceil(target_seconds / 75)
+    seconds = target_seconds / count
+    film = MotionScript(title="")
+    elapsed = 0.0
+    for i in range(count):
+        # Correct pacing drift gradually, without skipping the closing section.
+        remaining = (target_seconds - elapsed) / (count - i)
+        budget = min(seconds * 1.25, max(seconds * 0.5, remaining))
+        if progress:
+            progress(f"Writing section {i + 1}/{count} · {budget:.0f}s")
+        context = json.dumps([s.text for s in film.scenes[-2:]], ensure_ascii=False)
+        covered = json.dumps([s.visual for s in film.scenes[-24:]], ensure_ascii=False)
+        segment = _write_segment(
+            prompt, llm, budget,
+            f"Write ONLY section {i + 1} of {count} of one continuous {target_seconds:g}-second film. "
+            "Introduce the subject only in section 1. Develop a new point or example here, without "
+            "repeating previous material. Conclude only in the final section. Do not announce sections. "
+            f"Do not cover the entire topic in this section. Aim for {round(budget * 2.2)} spoken words. "
+            f"Film title: {film.title}. Recently covered: {covered}. Prior narration: {context}.",
+        )
+        if not i:
+            film.title = segment.title
+        for scene in segment.scenes:
+            scene.kind = "beat"
+            elapsed += len(scene.text) / DEFAULT_CHARS_PER_SEC + TAIL_SECONDS
+        film.scenes.extend(segment.scenes)
+    film.scenes[0].kind = "title"
+    film.scenes[-1].kind = "outro"
+    return film
+
+
+def _write_segment(prompt, llm, target_seconds, direction="") -> MotionScript:
     n = max(3, min(12, int(round(target_seconds / 4))))
     tail = (n - 1) * TAIL_SECONDS + OUTRO_TAIL_SECONDS
     char_budget = max(8 * n, round((target_seconds - tail) * DEFAULT_CHARS_PER_SEC))
@@ -181,7 +222,7 @@ def generate_script(prompt: str, llm, target_seconds: float = 30.0) -> MotionScr
         f"Target length: about {target_seconds:.0f} seconds, so use exactly {n} scenes. "
         f"Aim for a total narration of roughly {char_budget} characters across all scenes "
         f"excluding scene holds. "
-        f"For clips under ten seconds use only a short phrase for each scene."
+        f"For clips under ten seconds use only a short phrase for each scene. {direction}"
     )
     obj = llm.json(
         [
@@ -407,7 +448,6 @@ def composition_html(
     headline_px = int(min_dim * 0.115)
     title_px = int(headline_px * 1.35)
     sub_px = int(min_dim * 0.038)
-    kicker_px = int(min_dim * 0.024)
 
     offsets = script.offsets()
     total = script.total_seconds
@@ -421,14 +461,10 @@ def composition_html(
         kind = scene.kind
         headline = script.title if kind == "title" else scene.visual
         sub = scene.text if len(scene.text) <= 140 else scene.text[:137].rsplit(" ", 1)[0] + "…"
-        kicker = f"{i + 1:02d}" + (" · INTRO" if kind == "title" else " · OUTRO" if kind == "outro" else "")
         t0 = start
         tl = (
             f'  tl.fromTo("#s{i} .scene-bg", {{ scale: 1.06 }}, '
             f'{{ scale: 1, duration: {dur:.3f}, ease: "none" }}, {t0:.3f});\n'
-            f'  tl.fromTo("#s{i} .kicker", {{ opacity: 0, y: 18, letterSpacing: "0.55em" }}, '
-            f'{{ opacity: 1, y: 0, letterSpacing: "0.30em", duration: 0.5, '
-            f'ease: "power3.out" }}, {t0 + 0.05:.3f});\n'
             f'  tl.fromTo("#s{i} .headline", {{ opacity: 0, y: 46, filter: "blur(14px)" }}, '
             f'{{ opacity: 1, y: 0, filter: "blur(0px)", duration: 0.65, '
             f'ease: "power4.out" }}, {t0 + 0.12:.3f});\n'
@@ -455,7 +491,6 @@ def composition_html(
             f'data-start="{start:.3f}" data-duration="{dur:.3f}" data-track-index="0" '
             f'style="--accent:{accent}">\n'
             f'      <div class="scene-bg" style="background: {_scene_background(i, accent)}"></div>\n'
-            f'      <div class="kicker">{esc(kicker)}</div>\n'
             f'      <h2 class="headline{" is-title" if kind == "title" else ""}">{esc(headline)}</h2>\n'
             f'      <p class="sub">{esc(sub)}</p>\n'
             f"    </section>\n"
@@ -476,12 +511,6 @@ def composition_html(
         align-items: flex-start; padding: 12% 9%;
       }}
       .scene-bg {{ position: absolute; inset: 0; }}
-      .kicker {{
-        position: relative; color: var(--accent);
-        font-size: {kicker_px}px; font-weight: 700;
-        letter-spacing: 0.30em; text-transform: uppercase;
-        margin-bottom: {int(kicker_px * 0.9)}px;
-      }}
       .headline {{
         position: relative; color: {pal['ink']};
         font-size: {headline_px}px; font-weight: 800; line-height: 1.05;
@@ -711,6 +740,26 @@ def assemble_narration(
     """
     if not wavs:
         raise MotionError("no narration audio to mix")
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    # Measured scenes are sequential. Rebase each batch to avoid Windows command
+    # length limits, hundreds of open decoders and ever-growing delay buffers.
+    batch = 24
+    if len(wavs) > batch:
+        with tempfile.TemporaryDirectory(dir=out_wav.parent) as tmp:
+            listing = Path(tmp) / "parts.txt"
+            with listing.open("w", encoding="ascii") as manifest:
+                for i in range(0, len(wavs), batch):
+                    start = round(wavs[i][1], 3) if i else 0.0
+                    end = round(wavs[i + batch][1], 3) if i + batch < len(wavs) else total
+                    part = Path(tmp) / f"part-{i}.wav"
+                    local = [(path, max(0.0, t - start)) for path, t in wavs[i:i + batch]]
+                    assemble_narration(local, end - start, part)
+                    manifest.write(f"file {part.name}\n")
+            ffmpeg(["-f", "concat", "-i", listing, "-c:a", "copy", "-rf64", "auto", out_wav],
+                   timeout=max(600, total))
+        if log:
+            log(f"narration mix {len(wavs)} scenes -> {out_wav.name} ({total:.1f}s)")
+        return out_wav
     inputs: list[str] = []
     parts: list[str] = []
     for i, (wav, offset) in enumerate(wavs):
@@ -718,15 +767,18 @@ def assemble_narration(
         inputs += ["-i", str(wav)]
         parts.append(f"[{i}]adelay={ms}|{ms}[a{i}]")
     n = len(wavs)
+    # Never rely on timestamps from amix for the end condition: missing PTS
+    # combined with unbounded apad can otherwise write silence indefinitely.
+    samples = round(total * 44100)
+    pad = f"aresample=44100,apad=whole_len={samples},atrim=end_sample={samples},asetpts=N/SR/TB"
     if n == 1:
-        fc = f"{parts[0]};[a0]apad,atrim=end={total:.3f}"
+        fc = f"{parts[0]};[a0]{pad}"
     else:
         mix = "".join(f"[a{i}]" for i in range(n))
         fc = (
             ";".join(parts)
-            + f";{mix}amix=inputs={n}:normalize=0:dropout_transition=0,apad,atrim=end={total:.3f}"
+            + f";{mix}amix=inputs={n}:normalize=0:dropout_transition=0,{pad}"
         )
-    out_wav.parent.mkdir(parents=True, exist_ok=True)
     ffmpeg(
         inputs + ["-filter_complex", fc, "-ar", "44100", "-ac", "2", str(out_wav)],
         timeout=600,

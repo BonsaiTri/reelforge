@@ -89,6 +89,24 @@ def test_aspect_sizes_in_composition(aspect, expected):
 # ── 4. Scene offsets and total duration ─────────────────────────────────
 
 
+@pytest.mark.parametrize('size', ASPECT_SIZES.values())
+def test_visible_text_is_only_the_copy_even_at_the_bookends(size):
+    import re
+
+    script = MotionScript(title='Tides in 24 hours', scenes=[
+        MotionScene(text='The water rises.', visual='Tides', kind='title', duration=2),
+        MotionScene(text='The water falls.', visual='Low tide', kind='beat', duration=2),
+        MotionScene(text='Watch it return.', visual='12 hours later', kind='outro', duration=2),
+    ])
+    page = composition_html(script, *size, palette_key='ink')
+    sections = re.findall(r'<section\b[^>]*>(.*?)</section>', page, re.S)
+    assert [' '.join(re.sub('<[^>]+>', ' ', s).split()) for s in sections] == [
+        'Tides in 24 hours The water rises.', 'Low tide The water falls.',
+        '12 hours later Watch it return.',
+    ]
+    assert '.kicker' not in page
+
+
 def test_scene_offsets_and_total_duration():
     scenes = [
         MotionScene(text="First scene narration.", visual="Title Card", kind="title", duration=2.0),

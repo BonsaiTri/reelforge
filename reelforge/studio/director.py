@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -184,29 +183,38 @@ def manual_board(brief: Brief) -> Project:
 
 def long_script(cache, brief, team, log):
     """Keep writer/editor responses bounded, checkpointing each coherent section independently."""
-    sections = math.ceil(brief.seconds / 90)
-    outline_type = create_model(
-        "Outline",
-        __base__=Script,
-        lines=(Script.model_fields["lines"].annotation, Field(min_length=sections, max_length=sections)),
-    )
-    outline_path = cache / "outline.json"
-    if outline_path.exists():
-        outline = outline_type.model_validate(load(outline_path))
-    else:
-        log(f"Outlining {sections} chapters")
-        outline = team.ask(
-            "outline editor",
-            outline_type,
-            f"Outline one continuous English documentary in exactly {sections} distinct chapters. "
-            "One short sentence per chapter describing its new contribution. Open with a puzzle, "
-            "develop an explanation with examples, close with a useful takeaway. No invented evidence. "
-            + brief.model_dump_json(),
+    sections = (brief.seconds + 89) // 90
+    # Bound the model's output and context, not the length of the production.
+    # Preserve the original single-page checkpoint for projects up to 30 minutes.
+    page_size = 20
+    outline = []
+    for start in range(0, sections, page_size):
+        size = min(page_size, sections - start)
+        outline_type = create_model(
+            "Outline",
+            __base__=Script,
+            lines=(Script.model_fields["lines"].annotation, Field(min_length=size, max_length=size)),
         )
-        save(outline_path, outline)
+        name = "outline.json" if sections <= page_size else f"outline-{start + 1:04}.json"
+        outline_path = cache / name
+        if outline_path.exists():
+            page = outline_type.model_validate(load(outline_path))
+        else:
+            log(f"Outlining chapters {start + 1}–{start + size}/{sections}")
+            page = team.ask(
+                "outline editor",
+                outline_type,
+                f"Outline chapters {start + 1} through {start + size} of a {sections}-chapter English "
+                f"documentary. Return exactly {size} short sentences, one per new chapter. "
+                "Open only chapter one with a puzzle. Develop an explanation with distinct examples. "
+                "Conclude only the final chapter. No invented evidence. Continue without repeating. "
+                f"Previous chapters: {json.dumps(outline[-4:])}. Brief: {brief.model_dump_json()}",
+            )
+            save(outline_path, page)
+        outline.extend(page.lines)
     lines = []
     target = round(brief.seconds * 2.2)
-    for i, focus in enumerate(outline.lines):
+    for i, focus in enumerate(outline):
         path = cache / f"chapter-{i + 1:02}.json"
         if path.exists():
             lines.extend(Script.model_validate(load(path)).lines)
@@ -214,7 +222,8 @@ def long_script(cache, brief, team, log):
         words = round(target * (i + 1) / sections) - round(target * i / sections)
         shots = round(words / 16)
         log(f"Writing chapter {i + 1}/{sections} · {words} words")
-        context = json.dumps(dict(brief=brief.model_dump(), outline=outline.lines, previous=lines[-2:]))
+        nearby = outline if sections <= page_size else outline[max(0, i - 4):i + 5]
+        context = json.dumps(dict(brief=brief.model_dump(), outline=nearby, previous=lines[-2:]))
         rules = f"""Write ONLY chapter {i + 1} of {sections}: {focus}
 Target {words} words in about {shots} short narration lines, one per scene, at most 18 lines.
 Use natural spoken English. Spell numbers out. No labels, headings, stage directions or sound cues.
@@ -283,7 +292,8 @@ def plan(root: Path, brief: Brief, *, timeout=120, retries=1, log=print):
 Target {target} words TOTAL in {min(24, max(1, round(brief.seconds / 5)))} short lines.
 Open with a concrete puzzle, explain the mechanism, finish with a useful insight. Use the supplied evidence;
 no invented statistics, quotations or stage directions. Spell numbers for speech.
-Only spoken words. Never include music, sound cues, timestamps or production instructions.
+Only spoken words. No scene numbers or intro/outro labels.
+Never include music, sound cues, timestamps or production instructions.
 Brief: {brief.model_dump_json()}""",
             )
         )
@@ -324,6 +334,7 @@ Spoken English only. No numerals or stage directions. {script.model_dump_json()}
             Direction,
             f"""Design shot {i + 1} of {len(script.lines)} for {brief.topic}.
 Narration: {json.dumps(line)}. Title: punchy, at most four words.
+Never display shot or scene numbers, figure counters, intro/outro labels or chapter headings.
 Anchor: one exact spoken word to trigger the reveal.
 Graphic options: signal (waves traveling from A to B), storm (lightning), flow (steps), orbit (system),
 type (one big takeaway), bars (only for comparable explicit quantities; one number per label).

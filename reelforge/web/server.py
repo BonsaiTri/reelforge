@@ -16,6 +16,7 @@ Run:  python -m reelforge.web.server  (or import create_app() from a host)
 from __future__ import annotations
 
 import json
+import math
 import mimetypes
 import os
 import shutil
@@ -345,7 +346,7 @@ def _validate_form(
                 400, f"unknown preset: {preset!r} (available: {', '.join(available)})"
             )
     for name, raw, lo, hi in (
-        ("target", target, 0.0, 3600.0),
+        ("target", target, 0.0, math.inf),
         ("retain", retain, 0.0, 1.0),
         ("crf", crf, 0, 51),
     ):
@@ -355,7 +356,7 @@ def _validate_form(
             v = float(raw)
         except ValueError:
             raise HTTPException(400, f"{name} must be a number") from None
-        if not (lo < v <= hi if name != "crf" else 0 <= v <= hi):
+        if not math.isfinite(v) or not (lo < v <= hi if name != "crf" else 0 <= v <= hi):
             raise HTTPException(400, f"{name} out of range")
     # Enum-typed fields: reject unknown values here with a 400 instead of
     # letting a bogus backend/engine/profile fail deep inside the pipeline.
@@ -1042,8 +1043,8 @@ def create_app(
         except ValueError:
             raise HTTPException(400,
                                  f"target must be a number of seconds, got {target!r}") from None
-        if not 5 <= target_s <= 180:
-            raise HTTPException(400, "target must be between 5 and 180 seconds")
+        if not math.isfinite(target_s) or target_s < 5:
+            raise HTTPException(400, "target must be a finite number of at least 5 seconds")
         style = (style or "").strip() or None
         if style and style not in motion_engine.PALETTES:
             raise HTTPException(

@@ -11,7 +11,7 @@ Works on Windows, macOS (Apple Silicon and Intel), and Linux.
 
 ### Windows x64 · dashboard quick start
 
-**0.2.0 is a development candidate, not a qualified upgrade.** Use an isolated Windows test account/VM only. No signing or clean-install claim. See [offline pack scope, build and checks](docs/implementation/rf28-design.md).
+**0.2.1 is a development candidate, not a qualified upgrade.** Use an isolated Windows test account/VM only. No signing or clean-install claim. See [offline pack scope, build and checks](docs/implementation/rf28-design.md).
 
 1. For the bundled models, verify `ReelForge-Setup-Offline-<version>+<revision>.exe` against its `.exe.sha256` and a trusted handoff. Close any previous instance; back up `%LOCALAPPDATA%\ReelForge`, custom work/config folders and exports before an upgrade. Run Setup as your normal user. Keep the desktop shortcut if desired; choose **Launch ReelForge**. Do not bypass Windows security controls.
 2. Launch **ReelForge** from the desktop or Start menu. Motion Studio opens in a native window on Windows with Microsoft Edge WebView2 Runtime. Without WebView2 it uses your browser. Closing the window **does not stop work**; the shortcut reconnects.

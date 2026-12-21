@@ -17,9 +17,6 @@ class Record(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
 
 
-MAX_SECONDS = 30 * 60
-MAX_SCENES = 360
-
 Line = Annotated[str, StringConstraints(min_length=1, max_length=250)]
 Label = Annotated[str, StringConstraints(min_length=1, max_length=18)]
 
@@ -27,14 +24,14 @@ Label = Annotated[str, StringConstraints(min_length=1, max_length=18)]
 class Brief(Record):
     topic: str = Field(min_length=1, max_length=500)
     audience: str = Field(default="curious adults", max_length=100)
-    seconds: int = Field(default=24, ge=5, le=MAX_SECONDS)
+    seconds: int = Field(default=24, ge=5)
     notes: str = Field(default="", max_length=6000)
-    script: list[Line] = Field(default_factory=list, max_length=MAX_SCENES)
+    script: list[Line] = Field(default_factory=list)
     style: Literal["midnight", "marine"] = "midnight"
 
 
 class Script(Record):
-    lines: list[Line] = Field(min_length=1, max_length=MAX_SCENES)
+    lines: list[Line] = Field(min_length=1)
 
 
 class Direction(Record):
@@ -87,7 +84,7 @@ class EffectsTrack(BackingTrack):
 class Placement(Record):
     track: Literal["sfx", "music", "ambience"]
     asset: str = Field(pattern=r"^[0-9a-f]{16}$")
-    scene: int = Field(ge=1, le=MAX_SCENES)
+    scene: int = Field(ge=1)
     event: Literal["entry", "reveal", "exit"] = "entry"
     offset: float = Field(default=0.0, ge=-600, le=600)
     gain: float = Field(default=1.0, ge=0, le=3)
@@ -116,7 +113,7 @@ class AudioEdit(Record):
 class Project(Record):
     version: Literal[1] = 1
     brief: Brief
-    scenes: list[Scene] = Field(min_length=1, max_length=MAX_SCENES)
+    scenes: list[Scene] = Field(min_length=1)
     aspect: Literal["16:9", "9:16", "1:1"] = "16:9"
     resolution: Literal[540, 1080, 1440, 2160] = 1080
     fps: Literal[24, 25, 30, 50, 60] = 30
