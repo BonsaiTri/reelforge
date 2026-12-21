@@ -576,7 +576,7 @@ ReelForge mark, navigated from a left rail:
   enhance flags (auto-reframe, clean audio, diarization) and an optional
   voice-over script + reference voice. Rarely-used controls — profile, CRF,
   ASR backend/quality, subtitle engine, dry-run, and custom LLM/TTS
-  endpoints (e.g. `http://100.91.60.109:8000`) — fold under an **Advanced**
+  endpoints (e.g. `http://127.0.0.1:8000`) — fold under an **Advanced**
   panel so the main path stays short. Press **Forge it** and the source card
   becomes a live job card: a nine-stage stepper (Probe → Audio → Transcribe
   → Speakers → Analyze → Direct → Captions → Voice → Render, with skipped
@@ -634,14 +634,14 @@ three on real runners — including a full edit through the packaged binary
 
 Prerequisites: Git and [Inno Setup 6](https://jrsoftware.org/isdl.php). Release provenance requires a Git checkout.
 
-From the project root, install all optional extras so PyInstaller collects them into the bundle at build time:
+From the project root, install the dashboard profile so PyInstaller collects its dependencies at build time:
 
 ```bash
-uv sync --locked --extra all --extra package
+uv sync --locked --extra web --extra align --extra whisper --extra package
 uv run --no-sync python -m reelforge.package windows
 ```
 
-These Python optional packages (alignment, diarization, audio cleanup, auto-reframe, ASR) are bundled into the frozen installation at build time; they are not installed via pip into the end-user's environment.
+This profile includes alignment and Whisper code, not the ASR or alignment model weights. Diarization, audio cleanup and auto-reframe require a separate build profile. Do not run pip against the installed app.
 
 Notes:
 

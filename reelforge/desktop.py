@@ -1,21 +1,17 @@
-"""The one-click GUI: a local web app wrapped in a native window.
+"""The one-click GUI: a local dashboard opened in the default browser.
 
-ReelForge already ships a FastAPI job API (`reelforge.web.server`). The desktop
-app is that API plus a single-page UI, served on loopback, opened in a native
-webview window when one is available and in the default browser otherwise.
+The desktop app supervises the existing FastAPI job API (`reelforge.web.server`).
 
 Design constraints that shaped this module:
 
-* No framework, no build step, no `node_modules`. The whole UI is one HTML
-  document with inline CSS/JS that is packaged as a data file, so the desktop
-  binary is still `import reelforge` + stdlib + the web extras.
+* No front-end framework or build step. Static UI files are packaged as data.
 * Loopback only. The API is unauthenticated and can read/write local files, so
   binding it anywhere else is refused (same rule as `reelforge serve`).
 * Free port, real readiness check. Opening a window before `uvicorn` is
   listening produces a blank page, and hard-coding 8787 fails whenever that
   port is taken.
-* Clean shutdown. A webview window closed by the user must stop the server and
-  exit, and Ctrl+C in a terminal must not leave a thread pool behind.
+* Closing a tab never stops work. Dashboard shutdown settles the queue before
+  releasing the listener and desktop instance lock.
 """
 
 from __future__ import annotations

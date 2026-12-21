@@ -30,7 +30,7 @@ DefaultGroupName=ReelForge
 DisableProgramGroupPage=yes
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputBaseFilename}
-Compression=lzma2/max
+Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=lowest
@@ -42,8 +42,7 @@ SetupLogging=yes
 CloseApplications=no
 RestartApplications=no
 ExtraDiskSpaceRequired=104857600
-; ~250 MB unpacked: a one-file installer of that size is fine, but the *app*
-; must stay onedir or every launch pays the unpack cost.
+; Keep the installed app onedir: no multi-gigabyte extraction at launch.
 DiskSpanning=no
 
 [Languages]

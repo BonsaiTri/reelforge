@@ -195,12 +195,18 @@ a = Analysis(
         "IPython",
         "torch_xla",
         "tkinter.test",
+        "transformers.testing_utils",  # upstream testing-only token fixture
         "pytest",
         "PyInstaller",
     ],
     noarchive=False,
 )
 
+# Hooks can copy editable-install provenance (absolute checkout paths) and
+# test data even when the corresponding module is not in the Python archive.
+a.datas = [row for row in a.datas if not row[0].replace('\\', '/').endswith((
+    '/direct_url.json', '/uv_cache.json', '/uv_build.json', 'transformers/testing_utils.py',
+))]
 pyz = PYZ(a.pure)
 
 # PyInstaller refuses --onefile on the command line when a spec is supplied, so

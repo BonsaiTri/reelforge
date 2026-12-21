@@ -79,6 +79,10 @@ package = [
 reelforge = "reelforge.cli:main"
 reelforge-desktop = "reelforge.desktop:main"
 
+# Developer ledgers and historical test cases can contain local service addresses.
+[tool.hatch.build.targets.sdist]
+include = ["/reelforge", "/README.md", "/pyproject.toml", "/uv.lock"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["reelforge"]
 # The GUI is a data file, not a module: without this it is missing from the

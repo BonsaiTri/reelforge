@@ -233,6 +233,19 @@ def test_entry_launcher_exists():
     assert "from reelforge.desktop import main" in entry.read_text(encoding="utf-8")
 
 
+def test_windows_metadata_privacy(tmp_path):
+    meta = tmp_path / '_internal' / 'reelforge-0.1.2.dist-info'
+    meta.mkdir(parents=True)
+    (meta / 'METADATA').write_text('Example: http://192.0.2.9:9000/v1')
+    with pytest.raises(package.PackageError, match='Non-loopback'):
+        package.check_distribution_metadata(tmp_path)
+    (meta / 'METADATA').write_text('Example: http://127.0.0.1:9000/v1')
+    package.check_distribution_metadata(tmp_path)
+    (meta / 'direct_url.json').write_text('{}')
+    with pytest.raises(package.PackageError, match='Local build paths'):
+        package.check_distribution_metadata(tmp_path)
+
+
 def test_installer_scripts_exist():
     root = Path(package.ROOT)
     assert (root / "packaging" / "windows" / "reelforge.iss").is_file()

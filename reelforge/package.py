@@ -553,7 +553,24 @@ def _windows_build_id(exe_dir: Path) -> str:
     return VERSION + "+" + commit + (".dirty" if dirty else "")
 
 
+def check_distribution_metadata(exe_dir: Path) -> None:
+    """Refuse stale editable installs and literal non-loopback service examples."""
+    import ipaddress
+    import re
+
+    internal = exe_dir / '_internal'
+    for entry in internal.glob('*.dist-info'):
+        if any((entry / name).exists() for name in ('direct_url.json', 'uv_cache.json')):
+            raise PackageError('Local build paths in distribution metadata; rebuild the bundle')
+    for path in internal.glob('reelforge-*.dist-info/METADATA'):
+        text = path.read_text('utf-8')
+        for host in re.findall(r'https?://((?:\d{1,3}\.){3}\d{1,3})\b', text):
+            if not ipaddress.ip_address(host).is_loopback:
+                raise PackageError('Non-loopback address in application metadata; rebuild the bundle')
+
+
 def make_windows_installer(exe_dir: Path) -> Path:
+    check_distribution_metadata(exe_dir)
     iss = ROOT / "packaging" / "windows" / "reelforge.iss"
     if not iss.is_file():
         raise PackageError(f"missing Inno Setup script: {iss}")
