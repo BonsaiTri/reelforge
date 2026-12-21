@@ -251,10 +251,6 @@ def mount(app: FastAPI, root: Path):
     studio = Studio(root / "studio", app.state.registry)
     app.state.studio = studio
 
-    @app.get("/studio")
-    def page():
-        return FileResponse(Path(__file__).parent / "ui/studio.html", headers={"Cache-Control": "no-store"})
-
     @app.get("/studio/api")
     def dashboard():
         projects = {}
@@ -315,7 +311,12 @@ def mount(app: FastAPI, root: Path):
             item = dict(raw)
             item['url'] = f'Provider {index}'
             rows.append(item)
-        return {'ming': LocalMingTTS().available(), 'llms': rows}
+        from ..engine.tts import TtsError
+        try:
+            ready = LocalMingTTS().available()
+        except TtsError:
+            ready = False
+        return {'ming': ready, 'llms': rows}
 
     @app.get('/api/setup')
     def setup():

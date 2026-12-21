@@ -37,6 +37,8 @@ def _parse_args():
     p.add_argument("--speaker", choices=("UK_George", "US_Emma"),
                    help="Built-in English speaker for requests without a reference")
     args = p.parse_args()
+    if args.port == 0 and os.environ.get('RF_MING_READY') and os.environ.get('RF_MING_SECRET'):
+        return args
     if not (1 <= args.port <= 65535):
         p.error("port must be between 1 and 65535")
     return args
@@ -150,6 +152,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send_error(404, "Not found")
 
     def do_POST(self):
+        import secrets
+        secret = os.environ.get('RF_MING_SECRET')
+        if secret and not secrets.compare_digest(self.headers.get('Authorization', '').encode(),
+                                                 ('Bearer ' + secret).encode()):
+            self._send_error(403, 'Private speech worker')
+            return
         if not self._check_host():
             self._send_error(403, "Forbidden")
             return
@@ -330,7 +338,12 @@ def main():
     Handler.language = args.language
     Handler.speaker = args.speaker
     server = HTTPServer(("127.0.0.1", args.port), Handler)
-    print(f"Ming TTS sidecar listening on 127.0.0.1:{args.port}")
+    if args.port == 0:
+        ready = Path(os.environ['RF_MING_READY'])
+        tmp = ready.with_suffix('.tmp')
+        tmp.write_text(str(server.server_port), encoding='ascii')
+        tmp.replace(ready)
+    print(f"Ming TTS sidecar listening on 127.0.0.1:{server.server_port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -62,6 +62,32 @@ def profile(root):
         any(p.is_file() for p in candidates),
         "Provide Chrome/Chromium or the HyperFrames browser cache. Preview to verify.",
     )
+    from ..local_pack import asset, bundled_ming, denoiser, edge_available
+
+    add(
+        "Desktop window",
+        importlib.util.find_spec("webview") and edge_available(),
+        "Use the browser or install Microsoft Edge WebView2 Runtime and restart.",
+        "WebView2 · native host detected",
+    )
+    add(
+        "Auto-reframe",
+        asset("yolov8n.pt") and importlib.util.find_spec("ultralytics"),
+        "Full offline pack not found. See the YOLO check below.",
+        "YOLOv8n · packaged weights",
+    )
+    add(
+        "Noise suppression",
+        denoiser() and importlib.util.find_spec("df"),
+        "Full offline pack not found. See the DeepFilterNet check below.",
+        "DeepFilterNet3 · packaged weights",
+    )
+    add(
+        "Local narration",
+        bundled_ming() and asset("ming/model/model.safetensors") and asset("ming/python/python.exe"),
+        "External service or missing pack · test connections.",
+        "Ming 3.0 · CPU · loads on demand",
+    )
     code = all(importlib.util.find_spec(m) is not None for m in ("torch", "transformers"))
     add("Alignment code", code, "Use a desktop build with the align extra.")
     snapshot = network.hf_model_provisioned(DEFAULT_ALIGNMENT_MODEL, default_hf_cache())

@@ -5113,7 +5113,7 @@ wheels = [
 
 [[package]]
 name = "reelforge"
-version = "0.1.2"
+version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "numpy" },
@@ -5141,8 +5141,11 @@ all = [
     { name = "mistral-common", version = "1.13.0", source = { registry = "https://pypi.org/simple" }, extra = ["audio"], marker = "python_full_version >= '3.13'" },
     { name = "python-multipart" },
     { name = "pywebview" },
+    { name = "scipy", version = "1.15.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "soundfile" },
     { name = "torch" },
+    { name = "torchaudio" },
     { name = "transformers", version = "5.20.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "transformers", version = "5.22.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "ultralytics" },
@@ -5159,6 +5162,9 @@ asr = [
 ]
 clean = [
     { name = "deepfilternet" },
+    { name = "scipy", version = "1.15.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "torchaudio" },
 ]
 desktop = [
     { name = "av" },
@@ -5200,7 +5206,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "av", marker = "extra == 'whisper'", specifier = ">=12,<16" },
-    { name = "deepfilternet", marker = "extra == 'clean'", specifier = ">=0.5" },
+    { name = "deepfilternet", marker = "extra == 'clean'", specifier = "==0.5.6" },
     { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.115" },
     { name = "faster-whisper", marker = "extra == 'whisper'", specifier = ">=1.0" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27" },
@@ -5217,10 +5223,12 @@ requires-dist = [
     { name = "reelforge", extras = ["web", "whisper"], marker = "extra == 'desktop'" },
     { name = "requests", specifier = ">=2.31" },
     { name = "scenedetect", specifier = ">=0.6" },
+    { name = "scipy", marker = "extra == 'clean'", specifier = ">=1.10" },
     { name = "soundfile", marker = "extra == 'align'", specifier = ">=0.13" },
     { name = "soundfile", marker = "extra == 'asr'", specifier = ">=0.13" },
     { name = "torch", marker = "extra == 'align'", specifier = ">=2.1" },
     { name = "torch", marker = "extra == 'asr'", specifier = ">=2.1" },
+    { name = "torchaudio", marker = "extra == 'clean'", specifier = "==2.8.0" },
     { name = "transformers", marker = "extra == 'align'", specifier = ">=5.11" },
     { name = "transformers", marker = "extra == 'asr'", specifier = ">=5.11" },
     { name = "ultralytics", marker = "extra == 'reframe'", specifier = ">=8.2" },

@@ -775,6 +775,7 @@ def create_app(
         from ..engine.captions import PRESET_DIR
         from ..engine.render import VO_MODES
         from ..format import FORMATS
+        from ..local_pack import asset, bundled_ming, denoiser
 
         settings = FeatureSettings.from_env()
         return {
@@ -793,6 +794,11 @@ def create_app(
                 "auto_reframe": bool(settings.auto_reframe),
                 "voice_over": True,
             },
+            "packaged": {
+                "reframe": bool(asset('yolov8n.pt')),
+                "denoise": bool(denoiser()),
+                "ming": bool(bundled_ming() and asset('ming/model/model.safetensors')),
+            },
             "vo_modes": list(VO_MODES),
             "work_dir": str(work_root),
         }
@@ -809,12 +815,15 @@ def create_app(
 
         return doctor_mod.report()
 
+    @app.get("/studio", include_in_schema=False)
     @app.get("/")
     def index():
         from ..desktop import INDEX_HTML
 
         if INDEX_HTML.is_file():
-            return HTMLResponse(INDEX_HTML.read_text(encoding="utf-8"))
+            studio = INDEX_HTML.with_name('studio.html').read_text(encoding='utf-8')
+            page = INDEX_HTML.read_text(encoding='utf-8').replace('<!-- STUDIO_WORKSPACE -->', studio, 1)
+            return HTMLResponse(page, headers={'Cache-Control': 'no-store'})
         return {
             "name": "reelforge",
             "endpoints": ["/run", "/jobs/{id}", "/edl/{id}", "/preview/{id}", "/api/doctor"],

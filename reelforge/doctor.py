@@ -233,7 +233,8 @@ def check_asr() -> list[Check]:
     # Package availability, model availability and usable inference are
     # DISTINCT facts (RF-04): an importable package with no locatable model
     # assets is UNVERIFIED, never a false "ok".
-    if _module("df.enhance"):
+    from .local_pack import denoiser
+    if (_module('df') and denoiser()) or _module("df.enhance"):
         if _df_models_present():
             out.append(Check("clean", OK, "DeepFilterNet (df.enhance), model assets present"))
         else:
@@ -283,6 +284,9 @@ def _df_models_present() -> bool:
     directory for *.dfml (DeepFilterNet model files); defensive against both
     bundled-model and data-dir layouts.
     """
+    from .local_pack import denoiser
+    if denoiser():
+        return True
     try:
         import df  # local import: optional heavy dep, never at module import
     except ImportError:

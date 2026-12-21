@@ -11,11 +11,11 @@ Works on Windows, macOS (Apple Silicon and Intel), and Linux.
 
 ### Windows x64 · dashboard quick start
 
-**0.1.2 is a development candidate, not a qualified upgrade.** Use an isolated Windows test account/VM only. No signing or clean-install claim. See the [qualification notes](docs/implementation/rf27-design.md).
+**0.2.0 is a development candidate, not a qualified upgrade.** Use an isolated Windows test account/VM only. No signing or clean-install claim. See [offline pack scope, build and checks](docs/implementation/rf28-design.md).
 
-1. Verify `ReelForge-Setup-<version>+<revision>.exe` against its `.exe.sha256` and a trusted handoff. Close any previous instance; back up `%LOCALAPPDATA%\ReelForge`, custom work/config folders and exports before an upgrade. Run Setup as your normal user. Keep the desktop shortcut if desired; choose **Launch ReelForge**. Do not bypass Windows security controls.
-2. Next time use **ReelForge** on the desktop or Start menu. It opens the browser after local readiness. Clicking twice reopens the same dashboard. Closing a tab **does not stop work**.
-3. **Environment → Check local components**, then **Motion Studio → Test connections**. Local models, a compatible Ming service, alignment weights, Node/HyperFrames and Chrome are separately provisioned; [offline setup paths](docs/implementation/rf24-design.md). No Python or shell is needed to open the installed dashboard. No service is started on another machine.
+1. For the bundled models, verify `ReelForge-Setup-Offline-<version>+<revision>.exe` against its `.exe.sha256` and a trusted handoff. Close any previous instance; back up `%LOCALAPPDATA%\ReelForge`, custom work/config folders and exports before an upgrade. Run Setup as your normal user. Keep the desktop shortcut if desired; choose **Launch ReelForge**. Do not bypass Windows security controls.
+2. Launch **ReelForge** from the desktop or Start menu. Motion Studio opens in a native window on Windows with Microsoft Edge WebView2 Runtime. Without WebView2 it uses your browser. Closing the window **does not stop work**; the shortcut reconnects.
+3. **Settings → Check local components**, then **Motion Studio → Local servers → Test connections**. The Offline edition includes a private CPU Ming speech worker and weights. **Footage editor → Enhance** offers auto-reframe and pre-transcription noise suppression. The installer does not supply planning servers, ASR or alignment weights, Node/HyperFrames, Chrome or the system WebView2 runtime. See [offline setup paths](docs/implementation/rf24-design.md).
 4. In **Motion Studio**, name a new project, enter a topic and optionally a script, choose your voice and click **Produce film** once. Watch the job, reload its URL or reopen from **Jobs**. Play/download a verified result. If blocked, check the stage, use **Review project & retry**, or edit a script offline.
 5. **Jobs → Delete** or select up to 100 finished rows → **Delete selected**. Confirm the count. This hides history and dashboard resume only. Films, projects, manifests, media, caches, settings and models remain on disk. Cancel active work first and wait for it to settle.
 6. **Stop ReelForge** → confirm when idle. Otherwise keep running, finish all accepted work, or explicitly cancel it and stop. Disconnection alone does not prove exit. Use the same shortcut to reconnect or restart. For port, permission or browser failures check `%LOCALAPPDATA%\ReelForge\logs\desktop.log` (or `REELFORGE_HOME\logs`) and retry. Never kill unrelated processes.
@@ -24,7 +24,7 @@ Transformers; any OpenAI-compatible LLM endpoint can be used for planning.
 ## Local motion studio
 
 For topic → storyboard → narrated animation, see [Motion Studio setup and operation](docs/STUDIO.md).
-The studio runs alongside the original editor at `/studio` and uses a separate editable project format.
+Motion Studio, Footage editor, Quick motion, Jobs and Settings share one dashboard. Old `/studio` bookmarks still work. The Studio project format remains separate from the footage EDL.
 Use [Local audio library and the mixer](docs/STUDIO.md#local-audio-library-and-non-destructive-remixing) to index your own sounds and music, audition four stems, and remix a locked master without regenerating speech or animation. Ming is for narration only.
 Run `python -m reelforge.studio --help` for CLI entry points. The local Ming sidecar returns audio bytes;
 it does not need a remote TTS account or a shared filesystem. Models and renderer binaries are not bundled.
@@ -562,8 +562,8 @@ Gotchas from a real build:
 
 ```bash
 uv sync --extra desktop
-uv run reelforge-desktop           # opens your default browser
-uv run reelforge-desktop --browser # compatible explicit spelling
+uv run reelforge-desktop           # native window on supported Windows systems
+uv run reelforge-desktop --browser # force the default browser
 ```
 
 The desktop app uses the same loopback job API as `reelforge serve`. It picks a free port on `127.0.0.1` unless configured, starts uvicorn, then checks health and instance identity. Provider traffic depends on your network profile.

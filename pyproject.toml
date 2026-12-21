@@ -1,6 +1,6 @@
 [project]
 name = "reelforge"
-version = "0.1.2"
+version = "0.2.0"
 description = "Turn long videos into short-form or longform edits from a transcript."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -41,7 +41,9 @@ diarize = [
     "whisperx>=3.3",
 ]
 clean = [
-    "deepfilternet>=0.5",
+    "deepfilternet==0.5.6",
+    "torchaudio==2.8.0",
+    "scipy>=1.10",
 ]
 # Subject tracking for --auto-reframe (Phase I). Heavy: torch + CUDA wheels.
 reframe = [

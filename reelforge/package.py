@@ -559,6 +559,9 @@ def check_distribution_metadata(exe_dir: Path) -> None:
     import re
 
     internal = exe_dir / '_internal'
+    for lib in internal.glob('libdf/*.pyd'):
+        if re.search(rb'(?i)[a-z]:/users/[^/]+/[.]cargo', lib.read_bytes().replace(b'\\', b'/')):
+            raise PackageError('Rust build path in DeepFilterLib. Rebuild with --remap-path-prefix.')
     for entry in internal.glob('*.dist-info'):
         if any((entry / name).exists() for name in ('direct_url.json', 'uv_cache.json')):
             raise PackageError('Local build paths in distribution metadata; rebuild the bundle')
@@ -567,6 +570,28 @@ def check_distribution_metadata(exe_dir: Path) -> None:
         for host in re.findall(r'https?://((?:\d{1,3}\.){3}\d{1,3})\b', text):
             if not ipaddress.ip_address(host).is_loopback:
                 raise PackageError('Non-loopback address in application metadata; rebuild the bundle')
+
+
+def verify_local_pack(root: Path) -> None:
+    """Guard the private staging directory, not an arbitrary third-party download."""
+    import json
+
+    expected = json.loads((ROOT / 'packaging/windows/local-models.json').read_text())
+    for path in (root, *root.rglob('*')):
+        if path.is_symlink() or getattr(path, 'is_junction', lambda: False)():
+            raise PackageError('Offline pack contains a link')
+        if path.name in {'direct_url.json', 'uv_cache.json', '.env', 'tts.json'} or (
+            path.suffix.lower() in {'.mp4', '.wav', '.mp3', '.flac', '.mov', '.m4a', '.webm'}
+        ):
+            raise PackageError('Unexpected media or metadata in offline pack')
+    for name, digest in expected.items():
+        path = root / name
+        if not path.is_file() or sha256(path) != digest:
+            raise PackageError(f'Missing or unexpected model: {name}')
+    if not (root / 'models.json').is_file() or not (root / 'ming/python/python.exe').is_file():
+        raise PackageError('Incomplete local pack')
+    if sha256(root / 'ming/server.py') != sha256(ROOT / 'tools/ming_local_server.py'):
+        raise PackageError('Stale speech worker; rebuild the offline pack')
 
 
 def make_windows_installer(exe_dir: Path) -> Path:
@@ -594,7 +619,8 @@ def make_windows_installer(exe_dir: Path) -> Path:
         iscc = str(cand) if cand.is_file() else None
     if not iscc:
         raise PackageError("Inno Setup not found (winget install JRSoftware.InnoSetup)")
-    base_name = f'ReelForge-Setup-{build_id}'
+    label = 'Offline-' if (exe_dir / 'local/models.json').is_file() else ''
+    base_name = f'ReelForge-Setup-{label}{build_id}'
     run([iscc, f"/DAppVersion={VERSION}", f"/DSourceDir={exe_dir}",
          f"/DOutputDir={DIST}", f"/DOutputBaseFilename={base_name}", str(iss)])
     out = DIST / f'{base_name}.exe'
@@ -782,6 +808,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--skip-ffmpeg", action="store_true",
                         help="do not stage a static FFmpeg into the bundle (use the system one)")
+    parser.add_argument('--local-pack', type=Path, help='Offline assets from scripts/stage_local.py')
     parser.add_argument("--skip-test", action="store_true", help="do not start the built app")
     parser.add_argument(
         "--no-build",
@@ -835,8 +862,16 @@ def main(argv: list[str] | None = None) -> int:
         if wanted & {"windows", "macos", "linux"}:
             verify_bundled_tools(app_dir(exe))
 
-        if "windows" in wanted:
+        if 'windows' in wanted:
+            local = app_dir(exe) / 'local'
+            if args.local_pack:
+                verify_local_pack(args.local_pack)
+                shutil.copytree(args.local_pack, local)
+            if local.exists():
+                verify_local_pack(local)
+                run([str(exe), '--verify-local', '--no-window'], timeout=300)
             win = make_windows_installer(app_dir(exe))
+            write_checksums([win])
             artifacts.append(win)
             log(f"installer built: {win} ({win.stat().st_size / 1048576:.1f} MB)")
         if "macos" in wanted:

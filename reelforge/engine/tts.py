@@ -624,7 +624,16 @@ class LocalMingTTS(TTS):
     _EXPECTED_MODEL = "inclusionAI/Ming-3.0-tts-0.5B"
 
     def __init__(self, *, log=None) -> None:
+        from ..local_pack import bundled_ming, speech
+
         port_str = os.environ.get("REELFORGE_LOCAL_MING_PORT", "18765")
+        secret = None
+        if root := bundled_ming():
+            try:
+                number, secret = speech.start(root)
+            except (OSError, RuntimeError) as exc:
+                raise TtsError(f'Bundled Ming unavailable: {exc}') from exc
+            port_str = str(number)
         if not port_str.isascii() or not port_str.isdigit() or len(port_str) > 5:
             raise TtsError(
                 "REELFORGE_LOCAL_MING_PORT must be 1-5 ASCII digits"
@@ -638,6 +647,7 @@ class LocalMingTTS(TTS):
         settings = TtsSettings(
             model=self._EXPECTED_MODEL,
             base_url=base_url,
+            api_key=secret,
         )
         cj = urllib.request.build_opener(
             urllib.request.ProxyHandler({}),

@@ -216,6 +216,7 @@ class LocalServer:
             port=port or 0,
             log_level=os.environ.get("REELFORGE_LOG_LEVEL", "warning"),
             access_log=False,
+            timeout_graceful_shutdown=10,
         )
         self._server = uvicorn.Server(config)
         app.state.stop_listener = self.request_stop
@@ -284,7 +285,7 @@ class LocalServer:
 # --------------------------------------------------------------------------
 # window
 # --------------------------------------------------------------------------
-def open_window(url: str, *, title: str = "ReelForge") -> bool:
+def open_window(url: str, *, title: str = "ReelForge", alive=None) -> bool:
     """Show `url` in a native window; return False when no webview exists.
 
     pywebview is an optional dependency (`pip install reelforge[desktop]`).
@@ -294,11 +295,24 @@ def open_window(url: str, *, title: str = "ReelForge") -> bool:
     """
     try:
         import webview  # type: ignore
-    except ImportError:
-        return False
-    try:
-        webview.create_window(title, url, width=1180, height=820, min_size=(900, 640))
-        webview.start()
+
+        from reelforge.local_pack import edge_available
+        if sys.platform == 'win32' and not edge_available():
+            _say('WebView2 runtime unavailable; using browser')
+            return False
+        webview.settings['ALLOW_DOWNLOADS'] = True
+        window = webview.create_window(title, url, width=1420, height=900, min_size=(850, 640),
+                                       background_color='#101215')
+        closed = threading.Event()
+        window.events.closed += closed.set
+
+        def monitor():
+            while not closed.wait(.5):
+                if alive and not alive():
+                    window.destroy()
+                    return
+
+        webview.start(monitor, gui='edgechromium' if sys.platform == 'win32' else None, private_mode=True)
     except Exception as exc:  # noqa: BLE001 - no display, no GTK, etc.
         _say(f"[reelforge] native window unavailable: {exc}")
         return False
@@ -401,6 +415,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1", help="loopback host (default 127.0.0.1)")
     parser.add_argument("--port", type=int, default=None, help="port (default: any free one)")
     parser.add_argument("--browser", action="store_true", help="always use the default browser")
+    parser.add_argument('--verify-local', action='store_true', help='Run offline inference checks and exit')
     parser.add_argument("--no-window", action="store_true", help="serve only; print the URL")
     parser.add_argument(
         "--exit-when-ready",
@@ -442,6 +457,11 @@ def main(argv: list[str] | None = None) -> int:
     from reelforge.supervisor import owned_tools, ownership, workspace
 
     try:
+        if args.verify_local:
+            from reelforge.local_check import verify_local
+            with owned_tools():
+                _say(f'Offline inference: {verify_local()}')
+            return 0
         if args.port is None and os.getenv('REELFORGE_WEB_PORT'):
             args.port = int(os.environ['REELFORGE_WEB_PORT'])
         if args.port is not None and not 0 <= args.port <= 65535:
@@ -456,7 +476,7 @@ def main(argv: list[str] | None = None) -> int:
             if existing:
                 _ready(args, existing)
                 if not (args.no_window or args.exit_when_ready):
-                    _browse(existing)
+                    _open_dashboard(args, existing, (workspace() / '.desktop.json').exists)
                 return 0
             with owned_tools() as terminate:
                 app = web.create_app(work_root=workspace())
@@ -468,7 +488,9 @@ def main(argv: list[str] | None = None) -> int:
                     _ready(args, server.url)
                     return _serve(args, server)
                 finally:
+                    from reelforge.local_pack import speech
                     server.stop()
+                    speech.stop()
                     _say('Dashboard listener closed' if not server._thread.is_alive() else 'Stop timed out')
     except (RuntimeError, ValueError, OSError, ImportError, DesktopError) as exc:
         _say(f'Launch failed: {exc}')
@@ -476,6 +498,11 @@ def main(argv: list[str] | None = None) -> int:
             _alert('ReelForge', f'Cannot open dashboard: {exc}\nCheck the port, permissions and browser. '
                    f'Retry the shortcut. Log: {_log_path()}')
         return 1
+
+
+def _open_dashboard(args, url, alive):
+    if args.browser or sys.platform != 'win32' or not open_window(url, alive=alive):
+        _browse(url)
 
 
 def _browse(url):
@@ -499,7 +526,7 @@ def _serve(args, server):
     if args.exit_when_ready:
         return 0
     if not args.no_window:
-        _browse(server.url)
+        _open_dashboard(args, server.url, server._thread.is_alive)
     try:
         while server._thread.is_alive():
             time.sleep(.25)

@@ -60,8 +60,9 @@ def default_weights_path() -> Path:
     exactly how the packaged app lost its weights).
     """
     from .. import config  # late import: keeps this module dependency-free
-
-    return Path(config.user_data_dir()) / "models" / DEFAULT_WEIGHTS_FILENAME
+    from ..local_pack import asset
+    bundled = asset(DEFAULT_WEIGHTS_FILENAME)
+    return bundled or Path(config.user_data_dir()) / "models" / DEFAULT_WEIGHTS_FILENAME
 
 
 def ensure_weights(log=None) -> Path:

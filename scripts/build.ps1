@@ -63,6 +63,11 @@ if ($Target -in @("app", "app-onefile", "desktop", "installer")) {
 }
 
 # --- 4. Run target ---------------------------------------------------------
+# DeepFilterLib falls back to Rust on Windows. Do not embed the builder's
+# personal Cargo registry path in native diagnostics (also checked at packaging).
+if ($Target -in @('desktop', 'installer') -and -not $env:CARGO_ENCODED_RUSTFLAGS) {
+    $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=C:\build"
+}
 switch ($Target) {
     "build" {
         Step "Building wheel + sdist"
@@ -89,8 +94,8 @@ switch ($Target) {
         if ($LASTEXITCODE -ne 0) { Write-Error "smoke test failed."; exit 1 }
     }
     "desktop" {
-        Step "Installing locked dashboard + Whisper + alignment + packaging dependencies"
-        & uv sync --locked --extra web --extra whisper --extra align --extra package
+        Step "Installing locked desktop and inference dependencies"
+        & uv sync --locked --extra desktop --extra clean --extra reframe --extra align --extra package
         if ($LASTEXITCODE -ne 0) { Write-Error "uv sync failed."; exit 1 }
         Step "Building the desktop app + staging FFmpeg"
         # The step that matters: this self-tests the bundle (starts it, requires
@@ -100,11 +105,13 @@ switch ($Target) {
         if ($LASTEXITCODE -ne 0) { Write-Error "desktop build failed."; exit 1 }
     }
     "installer" {
-        Step "Installing locked dashboard + Whisper + alignment + packaging dependencies"
-        & uv sync --locked --extra web --extra whisper --extra align --extra package
+        Step "Installing locked desktop and inference dependencies"
+        & uv sync --locked --extra desktop --extra clean --extra reframe --extra align --extra package
         if ($LASTEXITCODE -ne 0) { Write-Error "uv sync failed."; exit 1 }
         Step "Building the desktop app, FFmpeg and the installer"
-        & uv run python -m reelforge.package windows
+        $offline = @()
+        if ($env:REELFORGE_BUILD_PACK) { $offline = @('--local-pack', $env:REELFORGE_BUILD_PACK) }
+        & uv run --no-sync python -m reelforge.package windows @offline
         if ($LASTEXITCODE -ne 0) {
             Write-Error "installer build failed. Inno Setup is required: winget install JRSoftware.InnoSetup"
             exit 1

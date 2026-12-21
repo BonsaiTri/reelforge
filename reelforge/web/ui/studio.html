@@ -1,11 +1,8 @@
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Motion studio · ReelForge</title>
+<section class="view" id="view-studio" aria-label="Motion Studio">
     <style>
-      :root {
+    #view-studio {
+      padding: 0;
+      & {
         color-scheme: dark;
         --bg: #101215;
         --panel: #181b20;
@@ -18,7 +15,7 @@
       * {
         box-sizing: border-box;
       }
-      body {
+      & {
         margin: 0;
         font:
           14px/1.45 system-ui,
@@ -26,7 +23,6 @@
         background: var(--bg);
         color: var(--fg);
       }
-      header,
       .row,
       .tools {
         display: flex;
@@ -34,16 +30,6 @@
         align-items: center;
         flex-wrap: wrap;
       }
-      header {
-        padding: 14px 22px;
-        border-bottom: 1px solid var(--line);
-        background: var(--panel);
-      }
-      header strong {
-        letter-spacing: -0.05em;
-        font-size: 21px;
-      }
-      header span,
       small,
       .muted {
         color: var(--dim);
@@ -58,10 +44,10 @@
       .spacer {
         flex: 1;
       }
-      main {
+      .workbench {
         display: grid;
-        grid-template-columns: 230px minmax(0, 1fr) 310px;
-        min-height: calc(100vh - 65px);
+        grid-template-columns: clamp(215px,18vw,280px) minmax(0, 1fr) clamp(240px,22vw,350px);
+        min-height: 100%;
       }
       aside,
       article {
@@ -279,8 +265,8 @@
       [hidden] {
         display: none !important;
       }
-      @media (max-width: 1060px) {
-        main {
+      @media (max-width: 1080px) {
+        .workbench {
           grid-template-columns: 190px minmax(0, 1fr);
         }
         aside:last-child {
@@ -289,7 +275,7 @@
         }
       }
       @media (max-width: 670px) {
-        main {
+        .workbench {
           display: block;
         }
         aside,
@@ -298,9 +284,6 @@
         }
         .card {
           margin-top: 0;
-        }
-        header {
-          padding: 12px;
         }
         .tools {
           gap: 5px;
@@ -356,22 +339,30 @@
         border-left: 1px solid #0f1620;
         opacity: 0.8;
       }
+      #new { width:100%; margin-bottom:18px; color:var(--accent); }
+      .workbench article { width:100%; max-width:1080px; margin:auto; align-self:start; margin-block:0; padding:clamp(16px,2vw,36px); }
+      #notice:empty { display:none; }
+      .card { box-shadow:none; margin-top:0; padding:clamp(18px,2vw,30px); }
+      #brief .tools { position:sticky; bottom:0; background:var(--panel); padding:12px 0; border-top:1px solid var(--line); }
+      #brief .primary { margin-left:auto; }
+      #brief label { margin-block:8px; }
+      #brief textarea { min-height:58px; }
+      #brief .pair {grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px;}
+      @media(max-width:540px){#brief .pair {grid-template-columns:1fr;gap:0;} #brief .tools {position:static;} #brief .tools button {width:100%;}}
+      .row { margin:0; }
+      input,select,textarea { max-width:100%; }
+      button:focus-visible, summary:focus-visible { outline:2px solid var(--teal); }
+    }
     </style>
-  </head>
-  <body>
-    <header>
-      <strong>ReelForge</strong><span> / Motion studio</span>
-      <div class="spacer"></div>
-      <a href="/#jobs">Jobs</a><a href="/">Footage editor</a><button id="new">＋ New project</button>
-    </header>
     <div role="alert" id="notice"></div>
-    <main>
+    <div class="workbench">
       <aside>
-        <h2>Projects &amp; queue</h2>
+        <button id="new">＋ New project</button>
+        <h2>Projects</h2>
         <div id="projects"></div>
         <details open>
           <summary>Production log</summary>
-          <pre id="log">No active project</pre>
+          <pre id="studio-log">No active project</pre>
         </details>
         <details>
           <summary>Local servers</summary>
@@ -465,8 +456,8 @@
             <label
               >Optional English script · up to 360 lines, 250 characters per scene<textarea
                 id="script"
-                rows="5"
-                placeholder="Leave blank for local scriptwriting and editorial review."
+                rows="3"
+                placeholder="One scene per line. Leave blank for local scriptwriting."
               ></textarea>
             </label>
             <div class="pair">
@@ -493,7 +484,7 @@
             ><button id="remix" title="Reuse the master picture and narration">Remix only</button
             ><button id="render" class="primary">Render master</button>
           </div>
-          <video controls id="player" preload="metadata" hidden></video>
+          <video controls id="studio-player" preload="metadata" hidden></video>
           <div id="quality"></div>
           <div id="versions" class="row"></div>
           <div id="timeline"></div>
@@ -552,11 +543,11 @@
           </p>
         </section>
       </aside>
-    </main>
-    <script src="/dashboard.js"></script>
+    </div>
     <script>
+    document.addEventListener('DOMContentLoaded', () => {
       "use strict";
-      const $ = (id) => document.getElementById(id),
+      const $ = (id) => document.getElementById(['player','log'].includes(id) ? 'studio-'+id : id),
         api = "/studio/api";
       let current = "",
         data = null,
@@ -731,7 +722,8 @@
         }
       };
       $("probe").onclick = async () => {
-        $("nodes").textContent = "Testing…";
+        $('probe').disabled=true;
+        $('nodes').textContent = 'Testing providers and loading local Ming if bundled…';
         try {
           let r = await request(api + "/probe", {});
           $("nodes").textContent =
@@ -750,7 +742,10 @@
               )
               .join("\n\n");
         } catch (e) {
+          $('nodes').textContent='Connection test failed.';
           error(e);
+        } finally {
+          $('probe').disabled=false;
         }
       };
       async function openProject(id, force = false) {
@@ -1227,7 +1222,11 @@
       }
       function track(){
         const id=location.hash.match(/^#job=([0-9a-f]{32})$/)?.[1];
-        if(!id){toggle(!!board);return;}
+        if(!id){
+          if (!location.hash || location.hash==='#studio') toggle(!!board);
+          else stopTracking();
+          return;
+        }
         stopTracking();
         const version=generation;
         current=waiting='';
@@ -1283,7 +1282,7 @@
       window.addEventListener('hashchange',track);
       track();
       poll();
-      setInterval(poll, 2200);
+      setInterval(()=>{ if (!document.hidden && !$('view-studio').classList.contains('hidden')) poll(); }, 2200);
+    });
     </script>
-  </body>
-</html>
+</section>

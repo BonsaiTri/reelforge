@@ -147,8 +147,7 @@ for _pkg in ("webview", "clr", "pythonnet", "PyQt5", "PyQt6", "PySide2", "PySide
 # onedir install: there is no pip, no venv, no site-packages the user can
 # touch — every "pip install reelforge[align|diarize|clean|reframe]" hint was
 # impossible to follow, so the four features were permanently missing from
-# every installed copy. Weights are still first-run downloads (see the header
-# note and reelforge.spec): this collects code, not model files.
+# every installed copy. Model files are staged separately by --local-pack.
 for _pkg in (
     "torch",
     "torchaudio",
@@ -197,6 +196,7 @@ a = Analysis(
         "tkinter.test",
         "transformers.testing_utils",  # upstream testing-only token fixture
         "pytest",
+        "mypy",
         "PyInstaller",
     ],
     noarchive=False,
@@ -204,7 +204,8 @@ a = Analysis(
 
 # Hooks can copy editable-install provenance (absolute checkout paths) and
 # test data even when the corresponding module is not in the Python archive.
-a.datas = [row for row in a.datas if not row[0].replace('\\', '/').endswith((
+a.datas = [row for row in a.datas if '/tests/' not in row[0].replace('\\', '/')
+           and not row[0].replace('\\', '/').endswith((
     '/direct_url.json', '/uv_cache.json', '/uv_build.json', 'transformers/testing_utils.py',
 ))]
 pyz = PYZ(a.pure)

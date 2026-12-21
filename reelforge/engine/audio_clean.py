@@ -118,8 +118,13 @@ def clean_audio(
             import torch
             from df.io import resample
 
+            from ..local_pack import denoiser, pack
+
             enhance, init_df = api
-            model, state, _ = init_df()
+            folder = denoiser()
+            if folder is None and pack() and (pack() / 'models.json').is_file():
+                raise CleanError('Missing DeepFilterNet3 weights. Repair the offline pack.')
+            model, state, _ = init_df(model_base_dir=str(folder), log_file=None) if folder else init_df()
             noisy, rate = sf.read(str(audio), dtype="float32", always_2d=False)
             if rate != NORMALIZED_SAMPLE_RATE:
                 raise CleanError(f"DeepFilterNet got {rate} Hz audio")

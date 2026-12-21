@@ -1,4 +1,8 @@
-# Studio ADR 01 — isolate the motion compiler (before implementation)
+# Motion Studio
+
+Starting with 0.2.0 Motion Studio is the default workspace inside the main dashboard. Use the tabs to switch to Footage editor, Quick motion, Jobs or Settings. `/studio` is a compatibility entry, not another application. Windows Offline builds include the local Ming worker, YOLO and DeepFilterNet. See [RF-28](implementation/rf28-design.md) before following the source-only instructions below. There is no need to start a separate Ming service in the full build.
+
+## Studio ADR 01 — isolate the motion compiler (historical)
 
 Baseline 43a21de9 + local edits. Backup: work/studio-audit/initial-source.zip and preexisting.patch. Decision: substantial refactor, not a rewrite of the footage editor.
 
