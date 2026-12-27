@@ -113,7 +113,28 @@ def probe_duration(probe: dict) -> float | None:
         return None
 
 
-def concat_compatible(parts: list[Path]) -> tuple[bool, str]:
+class PartProbes:
+    """Share probe results between validation and concat within one render only."""
+
+    def __init__(self) -> None:
+        self._entries: dict[Path, tuple[tuple[int, ...], dict]] = {}
+
+    def __call__(self, path: Path) -> dict:
+        try:
+            stat = path.stat()
+        except OSError:
+            # Preserve FFmpeg's error reporting for missing/unreadable parts.
+            return ff.ffprobe(path)
+        key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        entry = self._entries.get(path)
+        if entry is not None and entry[0] == key:
+            return entry[1]
+        result = ff.ffprobe(path)
+        self._entries[path] = key, result
+        return result
+
+
+def concat_compatible(parts: list[Path], *, probes: PartProbes | None = None) -> tuple[bool, str]:
     """(compatible, reason) for stream-copy concat of `parts`.
 
     Compatible means: every part probes successfully AND all video signatures
@@ -125,7 +146,7 @@ def concat_compatible(parts: list[Path]) -> tuple[bool, str]:
     ref_v = ref_a = None
     for p in parts:
         try:
-            probe = ff.ffprobe(p)
+            probe = (probes or ff.ffprobe)(p)
         except ff.FFError as exc:
             return False, f"part {p.name} unprobeable: {exc}"
         v, a = video_signature(probe), audio_signature(probe)
@@ -143,7 +164,7 @@ def concat_compatible(parts: list[Path]) -> tuple[bool, str]:
     return True, "all parts share codec/geometry/pix_fmt/fps and audio layout"
 
 
-def part_usable(part: Path, expected_duration: float) -> bool:
+def part_usable(part: Path, expected_duration: float, *, probes: PartProbes | None = None) -> bool:
     """True when a cached part is present, probe-able, and duration-consistent.
 
     Guards against truncated or tail-corrupt cache entries: a part whose
@@ -151,7 +172,7 @@ def part_usable(part: Path, expected_duration: float) -> bool:
     ``DURATION_TOLERANCE_S`` is corrupt and must be re-cut.
     """
     try:
-        probe = ff.ffprobe(part)
+        probe = (probes or ff.ffprobe)(part)
     except ff.FFError:
         return False
     dur = probe_duration(probe)

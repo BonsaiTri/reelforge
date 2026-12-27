@@ -498,6 +498,7 @@ def render_edl(
     # editing unrelated scenes never re-cuts an untouched part.
     parts: list[Path] = []
     part_ids: list[dict] = []
+    probes = inc.PartProbes()
     for i, clip in enumerate(edl.clips):
         clip_vf = _clip_vf(i, clip)
         pid = inc.part_identity(cache, source, clip.start, clip.end,
@@ -509,7 +510,7 @@ def render_edl(
         outputs = {"part.mp4": p}
         with cache.lock(f"produce-{pd.name}"):
             cached = (cache.stage_complete(pd, outputs, min_bytes={"part.mp4": 1000})
-                      and inc.part_usable(p, clip.duration))
+                      and inc.part_usable(p, clip.duration, probes=probes))
             if not cached:
                 staged = _staged_tmp(pd)
                 try:
@@ -549,7 +550,7 @@ def render_edl(
             # Do not expose a shared concat list or a partially written MP4.
             staged = _staged_tmp(d)
             try:
-                compatible, _reason = inc.concat_compatible(parts)
+                compatible, _reason = inc.concat_compatible(parts, probes=probes)
                 if compatible:
                     concat(parts, staged, cancel_event=cancel_event)
                 else:

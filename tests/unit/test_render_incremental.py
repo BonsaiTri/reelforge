@@ -203,6 +203,34 @@ def test_identical_inputs_are_fully_cached(tmp_path, harness):
     assert out1.read_bytes() == out2.read_bytes()
 
 
+def test_reorder_probes_each_unchanged_part_once(tmp_path, harness, monkeypatch):
+    cache = Cache(tmp_path / 'cache')
+    src = _source(tmp_path)
+    out = tmp_path / 'out.mp4'
+    spans = [(0, 2), (2, 4)]
+    _render(tmp_path, cache, src, _edl(spans), out)
+    seen = []
+
+    def probe(path):
+        if Path(path).name == 'part.mp4':
+            seen.append(path)
+        return _fake_ffprobe(path)
+
+    monkeypatch.setattr(ff, 'ffprobe', probe)
+    _render(tmp_path, cache, src, _edl(spans[::-1]), out)
+    assert len(seen) == len(set(seen)) == 2
+
+
+def test_probe_rechecks_replaced_part(tmp_path, harness):
+    part = _source(tmp_path)
+    probe = render.inc.PartProbes()
+    first = probe(part)
+    replacement = tmp_path / 'replacement.mp4'
+    _write_media(replacement, 15.0, has_audio=True)
+    replacement.replace(part)
+    assert probe(part) != first
+
+
 def test_reorder_reuses_parts_but_rebuilds_join_and_final(tmp_path, harness):
     """Position-independent part identity: reordering re-cuts nothing."""
     cache = Cache(tmp_path / "cache")
