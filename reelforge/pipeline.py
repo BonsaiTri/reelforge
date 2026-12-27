@@ -25,13 +25,14 @@ from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
 
+from . import caption_timing, jobs
 from . import duration as dur_mod
 from . import edl as edl_mod
 from . import format as fmt_mod
-from . import jobs
 from . import logging as logging_mod
 from .build_info import get_build_info
 from .config import FeatureSettings, default_work_dir
+from .delivery import delivery as _delivery
 from .edl import Edl
 from .engine import candidates as cand_mod
 from .engine import captions as cap
@@ -629,6 +630,10 @@ def _qa_gate(out: Path, edl, job: Job, log, *, loudness_required: bool = True,
         expected_fps=expected_fps,
         artifact_state="rendered_unapproved",
     )
+    if result.ok and out != Path(job.output):
+        # The candidate will be renamed on approval; do not persist a dangling staging path.
+        result.video = str(job.output)
+        _write_json_atomic(job.job_dir / 'qa_report.json', result.as_dict())
     job.stage_done("qa")
     job.detail("qa", result.as_dict())
     if not result.ok:
@@ -776,6 +781,7 @@ def _finish(
     encoder=None,
     llm=None,
     settings=None,
+    timing_request: str | None = None,
 ):
     """EDL save, dry-run stop, subtitles, voice-over, final render, job complete."""
     from .engine import hyperframes as hf
@@ -783,6 +789,9 @@ def _finish(
 
     edl_path = _default_edl_path(out)
     edl.save(edl_path)
+    if not no_captions:
+        request = timing_request or caption_timing.request_fingerprint(settings, None, None)
+        caption_timing.save(edl_path, cache, media, transcript, request)
     job.edl = str(edl_path)
     job.stage_done("edl")
     log(f"edl {edl_path}")
@@ -893,17 +902,6 @@ def _finish(
             "kind": encoder.kind,
             "reason": encoder.reason,
         })
-    stats = _render(
-        source, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf, preview=False, log=log,
-        cancel=cancel, vf_for_clip=vf_for_clip, overlay_graph=overlay_graph,
-        overlay_inputs=overlay_inputs, overlay_key=overlay_key,
-        tts_tracks=tts_tracks, vo_mode=vo_mode, encoder=encoder,
-    )
-    job.stage_done("render")
-    if stats.get("audio"):
-        # Record the measured source conditions and the applied processing
-        # (spec RF-05): input loudness/true peak + precompression decision.
-        job.detail("audio", stats["audio"])
     narration_end = None
     speech = None
     if tts_tracks:
@@ -916,12 +914,22 @@ def _finish(
         qa_cues = cap.remap(cap.build_cues(transcript.words, style, (out_w, out_h)),
                             [(c.start, c.end) for c in edl.clips])
     qa_result = None
-    if run_qa:
-        qa_result = _qa_gate(out, edl, job, log, policy=policy, narration_end=narration_end,
-                             cues=qa_cues,
-                             expected_fps=(media.fps_float if media is not None else None))
-    else:
-        job.qa_disposition = jobs.QA_SKIPPED
+    with _delivery(out, job, cancel) as candidate:
+        stats = _render(
+            source, edl, candidate, cache, aspect=aspect, tracks=tracks, crf=crf, preview=False, log=log,
+            cancel=cancel, vf_for_clip=vf_for_clip, overlay_graph=overlay_graph,
+            overlay_inputs=overlay_inputs, overlay_key=overlay_key,
+            tts_tracks=tts_tracks, vo_mode=vo_mode, encoder=encoder,
+        )
+        job.stage_done("render")
+        if stats.get("audio"):
+            job.detail("audio", stats["audio"])
+        if run_qa:
+            qa_result = _qa_gate(candidate, edl, job, log, policy=policy, narration_end=narration_end,
+                                 cues=qa_cues,
+                                 expected_fps=(media.fps_float if media is not None else None))
+        else:
+            job.qa_disposition = jobs.QA_SKIPPED
     # RF-15: advisory editorial review — findings are traceable and never
     # flip the ship/no-ship disposition (technical QA stays the only hard gate).
     if settings is not None and settings.editorial_review:
@@ -1175,6 +1183,10 @@ def run_short(
                 encoder=encoder,
                 llm=llm,
                 settings=_settings,
+                timing_request=caption_timing.request_fingerprint(
+                    _settings, model, language, backend=asr_backend, quality=asr_quality,
+                    clean_audio=clean_audio, diarize=diarize,
+                ),
             )
             return edl, job
         except Cancelled:
@@ -1395,6 +1407,10 @@ def run_longform(
                 encoder=encoder,
                 llm=llm,
                 settings=_settings,
+                timing_request=caption_timing.request_fingerprint(
+                    _settings, model, language, backend=asr_backend, quality=asr_quality,
+                    clean_audio=clean_audio, diarize=diarize,
+                ),
             )
             return edl, job
         except Cancelled:
@@ -1425,7 +1441,7 @@ def render_from_edl(
     tts_url: str | None = None,
     run_qa: bool = True,
 ) -> Path:
-    """Render an existing EDL — no LLM needed, ASR only if re-laying captions.
+    """Render an existing EDL — no LLM, ASR only if requested captions lack valid timing.
 
     The EDL must be self-contained: it carries its source path, resolution
     and aspect, so this works from another machine with the same source.
@@ -1461,8 +1477,13 @@ def render_from_edl(
             style_name = "doc-clean"
         style = cap.Style.load(style_name)
         m = media_mod.load(src)
-        audio = stt.extract_audio(m, cache)
-        tr = stt.transcribe(audio, cache=cache, model=model, language=language)
+        request = caption_timing.request_fingerprint(_fs, model, language)
+        tr = caption_timing.load(edl_path, cache, m, request)
+        if tr is None:
+            audio = stt.extract_audio(m, cache)
+            tr = stt.transcribe(audio, cache=cache, model=model, language=language)
+            if not tr.words:
+                raise PipelineError("captions: ASR returned no words; check the audio or use --no-captions")
         tracks = _build_tracks(cache, edl, style, out_w, out_h, transcript=tr, title=src.stem)
 
     job_dir = _next_job_dir(work)
@@ -1501,16 +1522,17 @@ def render_from_edl(
                     "clone_ref": str(vo_ref) if vo_ref else "",
                 })
                 log(f"voice-over {len(tts_tracks)} segment(s), mode={vo_mode}")
-            _render(src, edl, out, cache, aspect=aspect, tracks=tracks, crf=crf,
-                    preview=False, log=log, cancel=cancel,
-                    tts_tracks=tts_tracks, vo_mode=vo_mode, encoder=encoder)
-            job.stage_done("render")
-            cancel.check()
-            narration_end = None
-            if tts_tracks:
-                narration_end = max(off + tts_mod.wav_duration(wav) for off, wav in tts_tracks)
-            if run_qa:
-                _qa_gate(out, edl, job, log, narration_end=narration_end)
+            with _delivery(out, job, cancel) as candidate:
+                _render(src, edl, candidate, cache, aspect=aspect, tracks=tracks, crf=crf,
+                        preview=False, log=log, cancel=cancel,
+                        tts_tracks=tts_tracks, vo_mode=vo_mode, encoder=encoder)
+                job.stage_done("render")
+                cancel.check()
+                narration_end = None
+                if tts_tracks:
+                    narration_end = max(off + tts_mod.wav_duration(wav) for off, wav in tts_tracks)
+                if run_qa:
+                    _qa_gate(candidate, edl, job, log, narration_end=narration_end)
             job.complete()
         except Cancelled:
             # Signal stop -> interrupted; external (web) stop -> cancelled (RF-06).
@@ -1905,6 +1927,8 @@ def run_motion(
             # 4. Render: mix the narration at its offsets and mux it in.
             if dry_run:
                 job.detail("render", {"status": "skipped (dry run)"})
+                job.stage_done("render")
+                job.qa_disposition = jobs.QA_SKIPPED
             else:
                 narration = job_dir / "narration.wav"
                 # RF-09: narration mix + mux are bulk I/O over the final media.
@@ -1915,16 +1939,15 @@ def run_motion(
                         narration,
                         log=log,
                     )
-                    motion.mux(video, narration, out, log=log, lufs=qa_mod.TARGET_LUFS)
-                job.detail(
-                    "render",
-                    {"output": str(out), "audio_codec": "aac"},
-                )
-            job.stage_done("render")
-            if run_qa and not dry_run:
-                _qa_gate(out, None, job, log)
-            else:
-                job.qa_disposition = jobs.QA_SKIPPED
+                with _delivery(out, job, cancel) as candidate:
+                    with _permit("io"):
+                        motion.mux(video, narration, candidate, log=log, lufs=qa_mod.TARGET_LUFS)
+                    job.detail("render", {"output": str(out), "audio_codec": "aac"})
+                    job.stage_done("render")
+                    if run_qa:
+                        _qa_gate(candidate, None, job, log)
+                    else:
+                        job.qa_disposition = jobs.QA_SKIPPED
             # RF-09: resource metrics for the motion path (same recording as _finish).
             job.detail("resources", {
                 "scheduler": sched_mod.get_scheduler().snapshot(),

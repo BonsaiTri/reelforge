@@ -260,6 +260,36 @@ def _job(tmp_path: Path) -> pipeline.Job:
                         dry_run=False)
 
 
+@pytest.mark.parametrize('outcome', ['ship', 'no-ship', 'cancel', 'error'])
+def test_existing_master_survives_until_approval(tmp_path, monkeypatch, outcome):
+    job = _job(tmp_path)
+    out = Path(job.output)
+    out.write_bytes(b'old master')
+    _install(monkeypatch, probed=_probed(audio=outcome != 'no-ship'))
+
+    def deliver():
+        with pipeline._delivery(out, job, pipeline.CancelController()) as candidate:
+            candidate.write_bytes(b'new master')
+            assert out.read_bytes() == b'old master'
+            if outcome == 'error':
+                raise OSError('disk full')
+            if outcome == 'cancel':
+                raise pipeline.Cancelled('stopped')
+            pipeline._qa_gate(candidate, None, job, lambda *a: None)
+
+    if outcome == 'ship':
+        deliver()
+        assert out.read_bytes() == b'new master'
+    else:
+        with pytest.raises(OSError if outcome == 'error' else pipeline.PipelineError):
+            deliver()
+        assert out.read_bytes() == b'old master'
+    if outcome == 'no-ship':
+        assert Path(job.artifacts['rejected']).read_bytes() == b'new master'
+    else:
+        assert list(tmp_path.glob('*.mp4')) == [out]
+
+
 def test_gate_refuses_missing_output_before_measuring(tmp_path, monkeypatch):
     job = _job(tmp_path)
     calls = []

@@ -11,6 +11,7 @@ import time
 from functools import wraps
 from pathlib import Path
 
+from . import caption_timing
 from .engine.cache import Cache
 from .engine.captions import Style, build_cues, to_ass, to_plain, to_srt
 
@@ -521,6 +522,9 @@ def cmd_edit(args) -> int:
         else Path.cwd() / f"{Path(args.file).stem}.{fmt.name}.edl.json"
     )
     edl.save(edl_path)
+    if not args.no_captions:
+        request = caption_timing.request_fingerprint(ctx.settings, args.model, args.lang)
+        caption_timing.save(edl_path, cache, ctx.media, ctx.transcript, request)
     print()
     print(outline(edl))
     if edl.hook:
@@ -581,8 +585,6 @@ def cmd_render(args) -> int:
     from .engine import encoders as enc_mod
     from .engine import media as probe
     from .engine import render as ffmpeg_render
-    from .engine import stages as stages_mod
-    from .engine import transcribe as stt
 
     cache = Cache.default()
     edl = Edl.load(args.edl)
@@ -608,12 +610,18 @@ def cmd_render(args) -> int:
     media = probe.load(src, cache)
     if not args.no_captions:
         style = Style.load(style_name)
-        prepared = stages_mod.prepare(
-            media, cache, settings=settings, model=args.model, language=args.lang,
-            quality=settings.asr_quality,
-        )
-        transcript = prepared.transcript
-        stt.purge_vram()
+        request = caption_timing.request_fingerprint(settings, args.model, args.lang)
+        transcript = caption_timing.load(args.edl, cache, media, request)
+        if transcript is None:
+            from .engine import stages as stages_mod
+            from .engine import transcribe as stt
+
+            prepared = stages_mod.prepare(
+                media, cache, settings=settings, model=args.model, language=args.lang,
+                quality=settings.asr_quality,
+            )
+            transcript = prepared.transcript
+            stt.purge_vram()
         from .engine import captions as cap
 
         overlay_graph, overlay_inputs, overlay_key = _overlay(

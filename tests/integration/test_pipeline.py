@@ -175,6 +175,7 @@ def test_run_short_end_to_end(tiny_video: Path, tmp_path: Path, monkeypatch):
     )
 
     assert isinstance(edl, edl_mod.Edl)
+    assert not (tmp_path / "out.edl.json.captions.json").exists()
     assert len(edl.clips) == 2
     assert out.is_file() and out.stat().st_size > 10_000
 
@@ -203,11 +204,22 @@ def test_run_short_dry_run_writes_edl_without_rendering(tiny_video: Path, tmp_pa
         llm=StubLLM([SHORT_REPLY]),
         work_dir=work,
         target=5.0,
+        language="en",
+        model="stub-asr-v1",
         dry_run=True,
     )
     assert not out.exists()
     assert Path(job.edl).is_file()
     assert json.loads(Path(job.edl).read_text(encoding="utf-8"))["clips"]
+    assert (tmp_path / "dry.edl.json.captions.json").is_file()
+
+    # The timing travels with the EDL, independently of the original work cache.
+    monkeypatch.setenv("REELFORGE_WORK", str(tmp_path / "fresh-work"))
+    monkeypatch.setattr(pipeline.stt, "extract_audio", lambda *a: pytest.fail("ASR not needed"))
+    monkeypatch.setattr(pipeline.render_mod, "render_edl", lambda **kw: {"size": (640, 360), "duration": 5.7})
+    from reelforge.cli import main
+
+    assert main(["render", job.edl, "-o", str(out), "--lang", "en", "--model", "stub-asr-v1", "--no-qa"]) == 0
     # RF-16: plan-only runs record media QA as NOT APPLICABLE — never
     # fabricated check results.
     manifest = json.loads((job.job_dir / "manifest.json").read_text(encoding="utf-8"))
