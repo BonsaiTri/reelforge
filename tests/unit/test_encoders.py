@@ -218,7 +218,12 @@ def test_unknown_encoder_raises():
 
 # ------------------------------------------------- settings entry point
 
-def test_resolve_for_settings_uses_settings_fields(monkeypatch):
+@pytest.mark.parametrize("system, expected_auto", [
+    ("Windows", "h264_nvenc"), ("Linux", "h264_nvenc"), ("Darwin", "libx264"),
+])
+def test_resolve_for_settings_uses_settings_fields(monkeypatch, system, expected_auto):
+    # An NVENC-only build has no eligible automatic candidate on macOS.
+    monkeypatch.setattr(enc.platform, "system", lambda: system)
     monkeypatch.setattr(enc, "available_encoders", lambda **k: frozenset({"h264_nvenc"}))
     monkeypatch.setattr(enc, "probe_cached", lambda cache, name, **k: _ok())
 
@@ -229,7 +234,7 @@ def test_resolve_for_settings_uses_settings_fields(monkeypatch):
 
     s_auto = SimpleNamespace(encoder_mode="auto", encoder_hw_fallback=True)
     choice = enc.resolve_for_settings(s_auto)
-    assert choice.name == "h264_nvenc"  # probed working → hardware
+    assert choice.name == expected_auto
 
 
 def test_feature_settings_defaults_to_software():
