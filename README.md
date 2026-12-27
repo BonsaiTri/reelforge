@@ -27,6 +27,14 @@ audit](docs/v2-audit.md) for behavior, measurements and unverified platforms.
 
 Works on Windows, macOS (Apple Silicon and Intel), and Linux.
 
+### Mac · one-click setup from a source checkout
+
+Double-click **Setup ReelForge.command** in Finder. Choose **A** for Lightweight,
+**B** for Full local AI, or **C** for Maximum. Setup verifies the installation
+before remembering it. Next time use **Start ReelForge.command**. Use
+**Repair ReelForge.command** to recheck the selected setup. See
+[Mac setup and model requirements](docs/MAC_SETUP.md) before downloading weights.
+
 ### Windows x64 · dashboard quick start
 
 **0.2.1 is a development candidate, not a qualified upgrade.** Use an isolated Windows test account/VM only. No signing or clean-install claim. See [offline pack scope, build and checks](docs/implementation/rf28-design.md).

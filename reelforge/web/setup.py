@@ -6,6 +6,7 @@ import importlib.util
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -54,6 +55,10 @@ def profile(root):
     )
     chrome = shutil.which("chrome") or shutil.which("chromium") or os.getenv("PUPPETEER_EXECUTABLE_PATH")
     candidates = [Path(chrome)] if chrome else []
+    if sys.platform == 'darwin':
+        for base in (Path('/Applications'), Path.home() / 'Applications'):
+            for browser in ('Google Chrome', 'Chromium'):
+                candidates.append(base / f'{browser}.app/Contents/MacOS/{browser}')
     for name in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
         if os.environ.get(name):
             candidates.append(Path(os.environ[name]) / "Google/Chrome/Application/chrome.exe")
@@ -62,13 +67,16 @@ def profile(root):
         any(p.is_file() for p in candidates),
         "Provide Chrome/Chromium or the HyperFrames browser cache. Preview to verify.",
     )
-    from ..local_pack import asset, bundled_ming, denoiser, edge_available
+    from ..local_pack import asset, bundled_ming, denoiser, edge_available, speech_python
+
+    windows = sys.platform == 'win32'
+    ming = bundled_ming()
 
     add(
         "Desktop window",
-        importlib.util.find_spec("webview") and edge_available(),
-        "Use the browser or install Microsoft Edge WebView2 Runtime and restart.",
-        "WebView2 · native host detected",
+        importlib.util.find_spec('webview') and (not windows or edge_available()),
+        'Use the browser or install ' + ('WebView2 Runtime.' if windows else 'the desktop extra.'),
+        'WebView2 · native host detected' if windows else 'pywebview installed; verify native launch',
     )
     add(
         "Auto-reframe",
@@ -84,7 +92,8 @@ def profile(root):
     )
     add(
         "Local narration",
-        bundled_ming() and asset("ming/model/model.safetensors") and asset("ming/python/python.exe"),
+        ming and asset('ming/model/model.safetensors') and asset('ming/model/campplus.onnx')
+        and asset('ming/src/ming_tts.py') and speech_python(ming).is_file(),
         "External service or missing pack · test connections.",
         "Ming 3.0 · CPU · loads on demand",
     )

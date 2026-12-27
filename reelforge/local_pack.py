@@ -14,7 +14,13 @@ from pathlib import Path
 def pack() -> Path | None:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent / "local"
+    if root := os.getenv('REELFORGE_LOCAL_PACK'):
+        return Path(root).expanduser().resolve()
     return None
+
+
+def speech_python(root: Path) -> Path:
+    return root / ('python/python.exe' if os.name == 'nt' else 'python/bin/python')
 
 
 def asset(name: str) -> Path | None:
@@ -77,11 +83,10 @@ class SpeechWorker:
         with self.lock:
             if self.child is not None and self.child.poll() is None:
                 return self.connection
-            exe = root / "python/python.exe"
-            if not all(
+            exe = speech_python(root)
+            if not exe.is_file() or not all(
                 (root / name).is_file()
                 for name in (
-                    "python/python.exe",
                     "server.py",
                     "src/ming_tts.py",
                     "model/model.safetensors",
@@ -104,6 +109,8 @@ class SpeechWorker:
                 "SYSTEMDRIVE",
             }
             env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
+            if os.name != 'nt':
+                env.update(HOME=str(Path.home()), TMPDIR=tempfile.gettempdir())
             secret = secrets.token_hex(32)
             with tempfile.TemporaryDirectory(prefix="rf-speech-") as tmp:
                 ready = Path(tmp) / "port"
@@ -115,6 +122,8 @@ class SpeechWorker:
                     OMP_NUM_THREADS=str(min(os.cpu_count() or 1, 6)),
                     PATH=os.pathsep.join(
                         [str(exe.parent), str(Path(os.environ.get("SystemRoot", "/")) / "System32")]
+                        if os.name == 'nt' else [str(exe.parent), '/usr/bin', '/bin', '/opt/homebrew/bin',
+                                                '/usr/local/bin']
                     ),
                 )
                 args = [

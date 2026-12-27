@@ -1,0 +1,81 @@
+"""Profile installer checks; no package downloads or model imports."""
+import os
+import subprocess
+
+import pytest
+
+from reelforge import local_pack
+from scripts import mac_setup as setup
+
+
+@pytest.mark.parametrize('profile', 'ABC')
+def test_profile_isolation_and_extras(profile, tmp_path):
+    cmd = setup.sync_command(profile)
+    assert '--frozen' in cmd and 'desktop' in cmd
+    assert ('align' in cmd) == (profile != 'A')
+    assert ('diarize' in cmd) == (profile == 'C')
+    assert ('asr' in cmd) == (profile == 'C')
+    assert setup.environment(profile, tmp_path).is_relative_to(tmp_path)
+    assert setup.environment(profile, tmp_path) != tmp_path / '.venv'
+    assert len({setup.environment(p, tmp_path) for p in 'ABC'}) == 3
+
+
+def test_failed_repair_does_not_switch_profile(tmp_path, monkeypatch):
+    setup.remember('A', tmp_path)
+    monkeypatch.setattr(setup, 'provision', lambda *args: (_ for _ in ()).throw(RuntimeError('failed')))
+    with pytest.raises(RuntimeError, match='failed'):
+        setup.install('B', tmp_path)
+    assert setup.selected(tmp_path) == 'A'
+    with pytest.raises(ValueError):
+        setup.remember('../unsafe', tmp_path)
+
+
+def test_bad_digest_preserves_previous_file(tmp_path):
+    target = tmp_path / 'weights'
+    target.write_bytes(b'old')
+    with pytest.raises(ValueError, match='digest'):
+        setup.save_verified(target, b'new', '0' * 64)
+    assert target.read_bytes() == b'old'
+
+
+def test_runtime_uses_explicit_pack_and_preserves_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv('REELFORGE_LLM_URL', 'http://localhost:9000/v1')
+    monkeypatch.setenv('REELFORGE_ASR_BACKEND', 'custom')
+    config = setup.runtime_env('B', tmp_path)
+    assert config['REELFORGE_ASR_BACKEND'] == 'custom'
+    assert config['REELFORGE_LLM_URL'] == 'http://localhost:9000/v1'
+    monkeypatch.setenv('REELFORGE_LOCAL_PACK', config['REELFORGE_LOCAL_PACK'])
+    root = local_pack.pack()
+    assert root and root.is_relative_to(tmp_path)
+    exe = 'python/python.exe' if os.name == 'nt' else 'python/bin/python'
+    assert local_pack.speech_python(root) == root / exe
+    monkeypatch.setattr(local_pack.sys, 'frozen', True, raising=False)
+    assert local_pack.pack() != root
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='macOS shell entry points')
+def test_source_setup_command_files():
+    for action in ['Setup', 'Start', 'Repair']:
+        path = setup.ROOT / f'{action} ReelForge.command'
+        assert os.access(path, os.X_OK)
+        subprocess.run(['/bin/bash', '-n', str(path)], check=True)
+
+
+def test_menu_switch_repair_and_quit(tmp_path, monkeypatch):
+    monkeypatch.setattr(setup, 'ROOT', tmp_path)
+    choices = iter(['bad choice', 'b', 'c', 'q'])
+    monkeypatch.setattr('builtins.input', lambda _: next(choices))
+    installs = []
+    monkeypatch.setattr(setup, 'provision', lambda p, root: installs.append(p))
+    for action in ['setup', 'repair', 'setup', 'setup']:
+        assert setup.main([action, '--no-launch']) == 0
+    assert installs == ['B', 'B', 'C']
+    assert setup.selected(tmp_path) == 'C'
+
+
+def test_preview_never_installs(tmp_path, monkeypatch):
+    monkeypatch.setattr(setup, 'ROOT', tmp_path)
+    monkeypatch.setattr(setup, 'provision', lambda *a: pytest.fail('unexpected install'))
+    for profile in 'ABC':
+        assert setup.main(['setup', '--profile', profile, '--dry-run']) == 0
+    assert not list(tmp_path.iterdir())
