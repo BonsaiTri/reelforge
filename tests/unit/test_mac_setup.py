@@ -14,7 +14,7 @@ def test_profile_isolation_and_extras(profile, tmp_path):
     assert '--frozen' in cmd and 'desktop' in cmd
     assert ('align' in cmd) == (profile != 'A')
     assert ('diarize' in cmd) == (profile == 'C')
-    assert ('asr' in cmd) == (profile == 'C')
+    assert 'asr' not in cmd  # Desktop already includes faster-whisper.
     assert setup.environment(profile, tmp_path).is_relative_to(tmp_path)
     assert setup.environment(profile, tmp_path) != tmp_path / '.venv'
     assert len({setup.environment(p, tmp_path) for p in 'ABC'}) == 3

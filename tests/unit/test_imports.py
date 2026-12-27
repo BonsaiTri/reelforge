@@ -37,7 +37,7 @@ HEAVY = [
     "fastapi",
     "uvicorn",
     "PIL",
-    "mistral_common",
+    "faster_whisper",
     "whisperx",
     "pyannote",
     "ultralytics",

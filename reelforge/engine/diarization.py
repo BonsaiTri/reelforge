@@ -1,6 +1,6 @@
-"""Phase H1: speaker diarization for Voxtral transcripts.
+"""Phase H1: speaker diarization for Whisper transcripts.
 
-Voxtral gives word-level text and timing but no speaker labels. `--diarize`
+Whisper gives word-level text and timing but no speaker labels. `--diarize`
 aligns those words onto diarization segments from WhisperX (which wraps
 pyannote) and returns **speaker turns**: contiguous runs of one speaker.
 

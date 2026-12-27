@@ -17,7 +17,7 @@ import importlib
 import os
 import sys
 
-from .config import DEFAULT_ASR_MODEL
+from .config import ASR_BACKENDS, DEFAULT_ASR_MODEL
 
 ASPECTS = ("source", "16:9", "9:16", "1:1", "4:5", "4:3")
 MODES = ("short", "longform")
@@ -54,9 +54,9 @@ def _add_features(p: argparse.ArgumentParser, *, audio: bool = True) -> None:
                    help="caption/style preset: gaming-hud | doc-clean | shorts-punchy, or a path")
     p.add_argument("--asr-quality", default=None,
                    choices=("high", "balanced", "fast"),
-                   help="ASR precision: high=float32, balanced=int8, fast=float16 (default: env or balanced)")
+                   help="ASR quality and alignment profile (default: env or balanced)")
     p.add_argument("--asr-backend", default=None,
-                   choices=("auto", "voxtral", "faster-whisper", "whisperx"),
+                   choices=ASR_BACKENDS,
                    help="transcription backend (default auto: first one that can run; "
                         "env REELFORGE_ASR_BACKEND)")
     p.add_argument("--subtitle-engine", default=None, choices=("ass", "hyperframes"),
@@ -185,7 +185,7 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--lang", default=None)
     st.add_argument("--json", action="store_true")
     st.add_argument("--asr-backend", default=None,
-                    choices=("auto", "voxtral", "faster-whisper", "whisperx"))
+                    choices=ASR_BACKENDS)
     st.add_argument("--asr-quality", default=None, choices=("high", "balanced", "fast"))
     st.add_argument("--alignment", default="auto", choices=("auto", "fine", "coarse"))
     st.set_defaults(func="cmd_transcribe")

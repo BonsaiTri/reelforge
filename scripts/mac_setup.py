@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROFILES = {
     'A': 'Lightweight — desktop, captions, Whisper base, FFmpeg, Chrome and HyperFrames',
     'B': 'Full local AI — A + Ming narration, alignment, auto-reframe and noise suppression',
-    'C': 'Maximum — B + Voxtral, Whisper small, WhisperX and diarization libraries',
+    'C': 'Maximum — B + Whisper small, WhisperX and diarization libraries',
 }
 MING = 'c88c023ea6ccc08fd1e7a1d289cb6246c21deff1'
 MING_MODEL = 'ffd36ab5764c39c7e5565dfed66a3aeeced58ab9'
@@ -54,7 +54,7 @@ def sync_command(profile):
     if profile in ('B', 'C'):
         extras.extend(['align', 'clean', 'reframe'])
     if profile == 'C':
-        extras.extend(['asr', 'diarize'])
+        extras.append('diarize')
     return ['uv', 'sync', '--frozen', '--python', '3.11', *[v for x in extras for v in ('--extra', x)]]
 
 
@@ -148,7 +148,7 @@ def local_assets(root, pack, cache):
 def models(profile, root):
     from huggingface_hub import snapshot_download
 
-    from reelforge.config import DEFAULT_ASR_MODEL, default_hf_cache
+    from reelforge.config import default_hf_cache
     from reelforge.engine.alignment import DEFAULT_ALIGNMENT_MODEL
 
     cache = default_hf_cache()
@@ -156,10 +156,9 @@ def models(profile, root):
     if profile != 'A':
         repos.append(DEFAULT_ALIGNMENT_MODEL)
     if profile == 'C':
-        repos.extend(['Systran/faster-whisper-small', DEFAULT_ASR_MODEL])
+        repos.append('Systran/faster-whisper-small')
     for repo in repos:
         print('Provisioning', repo, flush=True)
-        # Transformers uses model.safetensors; do not also fetch Voxtral's consolidated copy.
         patterns = ['*.json', '*.txt', '*.model', 'model*.safetensors', 'tokenizer.*']
         if repo.startswith('Systran/'):
             patterns.append('model.bin')
@@ -269,7 +268,7 @@ def verify(profile):
     if profile != 'A':
         run(sys.executable, '-c', 'import torch, transformers, ultralytics, df.enhance')
     if profile == 'C':
-        run(sys.executable, '-c', 'import whisperx, mistral_common')
+        run(sys.executable, '-c', 'import whisperx')
     with tempfile.TemporaryDirectory() as tmp:
         rows = checks(Path(tmp))['checks']
     for row in rows:
@@ -326,7 +325,7 @@ def main(argv=None):
         for key, label in PROFILES.items():
             print(f'  {key}   {label}')
         print('\nDownloads software and model weights. B and C require Apple Silicon.\n'
-              'C can download more than 10 GB. Gated models need separate access.\n'
+              'B and C require several GB. Gated models need separate access.\n'
               'Planning uses your own local model server. No account settings will be changed.')
         while choice not in PROFILES:
             choice = input('Select A, B, C or Q to quit: ').strip().upper()

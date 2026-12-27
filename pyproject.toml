@@ -14,14 +14,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Voxtral ASR stack (Transformers backend). Not required for --help, probe,
-# EDL inspection, or rendering an existing EDL.
-asr = [
-    "transformers>=5.11",
-    "mistral-common[audio]>=1.9",
-    "soundfile>=0.13",
-    "torch>=2.1",
-]
+# Keep the public ASR extra as an alias for the default Whisper backend.
+asr = ["reelforge[whisper]"]
 # Stage-2 forced alignment (Rev-18 Phase C). ~1 GB of weights, CPU is fine.
 align = [
     "transformers>=5.11",
@@ -70,7 +64,7 @@ desktop = [
 ]
 # Everything optional, for local full-feature runs and the integration job.
 all = [
-    "reelforge[asr,align,web,desktop,whisper,diarize,clean,reframe]",
+    "reelforge[align,web,desktop,whisper,diarize,clean,reframe]",
 ]
 # Building the one-click installers (not a runtime dependency).
 package = [

@@ -1,7 +1,7 @@
 """Backend contracts for the pipeline.
 
 The pipeline orchestrates these protocols only; concrete backends
-(Voxtral/Transformers, optional mlx-whisper, local OpenAI-compatible LLM
+(faster-whisper, WhisperX, optional mlx-whisper, local OpenAI-compatible LLM
 endpoints) are wired in through configuration. Tests inject fakes.
 Importing this module never loads a model.
 """

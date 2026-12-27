@@ -13,7 +13,7 @@ Differences from `reelforge.spec` (the CLI build):
   temp dir on every launch (slow first paint) and breaks the ffmpeg-next-to-exe
   layout the installer relies on. `REELFORGE_ONEFILE=1` builds it anyway.
 
-Bundled on purpose: nothing model-shaped. Voxtral weights, HF caches, deepfilter
+Bundled on purpose: nothing model-shaped. ASR weights, HF caches, deepfilter
 models and YOLO weights stay downloads at first use — a 40 GB installer is not a
 one-click install. FFmpeg, however, *is* staged by `reelforge.package`.
 """
@@ -195,6 +195,7 @@ a = Analysis(
         "torch_xla",
         "tkinter.test",
         "transformers.testing_utils",  # upstream testing-only token fixture
+        "transformers.models.voxtral", "transformers.models.voxtral_realtime", "mistral_common",
         "pytest",
         "mypy",
         "PyInstaller",
@@ -205,6 +206,7 @@ a = Analysis(
 # Hooks can copy editable-install provenance (absolute checkout paths) and
 # test data even when the corresponding module is not in the Python archive.
 a.datas = [row for row in a.datas if '/tests/' not in row[0].replace('\\', '/')
+           and not row[0].replace('\\', '/').startswith('transformers/models/voxtral')
            and not row[0].replace('\\', '/').endswith((
     '/direct_url.json', '/uv_cache.json', '/uv_build.json', 'transformers/testing_utils.py',
 ))]

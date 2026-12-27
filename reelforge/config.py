@@ -24,7 +24,7 @@ USER_CONFIG_PATH = USER_CONFIG_DIR / "llm.json"
 # Default speech-to-text model (Transformers backend). Weights are never
 # bundled; they resolve from the local Hugging Face cache or are downloaded
 # on first use.
-DEFAULT_ASR_MODEL = "mistralai/Voxtral-Mini-4B-Realtime-2602"
+DEFAULT_ASR_MODEL = "base"
 
 # Tried in order; the first that answers /v1/models wins for the session.
 # `timeout` is per-provider: hermes runs a whole agent turn (it plans, calls
@@ -245,7 +245,7 @@ def asr_quiet() -> bool:
 # --------------------------------------------------------------------------
 ASR_QUALITIES = ("high", "balanced", "fast")
 # "auto" lets the engine pick the first backend that can run here.
-ASR_BACKENDS = ("auto", "voxtral", "faster-whisper", "whisperx")
+ASR_BACKENDS = ("auto", "faster-whisper", "whisperx")
 SUBTITLE_ENGINES = ("ass", "hyperframes")
 ALIGNMENT_PRECISIONS = ("auto", "fine", "coarse")
 DIARIZATION_ENGINES = ("whisperx", "pyannote", "none")

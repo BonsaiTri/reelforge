@@ -2,7 +2,7 @@
 
 Every phase's CI gate runs 100% offline: model downloads, network probes and
 FFmpeg renders are stubbed here. Live hardware gates opt in through
-`REELFORGE_IT=1` and are marked `integration` (see tests/test_voxtral_integration.py).
+`REELFORGE_IT=1` and are marked `integration` (see tests/test_whisper_integration.py).
 
 The stubs implement the two backend protocols from `reelforge/engine/interfaces.py`:
 

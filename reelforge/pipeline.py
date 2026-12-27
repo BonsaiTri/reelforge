@@ -433,9 +433,7 @@ def _resolve_media(src: Media | str | Path) -> Media:
 def _backend_for(transcriber, model: str | None, backend_name: str | None = None):
     """Injected backend wins; otherwise build one from the model name.
 
-    `backend_name` must be threaded through here: building the backend eagerly
-    with only the model name resolved to Voxtral, so `--asr-backend
-    faster-whisper` and the GUI's backend selector were silently ignored.
+    Forward the CLI or GUI backend selection independently of the model size.
     """
     if transcriber is not None:
         return transcriber
@@ -458,8 +456,7 @@ def _transcribe(
 ):
     """Normalize -> clean -> transcribe -> align -> diarize, with a VRAM purge.
 
-    `purge_vram()` runs between the ASR model and the first LLM call so a 4B
-    ASR model and a local 8B planner never compete for the same 8-12 GB.
+    `purge_vram()` releases unused GPU memory before the first planner call.
     """
     t0 = time.monotonic()
     # RF-09: the ASR lane is the model-heavy critical section — bounded to one

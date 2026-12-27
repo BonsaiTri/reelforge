@@ -1,7 +1,6 @@
 """Sub-30 ms forced alignment (plan rev-18 §2.2, stage 2 ASR refinement).
 
-Voxtral-Mini-4B emits word boundaries on its 12.5 Hz token cadence, i.e. in
-~80 ms steps. Kinetic "word-slam" captions (`--subtitle-engine hyperframes`,
+Initial ASR timestamps can be too coarse for kinetic captions (`--subtitle-engine hyperframes`,
 `--asr-quality high`) need 10–20 ms precision, so the transcript from stage 1
 is re-timed here against a Wav2Vec2 CTC acoustic model.
 
@@ -44,8 +43,7 @@ class AlignmentError(RuntimeError):
 
 def precision_ms(words: Sequence[Word]) -> float:
     """Empirical timing resolution: the median distance between distinct
-    word boundaries. ~80 ms for raw Voxtral tokens, ~10-20 ms after
-    alignment. Used by the pipeline/tests to prove refinement happened.
+    word boundaries. Used to compare raw ASR and refined timings.
 
     A single word has a start and an end, so its resolution is its duration —
     that is the only boundary spacing the transcript actually exposes.
@@ -220,7 +218,7 @@ class Wav2Vec2Aligner:
             import torch  # noqa: F401
             import transformers  # noqa: F401
         except ImportError as exc:
-            return False, f"alignment dependencies missing ({exc.name}); pip install reelforge[asr]"
+            return False, f"alignment dependencies missing ({exc.name}); pip install reelforge[align]"
         return True, ""
 
     def _ensure_loaded(self) -> None:

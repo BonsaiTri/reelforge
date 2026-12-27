@@ -1,11 +1,7 @@
 """Speech-to-text backends with word-level timestamps.
 
-Two backends implement `TranscribeBackend`:
-
-- Voxtral (Transformers) — the default. Word timing comes from the model's
-  own timestamp tokens when it emits them; otherwise timings are marked
-  "distributed" (even split). Timestamps are NEVER faked by multiplying
-  token indices.
+- faster-whisper — the default on all platforms, with word timestamps.
+- WhisperX — optional, selected explicitly.
 - mlx-whisper — optional, kept for macOS users who installed it manually.
 
 Pipeline code goes through `transcribe_stage()`, which owns the content-
@@ -16,7 +12,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import wave
 from dataclasses import replace
 from pathlib import Path
@@ -39,7 +34,6 @@ __all__ = [
     "audio_seconds",
     "repair_words",
     "MLXTranscriber",
-    "VoxtralTranscriber",
     "make_backend",
     "make_backend_for_quality",
     "transcribe_stage",
@@ -168,7 +162,7 @@ def _whisper(audio: Path, model: str, language: str | None) -> dict:
     except ImportError as exc:
         raise TranscribeError(
             "mlx-whisper is not installed (optional backend). "
-            "Use the default Voxtral backend, or:  uv pip install mlx-whisper"
+            "Use the default faster-whisper backend, or:  uv pip install mlx-whisper"
         ) from exc
 
     return mlx_whisper.transcribe(
@@ -235,374 +229,6 @@ class MLXTranscriber:
         )
 
 
-# --------------------------------------------------------------------------
-# Voxtral backend (Transformers) — default
-# --------------------------------------------------------------------------
-def _read_audio(path: Path) -> tuple:  # (samples: np.ndarray int16, samplerate: int)
-    """Read 16 kHz mono audio via soundfile, falling back to the stdlib wave
-    module (pipeline audio is always 16 kHz mono PCM). Returns a numpy array
-    - a Python list of ~25M ints is about a gigabyte of garbage for 26
-    minutes of audio, and every consumer below wants an array anyway."""
-    try:
-        import soundfile as sf
-
-        data, rate = sf.read(path, dtype="int16", always_2d=False)
-        return np.asarray(data, dtype=np.int16), int(rate)
-    except (ImportError, OSError):
-        with wave.open(str(path)) as w:
-            frames = w.readframes(w.getnframes())
-            data = np.frombuffer(frames[: len(frames) - len(frames) % 2], dtype=np.int16, count=-1)
-            return data, w.getframerate()
-
-
-# Timestamps the realtime model can emit:
-#   "[12.34]"  - bracketed token (the model's native form)
-#   "12.34s"   - number plus explicit unit, as one token
-# A bare number is a *word* (a spoken year, a count): treating it as a
-# timestamp would swallow it and pin the next word at start=2025.0,
-# corrupting every later timing.
-_TS_BRACKET = re.compile(r"([0-9]{1,4}(?:\.[0-9]{1,3})?)")
-_TS_UNIT = re.compile(r"([0-9]{1,4}(?:\.[0-9]{1,3})?)(?:s|sec|secs|seconds)\b")
-
-
-def _parse_voxtral_text(text: str, duration: float) -> list[Word]:
-    """Build words from model output. Words adjacent to an explicit timestamp
-    token are "measured"; gaps between them are "estimated" (interpolated);
-    when the model emits no timestamps at all the whole text is
-    "distributed" evenly over the audio. No index-based faking."""
-    tokens = re.findall(r"\[[^\[\]]*\]|\S+", text)
-    pending: float | None = None
-    raw: list[Word] = []
-    for tok in tokens:
-        if tok.startswith("["):
-            m = _TS_BRACKET.fullmatch(tok.strip("[]"))
-            if m:
-                t = float(m.group(1))
-                # A timestamp beyond the end of the window is not a timestamp.
-                if duration <= 0 or t < duration:
-                    pending = t
-            continue
-        m = _TS_UNIT.fullmatch(tok)
-        if m:
-            pending = float(m.group(1))
-            continue
-        word = tok.strip()
-        if not word:
-            continue
-        if pending is not None:
-            raw.append(Word(word, pending, min(pending + 0.4, max(pending + 0.02, duration)),
-                            1.0, "measured"))
-            pending = None
-        else:
-            raw.append(Word(word, 0.0, 0.0, 1.0, "estimated"))
-
-    measured = [w for w in raw if w.provenance == "measured"]
-    if not measured:
-        # Model emitted no timestamps: honest even distribution.
-        if not raw:
-            return []
-        n = len(raw)
-        step = duration / n
-        return [replace(w, start=i * step, end=(i + 1) * step, provenance="distributed")
-                for i, w in enumerate(raw)]
-
-    # Anchor measured words; interpolate unanchored ones between anchors.
-    anchors = sorted(measured, key=lambda w: w.start)
-    out: list[Word] = []
-    ai = 0
-    prev_end = 0.0
-    for w in raw:
-        if w.provenance == "measured":
-            if ai < len(anchors) and anchors[ai].text == w.text and abs(anchors[ai].start - w.start) < 1e-6:
-                out.append(replace(w, start=max(w.start, prev_end),
-                                   end=max(w.end, max(w.start, prev_end) + 0.02)))
-                prev_end = max(prev_end, out[-1].end)
-                ai += 1
-                continue
-        # estimated: fill the gap up to the next measured word (or +0.4s)
-        next_start = anchors[ai].start if ai < len(anchors) else w.start + 0.4
-        start = max(prev_end, 0.0)
-        if next_start <= start:
-            start = prev_end
-        end = min(max(next_start, start + 0.1), duration or start + 0.4)
-        out.append(replace(w, start=start, end=end, provenance="estimated"))
-        prev_end = max(prev_end, end)
-    return repair_words(out)
-
-
-# One encoder pass covers at most this much audio; longer input is split
-# into windows (see VoxtralTranscriber._generate_window).
-_VOXTRAL_WINDOW_SECONDS = 60.0
-
-
-def _voxtral_windows(audio: np.ndarray, rate: int):
-    """(offset_seconds, window) pairs, at most _VOXTRAL_WINDOW_SECONDS each;
-    short audio is a single window."""
-    step = int(_VOXTRAL_WINDOW_SECONDS * rate)
-    for i in range(0, len(audio), step):
-        window = audio[i : i + step]
-        if window.size:
-            yield i / rate, window
-
-
-class VoxtralTranscriber:
-    """Transformers-based Voxtral backend. The model is loaded lazily on the
-    first transcribe() call; construction is cheap and offline."""
-
-    name = "voxtral"
-
-    def __init__(
-        self,
-        model: str | None = None,
-        *,
-        device: str | None = None,
-        dtype: str | None = None,
-        hf_cache: str | Path | None = None,
-        quality: str | None = None,
-        log=None,
-    ) -> None:
-        s = _config.AsrSettings.from_env()
-        self.model_id = model or s.model
-        self.quality = (quality or _config.FeatureSettings.from_env().asr_quality or "balanced").lower()
-        self.device = device or s.device
-        self.dtype = dtype or s.dtype
-        self.hf_cache = Path(hf_cache or s.hf_cache)
-        self.base_url = _config.AsrSettings.from_env().base_url
-        self.log = log or get_logger("asr")
-        self._model = None
-        self._processor = None
-
-    # -- quality profiles ---------------------------------------------------
-    def resolved_dtype(self) -> str:
-        """`fast` runs fp16/bf16 on an accelerator, `balanced` runs quantized
-        int8 on CPU, `high` keeps float32 for maximum decoding fidelity."""
-        if self.dtype:
-            return self.dtype.lower()
-        return {"fast": "float16", "balanced": "int8", "high": "float32"}.get(self.quality, "float32")
-
-    def release(self) -> None:
-        """Drop the loaded model so its VRAM can be reused (VRAM lifecycle)."""
-        self._model = None
-        self._processor = None
-        purge_vram(self.log)
-
-    # -- lazy model load ---------------------------------------------------
-    def _ensure_loaded(self) -> None:
-        if self._model is not None:
-            return
-        log = self.log
-        log("Backend: Transformers (Voxtral)")
-        log(f"Model: {self.model_id}")
-
-        if self.base_url:
-            raise TranscribeError(
-                f"REELFORGE_ASR_URL={self.base_url} points at an OpenAI-compatible ASR "
-                "endpoint; that integration is not enabled in this build yet. "
-                "Unset it to use the local Transformers backend."
-            )
-
-        try:
-            import torch
-        except ImportError as exc:
-            raise TranscribeError(
-                "The Transformers ASR backend needs PyTorch. Install the ASR stack with:\n"
-                "  uv sync --extra asr   (or: uv pip install reelforge[asr])"
-            ) from exc
-        try:
-            from transformers import AutoProcessor
-            try:
-                from transformers import VoxtralRealtimeForConditionalGeneration
-            except ImportError:
-                from transformers import (
-                    AutoModelForImageTextToText as VoxtralRealtimeForConditionalGeneration,
-                )
-        except ImportError as exc:
-            raise TranscribeError(
-                "transformers is not installed. Install the ASR stack with:\n"
-                "  uv sync --extra asr   (or: uv pip install reelforge[asr])"
-            ) from exc
-
-        dev = self.device or "auto"
-        if dev == "auto":
-            # "auto" passed to .to() below would silently fall back to CPU -
-            # exactly the GPU machines that chose Voxtral. Resolve it here,
-            # where we can confirm CUDA.
-            dev = "cuda" if torch.cuda.is_available() else "cpu"
-        quantize = self.resolved_dtype() == "int8"
-        dtype = {
-            "float32": torch.float32,
-            "float16": torch.float16,
-            "fp16": torch.float16,
-            "bfloat16": torch.bfloat16,
-            "bf16": torch.bfloat16,
-            "int8": torch.float32,
-        }.get(self.resolved_dtype())
-        log(f"Device: {dev}  Quality: {self.quality}" + (f"  DType: {self.dtype}" if self.dtype else ""))
-
-        # Check the local HF cache before touching the network at all.
-        from . import network
-
-        if network.hf_model_provisioned(self.model_id, self.hf_cache):
-            log("Checking local Hugging Face cache... found (offline load)")
-        else:
-            mode = network.current_mode()
-            if network.gate_blocks(mode, provisioned=False):
-                # RF-19: no model downloads outside external mode — fail with
-                # the exact remedy instead of reaching for the hub.
-                raise TranscribeError(network.provisioning_remediation(
-                    f"ASR model {self.model_id}", self.hf_cache,
-                    f"provision it while online (e.g. `hf download {self.model_id} "
-                    f"--cache-dir {self.hf_cache}`), or point REELFORGE_HF_CACHE at a "
-                    "provisioned cache"))
-            log("Checking local Hugging Face cache... miss")
-            log("Downloading model files (first run only) — real progress from huggingface_hub below.")
-
-        log("Loading processor...")
-        self._processor = AutoProcessor.from_pretrained(
-            self.model_id,
-            cache_dir=str(self.hf_cache),
-            trust_remote_code=True,
-        )
-        log("Loading model weights...")
-        try:
-            self._model = VoxtralRealtimeForConditionalGeneration.from_pretrained(
-                self.model_id,
-                cache_dir=str(self.hf_cache),
-                trust_remote_code=True,
-                torch_dtype=dtype or torch.float32,
-            )
-        except Exception as exc:  # hub 401/404/OOM show up as varied types
-            raise TranscribeError(
-                f"Could not load {self.model_id}: {exc}\n"
-                "If the weights already exist, make sure they are under "
-                f"{self.hf_cache} (set REELFORGE_HF_CACHE to override)."
-            ) from exc
-        try:
-            self._model = self._model.to(dev)
-        except Exception as exc:
-            raise TranscribeError(f"Could not move model to device '{dev}': {exc}") from exc
-        if quantize:
-            # `balanced`: CPU-quantized weights keep a 4B model usable on a
-            # 4-core machine without a GPU.
-            try:
-                self._model = torch.ao.quantization.quantize_dynamic(
-                    self._model, {torch.nn.Linear}, dtype=torch.qint8
-                )
-                log("Quantized Linear layers to int8 (balanced profile)")
-            except Exception as exc:
-                log(f"int8 quantization unavailable ({type(exc).__name__}); continuing in float32")
-        self._model.eval()
-        log("Initializing inference...")
-
-    def _device_of(self) -> str:
-        try:
-
-            return str(next(self._model.parameters()).device)
-        except Exception:
-            return "cpu"
-
-    # -- windowed generation ------------------------------------------------
-    def _generate_window(self, window: np.ndarray, rate: int, offset: float) -> list[Word]:
-        """Transcribe one audio window and shift its words to absolute time."""
-        import torch
-
-        window_dur = len(window) / rate
-        inputs = self._processor(window, sampling_rate=rate, return_tensors="pt")
-        inputs = {k: v.to(self._model.device) for k, v in inputs.items() if torch.is_tensor(v)}
-        n_in = int(inputs.get("input_ids", torch.zeros((1, 0), dtype=torch.long)).shape[-1])
-        # Output cadence is ~12.5 tokens per second of audio: 2x headroom,
-        # 1k floor, 32k cap (the old fixed 4096 silently truncated anything
-        # past ~5.5 minutes).
-        max_new = min(32768, max(1024, int(window_dur * 25.0)))
-        with torch.inference_mode():
-            gen = self._model.generate(**inputs, max_new_tokens=max_new, do_sample=False)
-        new_ids = gen[0][n_in:]
-        decoded = self._processor.batch_decode(new_ids, skip_special_tokens=True)
-        text = decoded[0] if isinstance(decoded, (list, tuple)) else str(decoded)
-        words = _parse_voxtral_text(text, window_dur)
-        return [replace(w, start=w.start + offset, end=w.end + offset) for w in words]
-
-    # -- transcribe ---------------------------------------------------------
-    def transcribe(self, audio_path: Path, *, language: str | None = None) -> Transcript:
-        self._ensure_loaded()
-        log = self.log
-        log("Transcription started.")
-
-        samples, rate = _read_audio(audio_path)
-        dur = audio_seconds(audio_path) or (len(samples) / max(1, rate))
-        audio = np.asarray(samples, dtype=np.float32) / 32768.0
-        # The 4B encoder's activations scale with input length; one forward
-        # pass over the whole recording is what pushed multi-GB intermediate
-        # tensors (and VRAM OOM) on long audio. Chunk it, like the alignment
-        # module does.
-        try:
-            words: list[Word] = []
-            for offset, window in _voxtral_windows(audio, rate):
-                words.extend(self._generate_window(window, rate, offset))
-        except TranscribeError:
-            raise
-        except Exception as exc:
-            raise TranscribeError(f"Voxtral inference failed: {exc}") from exc
-
-        return Transcript(
-            language=language or "en",
-            duration=dur,
-            words=tuple(words),
-            segments=(),
-            path=audio_path,
-            backend=self.name,
-            model=self.model_id,
-        )
-
-
-# --------------------------------------------------------------------------
-# factory + cache wrapper
-# --------------------------------------------------------------------------
-def make_backend(model: str | None = None, **asr_overrides) -> TranscribeBackend:
-    """Pick a backend for a model id: mlx-community/* → mlx, else Voxtral."""
-    m = model or _config.DEFAULT_ASR_MODEL
-    if m.startswith(MLX_MODEL_PREFIX):
-        return MLXTranscriber(m)
-    return VoxtralTranscriber(m, **asr_overrides)
-
-
-def _transcribe_backend_names() -> tuple[str, ...]:
-    return _config.ASR_BACKENDS
-
-
-def _first_usable_backend() -> str:
-    """The best backend that can actually run on this machine, in order:
-
-    * `voxtral` only when CUDA is available — the 4B model is impractically
-      slow on CPU (minutes per minute of audio), which is exactly the failure
-      mode auto-selection must not create. With the [align] extra installed
-      torch is importable on CPU-only boxes, so without this gate every
-      unflagged job silently picked the 4B model and crawled.
-    * `faster-whisper` (CTranslate2 int8) — fast on CPU, already cached in the
-      HF cache for `base`.
-    * `whisperx` (wraps faster-whisper; needed for diarization anyway).
-    * `voxtral` last, so the resulting error tells the user what to install.
-    """
-    import importlib.util
-
-    def _spec(name: str) -> bool:
-        return importlib.util.find_spec(name) is not None
-
-    if _spec("torch"):
-        import torch  # heavy, but torch is present only in installs that run models
-
-        if torch.cuda.is_available():
-            return "voxtral"
-    for name in ("faster_whisper", "whisperx"):
-        if _spec(name):
-            return "faster-whisper" if name == "faster_whisper" else "whisperx"
-    return "voxtral"
-
-
-# Model ids the CTranslate2 backends actually accept (Whisper sizes, plus the
-# CTranslate2 community conversions). Anything else — most notably the
-# Voxtral HF name that is the CLI default — must be remapped, or
-# `WhisperModel("mistralai/Voxtral-...")` fails on first use.
 _WHISPER_MODEL_IDS = frozenset({
     "tiny", "base", "small", "medium", "large",
     "large-v1", "large-v2", "large-v3", "turbo", "turbo-v2",
@@ -619,6 +245,10 @@ def _whisper_model_id(model: str | None, fallback: str) -> tuple[str, bool]:
     return fallback, bool(model)
 
 
+def make_backend(model: str | None = None, **asr_overrides) -> TranscribeBackend:
+    return make_backend_for_quality(model, **asr_overrides)
+
+
 def make_backend_for_quality(
     model: str | None = None,
     *,
@@ -626,49 +256,20 @@ def make_backend_for_quality(
     quality: str | None = None,
     log=None,
 ) -> TranscribeBackend:
-    """Resolve `--asr-backend` / `--asr-quality` to a concrete backend.
-
-    `voxtral` is the default on CUDA installs; CPU-only installs auto-select
-    `faster-whisper` (see `_first_usable_backend`). When a backend package is
-    absent the Voxtral backend is used and the reason is reported, never a
-    hard crash.
-    """
-    s = _config.FeatureSettings.from_env()
-    name = (backend_name or s.asr_backend or "auto").lower()
-    q = (quality or s.asr_quality or "balanced").lower()
-
-    if name in {"", "auto"}:
-        # Nothing chosen: pick the first backend that can actually run here
-        # (CUDA-gated — see _first_usable_backend).
-        name = _first_usable_backend()
-        if name != "voxtral" and log:
-            log(f"asr backend auto-selected: {name}")
-
-    if name in {"faster-whisper", "whisperx"}:
-        module = "faster_whisper" if name == "faster-whisper" else "whisperx"
-        try:
-            __import__(module)
-        except ImportError:
-            if log:
-                log(
-                    f"asr backend '{name}' is not installed — falling back to voxtral. "
-                    f"Install it with: uv pip install reelforge[{name.replace('-', '_')}]"
-                )
-            name = "voxtral"
-        else:
-            if log:
-                log(f"asr backend '{name}' selected")
-            # Both wrap Whisper (CTranslate2 / faster-whisper inside whisperx).
-            # The CLI default model id is the Voxtral HF name — remap it to a
-            # real Whisper size, otherwise WhisperModel() fails on first use.
-            model_id, remapped = _whisper_model_id(
-                model, "base" if name == "faster-whisper" else "small"
-            )
-            if remapped and log:
-                log(f"asr model '{model}' is not a Whisper id — using '{model_id}' for {name}")
-            return _WhisperCTranslateBackend(model_id, name=name, log=log)
-
-    return make_backend(model, quality=q)
+    """Resolve the backend without loading optional libraries or probing a GPU."""
+    name = (backend_name or _config.FeatureSettings.from_env().asr_backend).lower()
+    if name == 'auto' and model and model.startswith(MLX_MODEL_PREFIX):
+        return MLXTranscriber(model, log=log)
+    if name == 'auto':
+        name = 'faster-whisper'
+    if name not in ('faster-whisper', 'whisperx'):
+        raise TranscribeError(f'Unsupported ASR backend {name!r}; select faster-whisper or whisperx')
+    model_id, remapped = _whisper_model_id(model, 'small' if name == 'whisperx' else DEFAULT_MODEL)
+    if log:
+        if remapped:
+            log(f'Unrecognized Whisper model; using {model_id!r} for {name}')
+        log(f"asr backend '{name}' selected")
+    return _WhisperCTranslateBackend(model_id, name=name, log=log)
 
 
 class _WhisperCTranslateBackend:
@@ -690,17 +291,24 @@ class _WhisperCTranslateBackend:
             # documented sweet spot; a GPU is opt-in via REELFORGE_ASR_DEVICE.
             device = os.environ.get("REELFORGE_ASR_DEVICE", "cpu").strip() or "cpu"
             compute = os.environ.get("REELFORGE_ASR_COMPUTE", "int8").strip() or "int8"
-            if self.name == "whisperx":
-                import whisperx
+            from . import network
 
-                self._model = whisperx.load_model(self.model_id, device=device, compute_type=compute)
+            offline = network.current_mode() is not network.NetworkMode.EXTERNAL
+            cache_dir = _config.default_hf_cache()
+            if self.name == 'whisperx':
+                try:
+                    import whisperx
+                except ImportError as exc:
+                    raise TranscribeError('WhisperX unavailable; install reelforge[diarize]') from exc
+                self._model = whisperx.load_model(
+                    self.model_id, device=device, compute_type=compute,
+                    download_root=str(cache_dir), local_files_only=offline,
+                )
             else:
-                from faster_whisper import WhisperModel
-
-                from . import network
-
-                offline = network.current_mode() is not network.NetworkMode.EXTERNAL
-                cache_dir = _config.default_hf_cache()
+                try:
+                    from faster_whisper import WhisperModel
+                except ImportError as exc:
+                    raise TranscribeError('faster-whisper unavailable; install reelforge[whisper]') from exc
                 try:
                     self._model = WhisperModel(
                         self.model_id, device=device, compute_type=compute,

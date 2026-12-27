@@ -2,7 +2,7 @@
 
 Runs only when explicitly enabled (REELFORGE_IT=1) with the ASR stack
 installed — regular CI keeps offline guarantees by default.
-It downloads the Voxtral model once and transcribes a generated tone,
+It uses a provisioned Whisper base model to transcribe a generated tone,
 exercising the full backend path (audio decode, generation, timestamps,
 provenance)."""
 
@@ -31,16 +31,14 @@ def _tone_wav(path: Path, freq: float = 440.0, secs: float = 2.0, rate: int = 16
     return path
 
 
-def test_voxtral_real_asr(tmp_path: Path):
+def test_whisper_real_asr(tmp_path: Path):
     if os.environ.get("REELFORGE_IT") != "1":
         pytest.skip("opt-in only: set REELFORGE_IT=1")
-    import soundfile  # noqa: F401  (ASR stack installed)
-
-    from reelforge.engine.interfaces import Transcript  # noqa: F401
-    from reelforge.engine.transcribe import VoxtralTranscriber
+    from reelforge.engine.transcribe import make_backend
 
     wav = _tone_wav(tmp_path / "tone.wav")
-    tr = VoxtralTranscriber(model="mistralai/Voxtral-Mini-4B-Realtime-2602").transcribe(wav)
+    tr = make_backend().transcribe(wav, language='en')
+    assert tr.backend == 'faster-whisper' and tr.model == 'base'
     # A pure tone yields (near-)empty speech: the contract is a well-formed
     # Transcript with a provenance on every word, not a specific transcript.
     assert isinstance(tr.duration, float)

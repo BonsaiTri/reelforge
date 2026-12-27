@@ -1,6 +1,6 @@
 name: Real-ASR integration (opt-in)
 
-# Separate opt-in integration job: downloads the Voxtral model and runs the
+# Separate opt-in integration job: downloads Whisper base and runs the
 # real transcription path. Never runs on ordinary pushes/PRs.
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ env:
   REELFORGE_IT: "1"
 
 jobs:
-  voxtral:
+  whisper:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,5 +28,7 @@ jobs:
       - name: Sync dependencies (dev + asr stack)
         run: uv sync --no-install-project --extra dev --extra asr
 
-      - name: Run integration tests (downloads Voxtral once)
-        run: uv run pytest -q -m integration tests/test_voxtral_integration.py
+      - name: Provision Whisper base and test local inference
+        run: |
+          uv run --no-sync python -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-base')"
+          uv run --no-sync pytest -q -m integration tests/test_whisper_integration.py

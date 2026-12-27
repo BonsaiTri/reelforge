@@ -45,8 +45,7 @@ before remembering it. Next time use **Start ReelForge.command**. Use
 4. In **Motion Studio**, name a new project, enter a topic and optionally a script, choose your voice and click **Produce film** once. Watch the job, reload its URL or reopen from **Jobs**. Play/download a verified result. If blocked, check the stage, use **Review project & retry**, or edit a script offline.
 5. **Jobs → Delete** or select up to 100 finished rows → **Delete selected**. Confirm the count. This hides history and dashboard resume only. Films, projects, manifests, media, caches, settings and models remain on disk. Cancel active work first and wait for it to settle.
 6. **Stop ReelForge** → confirm when idle. Otherwise keep running, finish all accepted work, or explicitly cancel it and stop. Disconnection alone does not prove exit. Use the same shortcut to reconnect or restart. For port, permission or browser failures check `%LOCALAPPDATA%\ReelForge\logs\desktop.log` (or `REELFORGE_HOME\logs`) and retry. Never kill unrelated processes.
-Speech recognition is **Voxtral** (Mistral), run locally through
-Transformers; any OpenAI-compatible LLM endpoint can be used for planning.
+Speech recognition uses **faster-whisper** locally by default. Planning uses an OpenAI-compatible endpoint.
 ## Local motion studio
 
 For topic → storyboard → narrated animation, see [Motion Studio setup and operation](docs/STUDIO.md).
@@ -69,7 +68,7 @@ On Windows the Auto path uses an installed local voice; no Ming or LLM is requir
   (a build with `libass` for caption burning; `ffmpeg-full` on macOS,
   the gyan.dev builds on Windows). The packaged desktop app bundles its own
   FFmpeg on every platform, so end users never need this.
-- Optional: a GPU (CUDA or Apple Metal) makes Voxtral transcription much faster
+- Optional: a supported CUDA setup for GPU transcription; CPU is the default
 
 ## Install
 
@@ -78,18 +77,18 @@ git clone <this repo> && cd reelforge-main
 uv sync            # creates .venv and uv.lock; installs core deps
 ```
 
-For local speech recognition (first run downloads the Voxtral model,
-~4 GB, into the Hugging Face cache):
+For local speech recognition, install the Whisper extra and provision the model while online:
 
 ```bash
 uv sync --extra asr
+uv run --no-sync hf download Systran/faster-whisper-base
 ```
 
 Everything is optional, and each extra is only imported when its stage runs:
 
 | Extra | Enables | Notes |
 |-------|---------|-------|
-| `asr` | Voxtral transcription | torch + transformers + mistral-common (~4 GB weights on first run) |
+| `asr` | Local Whisper transcription | Alias for `whisper` |
 | `align` | 30 ms forced alignment (`--alignment fine`) | wav2vec2-base CTC, ~1 GB, CPU is fine |
 | `whisper` | `--asr-backend faster-whisper` | CTranslate2; no torch needed |
 | `diarize` | `--diarize` (speaker labels) | WhisperX; needs `HF_TOKEN` for pyannote weights |
@@ -146,15 +145,15 @@ Configuration (environment variables; CLI flags always win):
 | `REELFORGE_LLM_URL` / `REELFORGE_LLM_KEY` / `REELFORGE_LLM_MODEL` | explicit LLM endpoint (skips discovery) |
 | `REELFORGE_LLM_PROVIDER` | force one discovery candidate: `llamacpp` \| `ollama` \| `vllm` \| `lmstudio` |
 | `OPENAI_API_KEY` / `OPENROUTER_API_KEY` | cloud fallback providers |
-| `REELFORGE_ASR_QUALITY` | `high` (fp32) \| `balanced` (int8, default) \| `fast` (fp16) |
-| `REELFORGE_ASR_BACKEND` | `voxtral` (default) \| `faster-whisper` \| `whisperx` |
+| `REELFORGE_ASR_QUALITY` | `high` \| `balanced` (default) \| `fast` |
+| `REELFORGE_ASR_BACKEND` | `auto` (default: faster-whisper) \| `faster-whisper` \| `whisperx` |
 | `REELFORGE_SUBTITLE_ENGINE` | `ass` (default) \| `hyperframes` |
 | `REELFORGE_ALIGNMENT_PRECISION` | `auto` \| `fine` (≤30 ms) \| `coarse` |
 | `REELFORGE_AUDIO_CLEAN` / `REELFORGE_DIARIZATION` / `REELFORGE_AUTO_REFRAME` | `1` to enable |
 | `REELFORGE_HYPERFRAMES_CLI_PATH` | override the `npx hyperframes` command |
 | `REELFORGE_ASSET_DIR` / `REELFORGE_ASSET_FETCH` | asset library root / allow remote (yt-dlp) fetches |
-| `REELFORGE_ASR` | Voxtral model id (default `mistralai/Voxtral-Mini-4B-Realtime-2602`) |
-| `REELFORGE_ASR_URL` | optional hosted/vLLM ASR endpoint |
+| `REELFORGE_ASR_DEVICE` | `cpu` (default) or `cuda` |
+| `REELFORGE_ASR_COMPUTE` | CTranslate2 compute type (default `int8`) |
 | `REELFORGE_WORK` | work dir for caches and job manifests (default `./work`) |
 | `REELFORGE_HF_CACHE` | Hugging Face cache location |
 
@@ -200,19 +199,16 @@ No credentials are sent by this command. The catalog lists available voices; it 
 
 ### Transcription quality (`--asr-quality`)
 
-Voxtral runs at three precisions. `balanced` (int8 dynamic quantization) is the
-default: on a 4-core CPU it transcribes at roughly realtime, and caption timing
-differences versus fp32 are below one frame. `high` is fp32 for archival
-accuracy, `fast` is fp16 for GPU runs.
+Whisper defaults to the `base` model on CPU with int8 computation. Use `--model small`
+for a larger provisioned model. `--asr-quality high` requests finer caption alignment;
+use `REELFORGE_ASR_COMPUTE` to change inference precision.
 
 ```bash
 reelforge transcribe take.mp4 --asr-quality high
 ```
 
-`--asr-backend faster-whisper` swaps in CTranslate2 (no torch, much smaller
-install) and `--asr-backend whisperx` uses WhisperX. Both fall back to Voxtral
-with a log line if the extra is missing — an unavailable backend never fails a
-run.
+Select `--asr-backend whisperx` for the optional WhisperX backend. A missing
+backend reports the required extra rather than silently switching models.
 
 ### Tight word-level captions (`--alignment`)
 
@@ -469,7 +465,7 @@ reelforge/            Python package
 │   ├── interfaces.py protocol types (Word, Transcript, backends)
 │   ├── cache.py      stage cache with stat-fingerprint keys
 │   ├── media.py      probe + 16 kHz mono normalize (ffmpeg)
-│   ├── transcribe.py Voxtral / faster-whisper / WhisperX backends
+│   ├── transcribe.py faster-whisper / WhisperX / optional MLX backends
 │   ├── alignment.py  wav2vec2 CTC forced alignment (≤30 ms)
 │   ├── audio_clean.py DeepFilterNet stage
 │   ├── diarization.py speaker turns → word provenance
@@ -511,7 +507,7 @@ uv run pytest                          # everything, offline and deterministic
 uv run pytest tests/unit               # engines only, <1 s, no FFmpeg
 uv run pytest tests/integration        # full pipeline on 6 s synthetic clips
 uv run pytest tests/smoke              # CLI + web + packaging gates
-REELFORGE_IT=1 uv run pytest -m integration   # real Voxtral on real audio
+REELFORGE_IT=1 uv run pytest -m integration   # opt-in live integrations
 ```
 
 The suite is offline by design: `tests/conftest.py` blocks every non-loopback
@@ -528,8 +524,8 @@ download is marked `integration` and skipped unless `REELFORGE_IT=1`.
   helper mirrors the Windows one (`-Target build|app|desktop|installer|...`).
   No cross-compilation: `make build-windows|build-macos|build-linux` each
   refuse to run on the wrong host.
-- The bundle never includes Voxtral weights, the HF cache, API keys, user
-  config, or work dirs. The ASR stack (torch/transformers/…) is collected
+- The bundle never includes Whisper weights, the HF cache, API keys, user
+  config, or work dirs. The ASR stack (faster-whisper/CTranslate2) is collected
   into the bundle **only if it is installed in the build environment**
   (`uv sync --extra asr` before building); the CLI itself never needs it for
   probe/plan/render-existing-EDL paths.
@@ -544,7 +540,7 @@ download is marked `integration` and skipped unless `REELFORGE_IT=1`.
   Windows: `uv sync --extra dev --extra web`, `uv run pytest -q`, `uv build`,
   PyInstaller onedir, `--help` smoke, artifact upload. Real-ASR integration
   tests are a separate opt-in `workflow_dispatch` job — ordinary CI never
-  downloads the Voxtral model.
+  downloads the Whisper model.
 - `.github/workflows/build.yml` runs on tags and manual dispatch and gates the
   *packaged binary* on all three OSes: `--help`, `--version`, `probe` on a
   generated clip, and `run --dry-run` failing cleanly (exit 1, readable
@@ -732,8 +728,7 @@ These four invariants are enforced by tests, not just documented:
    `AlignmentError` instead of silently resampling.
 2. **VRAM purged between ASR and the LLM.** `transcribe.purge_vram()` runs
    `gc.collect()` + `torch.cuda.empty_cache()` + `ipc_collect()` after the
-   transcript is written and before any planner call — a 4 GB Voxtral model and
-   a 7 GB planner never coexist in VRAM.
+   transcript is written and before any planner call to release unused memory.
 3. **Every expensive stage is content-addressed.** Keys are stat fingerprints +
    stage + model + prompt version + config hash + engine version (§ Caching).
    An incomplete or partial stage is never a cache hit.

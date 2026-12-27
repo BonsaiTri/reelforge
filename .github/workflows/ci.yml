@@ -6,7 +6,7 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Regular CI never downloads Voxtral weights.
+# Regular CI never downloads ASR weights.
 env:
   HF_HUB_OFFLINE: "1"
   TRANSFORMERS_OFFLINE: "1"

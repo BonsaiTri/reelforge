@@ -166,9 +166,6 @@ def check_asr() -> list[Check]:
         backends.append("faster-whisper")
     if _module("whisperx"):
         backends.append("whisperx")
-    has_transformers = _module("transformers") and _module("torch")
-    if has_transformers:
-        backends.append("voxtral")
     if backends:
         out.append(Check("asr", OK, ", ".join(backends) + " available", {"backends": backends}))
     else:
@@ -176,9 +173,7 @@ def check_asr() -> list[Check]:
             Check(
                 "asr",
                 MISSING,
-                "no ASR backend importable "
-                f"(transformers={'yes' if _module('transformers') else 'no'}, "
-                f"torch={'yes' if _module('torch') else 'no'})",
+                "no ASR backend importable; install reelforge[whisper]",
             )
         )
     # align: the forced aligner is Wav2Vec2Aligner (engine/alignment.py) —
@@ -304,7 +299,7 @@ def _df_models_present() -> bool:
 def _hf_model_present(repo_id: str) -> bool:
     """True when a HF repo's weights are already in the local cache (fast,
     offline check — used to announce first-use cost up front; never a
-    network call). Mirrors the layout VoxtralTranscriber probes."""
+    network call). Mirrors the Hugging Face snapshot layout."""
     from . import config  # local import: keeps startup cheap
 
     hub = config.default_hf_cache() / f"models--{repo_id.replace('/', '--')}"
@@ -542,10 +537,11 @@ def preflight(work_dir: Path | None = None) -> dict:
         })
 
     # ASR weights — core to every forge run (transcription), so blocking.
+    asr_repo = f'Systran/faster-whisper-{_cfg.DEFAULT_ASR_MODEL}'
     _item("asr-model",
-          f"ASR model {_cfg.DEFAULT_ASR_MODEL}",
-          _hf_model_present(_cfg.DEFAULT_ASR_MODEL),
-          f"provision while online: `hf download {_cfg.DEFAULT_ASR_MODEL} --cache-dir {hf_cache}` "
+          f"ASR model {asr_repo}",
+          _hf_model_present(asr_repo),
+          f"provision while online: `hf download {asr_repo} --cache-dir {hf_cache}` "
           f"(or set REELFORGE_HF_CACHE to a provisioned cache)",
           blocking=True)
     # Alignment weights — degrade to ASR timestamps when absent, so warning.

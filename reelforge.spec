@@ -3,12 +3,12 @@
 
 Explicit collection is limited to packages that ship binary plugins or
 data files PyInstaller cannot discover statically:
-scenedetect, cv2 (OpenCV), torch, transformers, mistral_common,
+scenedetect, cv2 (OpenCV), torch, transformers, faster_whisper,
 soundfile, safetensors. Packages that are not installed in the build
 environment are skipped (the ASR stack is an optional extra and is never
 bundled as weights).
 
-Never bundled: Voxtral weights, HF cache, API keys, user config, work dirs.
+Never bundled: model weights, HF cache, API keys, user config, work dirs.
 FFmpeg stays an external prerequisite.
 """
 
@@ -37,7 +37,8 @@ _binaries, _hidden = [], []
 # Runtime-loaded data: caption style presets. Without these a packaged CLI
 # build fails every run with "style preset not found".
 _datas = [(_ROOT + "/reelforge/presets", "reelforge/presets")]
-for _pkg in ("scenedetect", "cv2", "torch", "transformers", "mistral_common", "soundfile", "safetensors"):
+for _pkg in ("scenedetect", "cv2", "torch", "transformers", "faster_whisper", "ctranslate2",
+             "av", "whisperx", "soundfile", "safetensors"):
     if _installed(_pkg):
         print(f"[reelforge.spec] collecting {_pkg}")
         _d, _b, _h = collect_all(_pkg)
@@ -56,10 +57,13 @@ a = Analysis(
     hiddenimports=_hidden + ["reelforge.cli", "reelforge.commands", "reelforge.pipeline"],
     hookspath=[],
     runtime_hooks=[],
-    excludes=["fastapi", "uvicorn", "matplotlib", "IPython", "torch_xla"],
+    excludes=["fastapi", "uvicorn", "matplotlib", "IPython", "torch_xla",
+              "transformers.models.voxtral", "transformers.models.voxtral_realtime", "mistral_common"],
     noarchive=False,
 )
 
+# collect_all also picks up source files outside the Python archive.
+a.datas = [row for row in a.datas if not row[0].replace('\\', '/').startswith('transformers/models/voxtral')]
 pyz = PYZ(a.pure)
 
 # PyInstaller refuses --onefile on the command line when a spec is supplied, so

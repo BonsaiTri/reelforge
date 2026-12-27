@@ -10,7 +10,7 @@ Use a trusted copy of the **whole repository**, not just the `.command` files. K
 |---|---|---|
 | **A · Lightweight** | Desktop dashboard, FFmpeg with subtitle support, Chrome, Node.js 22.19+, HyperFrames 0.10.55, Whisper base | Local transcription, captions and footage editing. Not a complete narrated Studio environment. |
 | **B · Full local AI** | A plus Wav2Vec2 alignment, isolated CPU Ming speech, YOLOv8n subject tracking and DeepFilterNet3 cleanup | Apple Silicon. Narrated Studio and enhanced footage workflows. |
-| **C · Maximum** | B plus Voxtral, Whisper small, WhisperX and diarization libraries | Apple Silicon. Large downloads; allow more than 10 GB for downloads alone and extra space for caches and projects. Additional backends are options, not automatic changes to the active ASR backend. |
+| **C · Maximum** | B plus Whisper small, WhisperX and diarization libraries | Apple Silicon. Allow several GB for downloads and extra space for caches and projects. Additional backends are options, not automatic changes to the active ASR backend. |
 
 ## Prerequisites and boundaries
 
