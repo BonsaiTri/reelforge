@@ -4,8 +4,26 @@ Turn a long video into a short-form edit or a chaptered longform edit.
 ReelForge transcribes the audio, builds word-level timing signals, finds
 the strongest moments, and lets an LLM "director" write a cut list (EDL)
 with hooks, titles, and captions. The EDL is a plain JSON file you can
-inspect, hand-edit, and re-render at any time — the render path never
-touches ASR or the LLM.
+inspect, hand-edit, and re-render without the planner. Captioned edits save
+source-time words next to the EDL in `<edl filename>.captions.json`. Keep
+this private transcript with the edit. If it is missing, invalid, or no longer
+matches the source or recognition settings, captioned rendering runs ASR
+again. Use `--no-captions` to skip it.
+
+### Modular workspace (development branch)
+
+Run `uv run --extra web reelforge serve` and open the printed local address.
+In Motion Studio, open a project, select a scene and edit its headline or
+narration. **Update proposal** stores the selected change separately. Accept
+or lock it, or regenerate the direction of an unlocked scene using a configured
+local planner. **Save edits** applies the board to the project. Tab drafts are
+not a backup: save before closing the tab. A storyboard preview is not a render.
+
+For completed footage jobs, open **Jobs → Open** to adjust source ranges and
+review or regenerate cuts. **Download reviewed EDL** exports a separate edit;
+the original render is unchanged. For caption reuse with a renamed EDL, copy
+the matching sidecar to the new filename as well. See the [compatibility
+audit](docs/v2-audit.md) for behavior, measurements and unverified platforms.
 
 Works on Windows, macOS (Apple Silicon and Intel), and Linux.
 
