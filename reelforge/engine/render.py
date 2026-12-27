@@ -12,7 +12,7 @@ from pathlib import Path
 from . import encoders as enc_mod
 from . import ffmpeg as ff
 from . import incremental as inc
-from .cache import Cache
+from .cache import Cache, _replace_retry
 
 VO_MODES = ("duck", "mix", "replace")
 
@@ -27,6 +27,22 @@ def _staged_tmp(dir_: Path, suffix: str = ".mp4") -> Path:
     fd, path = tempfile.mkstemp(suffix=suffix, dir=dir_)
     os.close(fd)
     return Path(path)
+
+
+def _publish_export(source: Path, out: Path, cancel_event=None) -> None:
+    """Keep the previous export intact until the copy is ready on its volume."""
+    def check_cancelled() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise ff.FFCancelled("export cancelled before publication")
+
+    check_cancelled()
+    staged = _staged_tmp(out.parent)
+    try:
+        shutil.copyfile(source, staged)
+        check_cancelled()
+        _replace_retry(staged, out)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 ASPECTS: dict[str, tuple[int, int] | None] = {
@@ -581,7 +597,6 @@ def render_edl(
     if Cache.hit(final_entry, min_bytes=1000) and _valid_media(final_entry):
         # Everything upstream is unchanged: copy the validated final assembly
         # instead of re-encoding, and reuse the recorded loudness measurement.
-        shutil.copyfile(final_entry, out)
         if audio_entry.is_file():
             try:
                 audio_info = json.loads(audio_entry.read_text(encoding="utf-8"))
@@ -688,10 +703,10 @@ def render_edl(
             cache.write_file(final_entry, staged)
             if audio_info is not None:
                 cache.write_atomic_text(audio_entry, json.dumps(audio_info, sort_keys=True))
-            shutil.copyfile(final_entry, out)
         finally:
             staged.unlink(missing_ok=True)
 
+    _publish_export(final_entry, out, cancel_event)
     total = sum(c.duration for c in edl.clips)
     return {
         "out": str(out),

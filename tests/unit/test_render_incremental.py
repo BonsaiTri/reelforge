@@ -150,6 +150,38 @@ def _render(tmp_path: Path, cache: Cache, source: Path, edl, out: Path, **kw):
 
 # ---------------------------------------------------------------- tests
 
+@pytest.mark.parametrize('warm', [False, True])
+@pytest.mark.parametrize('failure', ['disk', 'cancel'])
+def test_publication_preserves_previous_export(tmp_path, harness, monkeypatch, warm, failure):
+    from threading import Event
+
+    cache = Cache(tmp_path / 'cache')
+    src, edl = _source(tmp_path), _edl([(0, 2), (2, 4)])
+    folder = tmp_path / 'exports'
+    folder.mkdir()
+    out = folder / 'master.mp4'
+    if warm:
+        _render(tmp_path, cache, src, edl, out)
+    out.write_bytes(b'previous master')
+    cancel = Event()
+    copy = render.shutil.copyfile
+
+    def interrupted_copy(source, destination, **kwargs):
+        if Path(destination).parent != folder:
+            return copy(source, destination, **kwargs)
+        Path(destination).write_bytes(b'incomplete')
+        if failure == 'disk':
+            raise OSError('out of space')
+        cancel.set()
+        return copy(source, destination, **kwargs)
+
+    monkeypatch.setattr(render.shutil, 'copyfile', interrupted_copy)
+    with pytest.raises(OSError if failure == 'disk' else ff.FFCancelled):
+        _render(tmp_path, cache, src, edl, out, cancel_event=cancel)
+    assert out.read_bytes() == b'previous master'
+    assert list(folder.iterdir()) == [out]
+
+
 def test_identical_inputs_are_fully_cached(tmp_path, harness):
     """Same inputs twice: zero producer calls, byte-identical output."""
     cache = Cache(tmp_path / "cache")
