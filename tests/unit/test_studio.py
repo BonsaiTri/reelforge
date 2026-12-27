@@ -340,7 +340,7 @@ def test_legacy_resume_retains_parsed_script(tmp_path: Path):
 def test_brief_theme_design_defaults_and_cap():
     brief = Brief(topic="Thunder")
     assert brief.style == "midnight" and brief.theme == "" and brief.design == ""
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         Brief(topic="x", theme="t" * 301)
 
 

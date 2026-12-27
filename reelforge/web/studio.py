@@ -119,7 +119,9 @@ class Studio(Records):
                     # the old board so plan() regenerates from the new brief.
                     # A rendered master locks the brief.
                     if (path / "release.json").is_file() or (path / "film.mp4").is_file():
-                        raise HTTPException(409, "A master already exists for this brief — choose a new name for a new brief")
+                        raise HTTPException(
+                            409, "A master already exists for this brief — choose a new name for a new brief"
+                        )
                     (path / "project.json").unlink(missing_ok=True)
                 if job.action == "manual":
                     from ..studio.director import manual_board

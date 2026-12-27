@@ -324,6 +324,8 @@ Spoken English only. No numerals or stage directions. {script.model_dump_json()}
     save(root / "script.json", script)
     log(f"Script: {len(script.lines)} scenes")
 
+    design_note = brief.design or "(match the theme)"
+
     def direct(item):
         i, line = item
         out = cache / (digest([i, line]) + ".json")
@@ -342,7 +344,7 @@ Short labels, at most two except for flow/bars. Values [] unless chart. Vary sho
 Choose a sound design hint from tick, rush, pulse or none. Prefer quiet where a cue adds little.
 Prefer a type shot with a short numeric label for a worked example.
 Palette: {brief.style}. Theme: {brief.theme or '(follow the topic)'}.
-Design direction: {brief.design or '(match the theme)'} — let the theme and design choose the graphic and labels.
+Design direction: {design_note} — let the theme and design choose the graphic and labels.
 Don't contradict the evidence: {brief.notes}""",
             i,
         )

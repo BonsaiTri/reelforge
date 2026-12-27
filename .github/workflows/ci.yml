@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, rf/hardening-implementation]
+    branches: [main, rf/hardening-implementation, rf/unified-studio]
   pull_request:
   workflow_dispatch:
 

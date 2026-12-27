@@ -175,7 +175,9 @@ _SCRIPT_SYSTEM = (
 )
 
 
-def generate_script(prompt: str, llm, target_seconds: float = 30.0, *, theme: str = "", progress=None) -> MotionScript:
+def generate_script(
+    prompt: str, llm, target_seconds: float = 30.0, *, theme: str = "", progress=None
+) -> MotionScript:
     """Use bounded model calls, with a single opening and conclusion for the film."""
     if not math.isfinite(target_seconds) or target_seconds < 5:
         raise ValueError("target must be a finite number of at least 5 seconds")
@@ -429,7 +431,7 @@ def pick_palette(style: str | None, seed: str, theme: str = "") -> str:
     if best is not None:
         return best
     keys = sorted(PALETTES)
-    return keys[int(hashlib.sha256(f"{seed}|{theme}".encode("utf-8")).hexdigest(), 16) % len(keys)]
+    return keys[int(hashlib.sha256(f"{seed}|{theme}".encode()).hexdigest(), 16) % len(keys)]
 
 
 def _scene_background(i: int, accent: str) -> str:
