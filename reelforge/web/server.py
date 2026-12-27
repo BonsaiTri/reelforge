@@ -15,7 +15,6 @@ Run:  python -m reelforge.web.server  (or import create_app() from a host)
 
 from __future__ import annotations
 
-import json
 import math
 import mimetypes
 import os
@@ -34,7 +33,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from .. import jobs, pipeline
 from ..engine import motion as motion_engine
 from ..logging import on_progress, on_stage
-from ..pipeline import Cancelled, PipelineError
+from .runner import Artifacts, PipelineResult, _tls, run_attempt
 
 _CHUNK = 1 << 20
 _TRUE = {"1", "true", "True", "yes", "on"}
@@ -121,8 +120,6 @@ class WebJob:
             }
 
 
-_tls = threading.local()
-
 # Per-app state, not module state. These used to be module globals, which meant
 # a second `create_app()` (the desktop window plus `reelforge serve`, or a test
 # fixture) served the *first* app's jobs — including /edl and /preview paths
@@ -148,13 +145,61 @@ class JobRegistry:
         with self.lock:
             self.jobs[job.id] = job
 
-    def enqueue(self, job):
+    def enqueue(self, job: WebJob, *, resume_dir: Path | None = None) -> None:
         with self.lock:
             if self.policy:
                 raise HTTPException(409, "Server is stopping")
             job.busy = True
             self.add(job)
-            self.executor.submit(_worker, job, self)
+            try:
+                if resume_dir is None:
+                    future = self.executor.submit(_worker, job, self)
+                else:
+                    future = self.executor.submit(_worker_resume, job, self, resume_dir)
+            except Exception as exc:
+                self.finish(job, "failed", error=f"{type(exc).__name__}: {exc}")
+                raise
+
+            # shutdown(cancel_futures=True) can bypass the worker entirely.
+            def release_cancelled(done):
+                if done.cancelled():
+                    self.finish(job, "cancelled")
+
+            future.add_done_callback(release_cancelled)
+
+    def finish(
+        self,
+        job: WebJob,
+        status: str,
+        *,
+        error: str | None = None,
+        artifacts: Artifacts | None = None,
+        adopt_on_cancel: bool = False,
+    ) -> None:
+        # Same lock order as resume, hide and shutdown. The cancel endpoint
+        # either sets its event before publication or sees a terminal job.
+        with self.lock:
+            with job.lock:
+                if job.status in jobs.TERMINAL_STATUSES:
+                    return
+                if job.cancel.is_set():
+                    if status == "completed" or not adopt_on_cancel:
+                        artifacts = None
+                    status, error = "cancelled", None
+                if artifacts is not None:
+                    job.output = artifacts.output
+                    job.edl = artifacts.edl
+                    job.manifest = artifacts.manifest
+                    job.qa_disposition = artifacts.qa_disposition
+                if status == "completed":
+                    job.stage, job.progress = "done", 1.0
+                elif status == "cancelled":
+                    job.stage = "cancelled"
+                job.status = status
+                job.error = error
+                job.finished = time.monotonic()
+                job.busy = False
+            self.prune()
 
     def get(self, job_id: str) -> WebJob | None:
         with self.lock:
@@ -187,7 +232,8 @@ class JobRegistry:
         threads: without this, closing the GUI left ReelForge.exe running until
         the current render finished (or forever, if a stage hung).
         """
-        self.executor.shutdown(wait=False, cancel_futures=True)
+        with self.lock:
+            self.executor.shutdown(wait=False, cancel_futures=True)
 
 
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1"}
@@ -265,6 +311,8 @@ def _route_stage(stage: str) -> None:
     if fraction is None:
         return
     with job.lock:
+        if job.status in jobs.TERMINAL_STATUSES or job.cancel.is_set():
+            return
         if fraction > job.progress:
             job.progress = fraction
         # The bar alone is coarse; the stage label is what tells the user
@@ -278,6 +326,8 @@ def _route_progress(stage: str, msg: str) -> None:
     if job is None:
         return
     with job.lock:
+        if job.status in jobs.TERMINAL_STATUSES:
+            return
         # Deliberately NOT `job.stage = stage`: pipeline log lines are all
         # tagged "run", and that overwrote the real stage label ("transcribe",
         # "render") that _route_stage derives from Job.stage_done().
@@ -398,223 +448,72 @@ def _validate_form(
         raise HTTPException(400, f"{name} must be a true/false switch, got {value!r}")
 
 
-def _adopt_from_manifest(job: WebJob) -> None:
-    """Adopt the pipeline manifest's QA disposition on failure paths (RF-06).
+def _run_new(job: WebJob) -> PipelineResult:
+    if job.args.get("kind") == "motion":
+        # Motion jobs have no source media: the input is a prompt or
+        # pasted narration, and the pipeline builds composition + voice.
+        _motion_kw = {}
+        if job.args.get("script_text"):
+            _motion_kw["script_text"] = job.args["script_text"]
+        if job.args.get("voice_backend"):
+            _motion_kw["voice_backend"] = job.args["voice_backend"]
+        if job.args.get("ref_text"):
+            _motion_kw["ref_text"] = job.args["ref_text"]
+        if job.args.get("instructions"):
+            _motion_kw["instructions"] = job.args["instructions"]
+        return pipeline.run_motion(
+            job.args["prompt"],
+            job.output,
+            aspect=job.args.get("aspect") or "9:16",
+            target_seconds=float(job.args.get("target_seconds") or 30.0),
+            style=job.args.get("style"),
+            theme=job.args.get("theme") or None,
+            work_dir=job.work_dir,
+            dry_run=bool(job.args.get("dry_run")),
+            vo_ref=Path(job.args["vo_ref"]) if job.args.get("vo_ref") else None,
+            tts_url=job.args.get("tts_url"),
+            llm_url=job.args.get("llm_url"),
+            cancel_event=job.cancel,
+            **_motion_kw,
+        )
+    else:
+        return pipeline.run(
+            job.input_path,
+            job.output,
+            **{k: v for k, v in job.args.items() if v is not None},
+            cancel_event=job.cancel,
+        )
 
-    A QA-rejected render leaves the file on disk and the manifest records
-    ``qa_disposition: no-ship``; the web job must label it a draft so the
-    preview endpoint serves it clearly marked — never as completed output.
-    Bounded: scans one job-directory level, newest manifest wins.
-    """
-    if job.work_dir is None:
-        return
-    jobs_root = job.work_dir / "jobs"
-    if not jobs_root.is_dir():
-        return
-    best: Path | None = None
-    best_mtime = -1.0
-    try:
-        candidates = sorted(jobs_root.iterdir())
-    except OSError:
-        return
-    for jd in candidates:
-        mf = jd / "manifest.json"
-        try:
-            if not mf.is_file():
-                continue
-            mt = mf.stat().st_mtime
-        except OSError:
-            continue
-        if mt > best_mtime:
-            best_mtime, best = mt, mf
-    if best is None:
-        return
-    try:
-        data = json.loads(best.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return
-    if not isinstance(data, dict):
-        return
-    with job.lock:
-        job.manifest = best
-        disp = data.get("qa_disposition")
-        if isinstance(disp, str) and disp:
-            job.qa_disposition = disp
-        # RF-06: a QA-rejected render leaves the MP4 on disk and the job
-        # failed — the web layer must still be able to PREVIEW it as a
-        # labelled draft (never as completed output). Adopt the manifest's
-        # output path only for the no-ship disposition.
-        if disp == jobs.QA_NO_SHIP and job.output is None:
-            out_val = data.get("output")
-            if isinstance(out_val, str) and out_val:
-                out_path = Path(out_val)
-                # RF-18 containment: the manifest is untrusted input — adopt
-                # the output only when it resolves inside this job's work
-                # directory, so a doctored manifest cannot point the preview
-                # endpoint at an arbitrary file.
-                if job.work_dir is not None:
-                    try:
-                        contained = job.work_dir.resolve() in out_path.resolve().parents
-                    except OSError:
-                        contained = False
-                    if not contained:
-                        out_path = None
-                if out_path is not None and out_path.is_file():
-                    job.output = out_path
+
+def _result_artifacts(job: WebJob, result: PipelineResult) -> Artifacts:
+    if not isinstance(result, tuple):  # render only
+        return Artifacts(Path(result), job.edl, job.manifest, job.qa_disposition)
+    _, record = result
+    return Artifacts(
+        output=Path(record.output) if getattr(record, "output", None) else job.output,
+        edl=Path(record.edl) if record.edl else None,
+        manifest=Path(record.manifest_path) if getattr(record, "manifest_path", None) else None,
+        qa_disposition=getattr(record, "qa_disposition", None),
+    )
 
 
 def _worker(job: WebJob, registry: JobRegistry) -> None:
-    _tls.job = job
-    try:
-        with job.lock:
-            if job.status == "queued":
-                job.status = "running"
-            # A cancel that arrived while the job sat in the queue must not be
-            # forgotten just because the work had not started yet.
-            cancelled_early = job.cancel.is_set()
-        if cancelled_early:
-            _settle(job, "cancelled", stage="cancelled")
-            return
-        try:
-            if job.args.get("kind") == "motion":
-                # Motion jobs have no source media: the input is a prompt or
-                # pasted narration, and the pipeline builds composition + voice.
-                _motion_kw = {}
-                if job.args.get("script_text"):
-                    _motion_kw["script_text"] = job.args["script_text"]
-                if job.args.get("voice_backend"):
-                    _motion_kw["voice_backend"] = job.args["voice_backend"]
-                if job.args.get("ref_text"):
-                    _motion_kw["ref_text"] = job.args["ref_text"]
-                if job.args.get("instructions"):
-                    _motion_kw["instructions"] = job.args["instructions"]
-                result = pipeline.run_motion(
-                    job.args["prompt"],
-                    job.output,
-                    aspect=job.args.get("aspect") or "9:16",
-                    target_seconds=float(job.args.get("target_seconds") or 30.0),
-                    style=job.args.get("style"),
-                    theme=job.args.get("theme") or None,
-                    work_dir=job.work_dir,
-                    dry_run=bool(job.args.get("dry_run")),
-                    vo_ref=Path(job.args["vo_ref"]) if job.args.get("vo_ref") else None,
-                    tts_url=job.args.get("tts_url"),
-                    llm_url=job.args.get("llm_url"),
-                    cancel_event=job.cancel,
-                    **_motion_kw,
-                )
-            else:
-                result = pipeline.run(
-                    job.input_path,
-                    job.output,
-                    **{k: v for k, v in job.args.items() if v is not None},
-                    cancel_event=job.cancel,
-                )
-        except Cancelled:
-            _settle(job, "cancelled", stage="cancelled")
-            _adopt_from_manifest(job)
-            return
-        except PipelineError as exc:
-            _settle(job, "failed", error=str(exc))
-            _adopt_from_manifest(job)
-            return
-        except Exception as exc:  # noqa: BLE001
-            _settle(job, "failed", error=f"{type(exc).__name__}: {exc}")
-            _adopt_from_manifest(job)
-            return
-        if isinstance(result, tuple):  # (Edl, Job)
-            _edl_obj, pj = result
-            with job.lock:
-                job.edl = Path(pj.edl) if pj.edl else None
-                job.manifest = (
-                    Path(pj.manifest_path) if getattr(pj, "manifest_path", None) else None
-                )
-                if getattr(pj, "output", None):
-                    job.output = Path(pj.output)
-                job.qa_disposition = getattr(pj, "qa_disposition", None)
-        else:  # render-only path returned a Path
-            with job.lock:
-                job.output = Path(result)
-        _settle(job, "completed", stage="done", progress=1.0)
-    finally:
-        # The pool threads are long-lived: without this, `_tls.job` kept every
-        # finished job and its log alive for the life of the process.
-        _tls.job = None
-        with registry.lock:
-            job.busy = False
-            registry.prune()
+    run_attempt(
+        job, registry,
+        operation=lambda: _run_new(job),
+        adapt_result=_result_artifacts,
+        adopt_on_cancel=True,
+    )
 
 
 def _worker_resume(job: WebJob, registry: JobRegistry, job_dir: Path) -> None:
-    """Re-run an explicitly resumed job from its existing job directory (RF-06).
-
-    The pipeline reuses valid upstream stages through the engine cache; only
-    missing/invalidated stages recompute. Never automatic — only the
-    /resume endpoint (or the CLI ``resume`` command) reaches this.
-    """
-    _tls.job = job
-    try:
-        with job.lock:
-            if job.status == "queued":
-                job.status = "running"
-            cancelled_early = job.cancel.is_set()
-        if cancelled_early:
-            _settle(job, "cancelled", stage="cancelled")
-            return
-        try:
-            result = pipeline.resume_job(job_dir, cancel_event=job.cancel)
-        except Cancelled:
-            _settle(job, "cancelled", stage="cancelled")
-            return
-        except PipelineError as exc:
-            _settle(job, "failed", error=str(exc))
-            _adopt_from_manifest(job)
-            return
-        except Exception as exc:  # noqa: BLE001
-            _settle(job, "failed", error=f"{type(exc).__name__}: {exc}")
-            _adopt_from_manifest(job)
-            return
-        if isinstance(result, tuple):  # (Edl, Job)
-            _edl_obj, pj = result
-            with job.lock:
-                job.edl = Path(pj.edl) if pj.edl else None
-                job.manifest = (
-                    Path(pj.manifest_path) if getattr(pj, "manifest_path", None) else None
-                )
-                if getattr(pj, "output", None):
-                    job.output = Path(pj.output)
-                job.qa_disposition = getattr(pj, "qa_disposition", None)
-        else:
-            with job.lock:
-                job.output = Path(result)
-        _settle(job, "completed", stage="done", progress=1.0)
-    finally:
-        _tls.job = None
-        with registry.lock:
-            job.busy = False
-            registry.prune()
-
-
-def _settle(
-    job: WebJob,
-    status: str,
-    *,
-    stage: str | None = None,
-    error: str | None = None,
-    progress: float | None = None,
-) -> None:
-    with job.lock:
-        job.status = status
-        # Freeze the clock exactly once: a cancelled/failed job that is
-        # re-settled must keep its original duration.
-        if job.finished is None and status in ("completed", "failed", "cancelled"):
-            job.finished = time.monotonic()
-        if stage is not None:
-            job.stage = stage
-        if error is not None:
-            job.error = error
-        if progress is not None:
-            job.progress = progress
+    # An explicit resume already owns a manifest; cancellation must keep it.
+    run_attempt(
+        job, registry,
+        operation=lambda: pipeline.resume_job(job_dir, cancel_event=job.cancel),
+        adapt_result=_result_artifacts,
+        adopt_on_cancel=False,
+    )
 
 
 def _user_data_dir() -> Path:
@@ -964,7 +863,7 @@ def create_app(
                 "crf": int(float(crf)) if crf is not None else None,
                 # Optional feature gates the GUI exposes as switches. Unset
                 # means "whatever the environment says", which is why they are
-                # dropped by the `v is not None` filter in _worker.
+                # dropped by the `v is not None` filter in _run_new.
                 "subtitle_engine": subtitle_engine or None,
                 "asr_backend": asr_backend or None,
                 "asr_quality": asr_quality or None,
@@ -1183,8 +1082,7 @@ def create_app(
             job.progress = 0.0
             job.started = time.monotonic()
             job.cancel = threading.Event()
-            job.busy = True
-        registry.executor.submit(_worker_resume, job, registry, job_dir)
+        registry.enqueue(job, resume_dir=job_dir)
         return {"id": job_id, "status": "queued", "job_dir": str(job_dir)}
 
     @app.get("/edl/{job_id}")

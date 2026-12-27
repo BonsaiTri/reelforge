@@ -30,6 +30,9 @@ def _artifact(data: dict, key: str, workspace: Path,
               artifacts: dict | None = None) -> Path | None:
     """Return resolved artifact path within workspace if file exists."""
     val = data.get(key)
+    if key == 'output' and data.get('qa_disposition') == 'no-ship' and artifacts and 'rejected' in artifacts:
+        # A failed replacement has its own draft. Never serve the old master in its place.
+        val = artifacts['rejected']
     if not isinstance(val, str) or not val:
         return None
     try:
