@@ -12,6 +12,7 @@ from ..engine.ffmpeg import ffmpeg, ffprobe
 from ..engine.qa import FAIL, run_qa
 from ..engine.scheduler import get_scheduler
 from . import Project, digest, load, save
+from .events import Progress
 from .mixer import clock as clock
 from .mixer import mix
 from .motion import render_shots
@@ -148,16 +149,16 @@ def export(root: Path, project: Project, *, log=print, speaker=None, preview=Fal
     name = "preview" if preview else "film"
     qa_path = root / ("preview-qa.json" if preview else "qa.json")
     if remix:
-        log("Audio-only: verifying cached narration and locked shots")
+        log(Progress("Audio", "Audio-only: verifying cached narration and locked shots"))
         cuts, clips = locked(root, project)
     else:
         cuts = timeline(root, project, speaker, log)
         clips = render_shots(root, project, cuts, log)
-    log("Mixing and mastering")
+    log(Progress("Audio", "Mixing and mastering"))
     audio = mix(root, project, cuts, log)
     frames = sum(c["frames"] for c in cuts)
     path = assemble(root, project, clips, frames)
-    log("Checking final decode, stream spec, sync and loudness")
+    log(Progress("Validation", "Checking final decode, stream spec, sync and loudness"))
     cues = [
         SimpleNamespace(
             text=w["text"],
@@ -182,7 +183,7 @@ def export(root: Path, project: Project, *, log=print, speaker=None, preview=Fal
     failures = [check for check in qa.checks if check.status == FAIL]
     retry = None
     if len(failures) == 1 and failures[0].name == "true_peak":
-        log("AAC peak exceeded target; retrying from PCM with extra limiter headroom")
+        log(Progress("Validation", "AAC peak exceeded target; retrying from PCM with extra limiter headroom"))
         retry = failures[0].detail
         path = assemble(root, project, clips, frames, protect_peaks=True)
         qa = run_qa(path, **options)
@@ -192,7 +193,8 @@ def export(root: Path, project: Project, *, log=print, speaker=None, preview=Fal
     report["audio_edit"] = {k: audio[k] for k in ("stems", "decisions", "master_gain")}
     report["audio_edit"]["review"] = audio.get("review")
     if shift or voice.end_trim:
-        log("Voice timing edited: captions and animation remain locked to the original speech")
+        message = "Voice timing edited: captions and animation remain locked to the original speech"
+        log(Progress("Validation", message))
         report["audio_edit"]["voice_shift"] = shift
     report["timing"] = dict(
         target=project.brief.seconds,
@@ -228,5 +230,5 @@ def export(root: Path, project: Project, *, log=print, speaker=None, preview=Fal
     save(root / ("preview-release.json" if preview else "release.json"), report)
     if not preview:
         save(root / "picture.json", dict(picture=report["picture"], release=report["sha"], cuts=cuts))
-    log(qa.summary())
+    log(Progress("Validation", qa.summary()))
     return out

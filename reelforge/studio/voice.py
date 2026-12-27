@@ -21,6 +21,7 @@ from ..engine.network import open_restricted_service
 from ..engine.scheduler import get_scheduler
 from ..engine.tts import LocalMingTTS, TtsError
 from . import Project, digest, load, save
+from .events import Progress
 
 RATE = 48000
 
@@ -183,13 +184,14 @@ def timeline(root: Path, project: Project, speaker: Speaker | None = None, log=p
             if re.search(r"(?i)(?:^|\[|\()\s*(?:sfx|music|sound effects?|ambience|bgm|fx)\s*[:\]\-)]", line):
                 raise ValueError(f"Scene {i}: move audio cues out of narration and into the audio timeline")
     if not speaker and project.voice != "builtin":
-        log("Ming: preparing authorized voice reference locally")
+        log(Progress("Narration", "Ming: preparing authorized voice reference locally"))
     speaker = speaker or Ming(root.parent / "voices", project.voice)
     aligner = Wav2Vec2Aligner(device="cpu", local_only=True)
     fps = project.fps
     frames = 0
     cuts = []
     for i, scene in enumerate(project.scenes):
+        step = (i + 1, len(project.scenes))
         text = scene.pronunciation or scene.narration
         key = digest([speaker.identity, text, scene.take])
         folder = root / "voice" / key
@@ -197,11 +199,11 @@ def timeline(root: Path, project: Project, speaker: Speaker | None = None, log=p
         raw = folder / "source.wav"
         stamp = folder / "source.json"
         if not raw.exists() or not stamp.exists() or digest(raw) != load(stamp)["sha"]:
-            log(f"Ming: take {scene.take}, scene {i + 1}")
+            log(Progress("Narration", f"Ming: take {scene.take}, scene {i + 1}", step=step))
             speaker.speak(text, raw)
             save(stamp, {"sha": digest(raw)})
         else:
-            log(f"Ming: narration cache hit, scene {i + 1}")
+            log(Progress("Narration", f"Ming: narration cache hit, scene {i + 1}", step=step))
         clip = folder / digest([digest(raw), scene.rate, scene.narration, "align-1"])
         wav, meta = clip.with_suffix(".wav"), clip.with_suffix(".json")
         if not meta.exists() or not wav.exists() or load(meta)["sha"] != digest(wav):
@@ -232,7 +234,7 @@ def timeline(root: Path, project: Project, speaker: Speaker | None = None, log=p
             )
         )
         frames += length
-        log(f"Scene {i + 1}: {length} frames, {duration:.2f}s speech")
+        log(Progress("Narration", f"Scene {i + 1}: {length} frames, {duration:.2f}s speech", step=step))
     save(
         root / "timeline.json", dict(fps=fps, frames=frames, cuts=cuts, project=digest(project.model_dump()))
     )

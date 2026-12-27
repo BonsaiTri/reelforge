@@ -15,6 +15,7 @@ from ..engine.ffmpeg import ffprobe
 from ..engine.motion import scaffold_project
 from ..engine.scheduler import get_scheduler
 from . import digest, load, save
+from .events import Progress
 
 
 def runtime():
@@ -267,6 +268,7 @@ def render_shots(root, project, cuts, log=print):
     gpu = None
     clips = []
     for i, cut in enumerate(cuts):
+        step = (i + 1, len(project.scenes))
         html = composition(project, i, cut)
         folder = (root / "shots" / digest([tool, html])).resolve()
         out, stamp = folder / "clip.mp4", folder / "verified.json"
@@ -277,9 +279,9 @@ def render_shots(root, project, cuts, log=print):
             and load(stamp).get("checked")
             and load(stamp)["sha"] == digest(out)
         ):
-            log(f"Scene {i + 1}: cache hit")
+            log(Progress("Rendering", f"Scene {i + 1}: cache hit", step=step))
         else:
-            log(f"Scene {i + 1}: HyperFrames")
+            log(Progress("Rendering", f"Scene {i + 1}: HyperFrames", step=step))
             scaffold_project(folder, html, "shot")
             (folder / "assets").mkdir(exist_ok=True)
             shutil.copyfile(gsap, folder / "assets/gsap.min.js")
@@ -311,7 +313,8 @@ def render_shots(root, project, cuts, log=print):
                 raise RuntimeError(f"Scene {i + 1}: failed HyperFrames preflight: {folder / 'check.json'}")
             for group in ("layout", "contrast", "craft"):
                 if report[group]["warningCount"]:
-                    log(f"Scene {i + 1}: {report[group]['warningCount']} {group} advisory findings")
+                    message = f"Scene {i + 1}: {report[group]['warningCount']} {group} advisory findings"
+                    log(Progress("Rendering", message, step=step))
             cmd = [
                 node,
                 str(cli),

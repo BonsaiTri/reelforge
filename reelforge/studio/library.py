@@ -14,6 +14,7 @@ from pydantic import Field
 
 from ..engine.ffmpeg import ffmpeg_bin, ffprobe_bin
 from . import Record, digest, load, save
+from .events import Progress
 
 EXTENSIONS = set(".wav .wave .mp3 .flac .ogg .oga .opus .m4a .aac .aif .aiff .wma .caf .mka .webm".split())
 # No nested playlists, network protocols or external media references.
@@ -226,7 +227,7 @@ def describe(items, log):
                         enriched=True,
                     )
         except RuntimeError:
-            log("Local description model unavailable. Kept measured tags.")
+            log(Progress("Audio", "Local description model unavailable. Kept measured tags."))
             break
 
 

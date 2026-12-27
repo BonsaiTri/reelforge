@@ -16,6 +16,7 @@ from ..engine import network
 from ..engine.context import context_from_entry, estimate_tokens
 from ..engine.llm import LLM, Provider, extract_json
 from . import Brief, Direction, Project, Scene, Script, digest, load, save
+from .events import Progress
 
 
 def endpoints():
@@ -147,11 +148,14 @@ class Directors:
                 except Exception as exc:
                     errors.append(f"{p.model}: {type(exc).__name__}")
             if attempt < self.retries:
+                step = (attempt + 2, self.retries + 1)
                 if self.progress:
-                    self.progress(f'Model retry backoff · next attempt {attempt + 2}/{self.retries + 1}')
+                    message = f"Model retry backoff · next attempt {step[0]}/{step[1]}"
+                    self.progress(Progress("Retry backoff", message, step=step))
                 time.sleep(0.3 * (attempt + 1))
                 if self.progress:
-                    self.progress(f'Model retry · attempt {attempt + 2}/{self.retries + 1}')
+                    message = f"Model retry · attempt {step[0]}/{step[1]}"
+                    self.progress(Progress("Planning", message, step=step))
         raise RuntimeError(
             f"{task}: " + (", ".join(errors) or "no responsive local provider; check servers.json")
         )
@@ -200,7 +204,8 @@ def long_script(cache, brief, team, log):
         if outline_path.exists():
             page = outline_type.model_validate(load(outline_path))
         else:
-            log(f"Outlining chapters {start + 1}–{start + size}/{sections}")
+            message = f"Outlining chapters {start + 1}–{start + size}/{sections}"
+            log(Progress("Planning", message, step=(start + size, sections)))
             page = team.ask(
                 "outline editor",
                 outline_type,
@@ -221,7 +226,8 @@ def long_script(cache, brief, team, log):
             continue
         words = round(target * (i + 1) / sections) - round(target * i / sections)
         shots = round(words / 16)
-        log(f"Writing chapter {i + 1}/{sections} · {words} words")
+        message = f"Writing chapter {i + 1}/{sections} · {words} words"
+        log(Progress("Planning", message, step=(i + 1, sections)))
         nearby = outline if sections <= page_size else outline[max(0, i - 4):i + 5]
         context = json.dumps(dict(brief=brief.model_dump(), outline=nearby, previous=lines[-2:]))
         rules = f"""Write ONLY chapter {i + 1} of {sections}: {focus}
@@ -270,12 +276,13 @@ def plan(root: Path, brief: Brief, *, timeout=120, retries=1, log=print):
     team = Directors(timeout, retries)
     team.progress = log
     save(root / "servers.json", [{**x, 'url': f'Provider {i}'} for i, x in enumerate(team.health, 1)])
-    log("Local models: " + ", ".join(x.model for x in team.nodes))
+    models = ", ".join(x.model for x in team.nodes)
+    log(Progress("Planning", "Local models: " + models, public_message="Model discovery finished"))
     path = cache / "script.json"
     if brief.script:
         script = Script(lines=brief.script)
     elif path.exists():
-        log('Script: cache hit')
+        log(Progress("Planning", "Script: cache hit"))
         script = Script.model_validate(load(path))
     elif brief.seconds > 180:
         script = long_script(cache, brief, team, log)
@@ -310,7 +317,7 @@ Brief: {brief.model_dump_json()}\nDraft: {script.model_dump_json()}""",
         )
         count = sum(len(line.split()) for line in script.lines)
         if count > target * 1.12:
-            log(f"Editing for pacing: {count} words for a {target}-word brief")
+            log(Progress("Planning", f"Editing for pacing: {count} words for a {target}-word brief"))
             shorter = team.ask(
                 "timing editor",
                 Script,
@@ -322,7 +329,7 @@ Spoken English only. No numerals or stage directions. {script.model_dump_json()}
                 script = shorter
     save(path, script)
     save(root / "script.json", script)
-    log(f"Script: {len(script.lines)} scenes")
+    log(Progress("Planning", f"Script: {len(script.lines)} scenes"))
 
     design_note = brief.design or "(match the theme)"
 
@@ -356,12 +363,13 @@ Don't contradict the evidence: {brief.notes}""",
         for shot in pool.map(direct, enumerate(script.lines)):
             shots.append(shot)
             if len(shots) % 10 == 0:
-                log(f"Storyboard: {len(shots)}/{len(script.lines)} scenes")
+                message = f"Storyboard: {len(shots)}/{len(script.lines)} scenes"
+                log(Progress("Planning", message, step=(len(shots), len(script.lines))))
     project = Project(
         brief=brief,
         scenes=[Scene(narration=line, **d.model_dump()) for line, d in zip(script.lines, shots, strict=True)],
     )
     save(root / "attempts.json", team.llm.attempt_log())
     save(root / "project.json", project)
-    log("Storyboard saved")
+    log(Progress("Planning", "Storyboard saved"))
     return project

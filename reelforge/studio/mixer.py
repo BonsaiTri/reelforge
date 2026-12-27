@@ -12,6 +12,7 @@ import numpy as np
 from ..engine.cache import _replace_retry
 from ..engine.ffmpeg import ffmpeg
 from . import digest, save
+from .events import Progress
 from .library import decode, resolve, scan
 from .motion import phrases
 from .sound import direct, event_time, review
@@ -196,7 +197,7 @@ def mix(root, p, cuts, log=print):
     root = root.resolve()
     sources, assets, errors = scan(root.parent, log=log)
     if errors:
-        log(f"Library: {len(errors)} unavailable or unreadable entries")
+        log(Progress("Audio", f"Library: {len(errors)} unavailable or unreadable entries"))
     clips, decisions, team = direct(root, p, cuts, assets, log)
     size = sum(c["frames"] for c in cuts) * RATE // p.fps
     edit = p.audio
@@ -211,7 +212,8 @@ def mix(root, p, cuts, log=print):
         settings=edit.model_dump(),
         gains=gains,
     )
-    log(f"Mix: {len(assets)} indexed, {len(clips)} local clips; no generated beds or effects")
+    message = f"Mix: {len(assets)} indexed, {len(clips)} local clips; no generated beds or effects"
+    log(Progress("Audio", message))
     master = np.zeros((size, 2), np.float32)
     bus = np.empty_like(master)
     with tempfile.TemporaryDirectory(dir=root) as work:

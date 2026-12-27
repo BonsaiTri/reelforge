@@ -8,6 +8,7 @@ import time
 from fastapi import HTTPException
 
 from ..studio import load, save
+from ..studio.events import Progress
 from .queue_api import ACTIVE, ID, hidden
 
 
@@ -35,30 +36,29 @@ def problem(exc, stage):
     )
 
 
-def event(s, text):
-    stage = s["stage"]
+def event(s, text: str) -> bool:
+    """Project progress onto the legacy status fields; never re-save a settled attempt."""
+    if s.get("state", "running") != "running":
+        return False
     units = None
-    if text.startswith("Local models:"):
-        text = "Model discovery finished"
-    if text.startswith('Model retry backoff'):
-        stage = 'Retry backoff'
-    elif text.startswith(("Model", "Script:", "Editing", "Writing", "Outlining", "Storyboard")):
-        stage = "Planning"
-    elif text.startswith("Ming:") or "s speech" in text:
-        stage = "Narration"
-    elif text.startswith("Scene "):
-        stage = "Rendering"
-    elif text.startswith(("Mix", "Audio", "Library")):
-        stage = "Audio"
-    elif text.startswith(("Checking", "AAC", "QA ")):
-        stage = "Validation"
-    count = re.search(r"(\d+)/(\d+)", text)
-    if count:
-        units = count.group()
-    elif s.get('scenes') and (scene := re.search(r'\b[Ss]cene (\d+)', text)):
-        units = f"Scene {scene[1]}/{s['scenes']}"
+    if isinstance(text, Progress):
+        stage = text.stage
+        if text.step is not None:
+            current, total = text.step
+            prefix = "Scene " if stage in ("Narration", "Rendering") else ""
+            units = f"{prefix}{current}/{total}"
+        message = text.public_message
+    else:
+        # Legacy callbacks may still supply a storyboard count or private provider names.
+        stage = s["stage"]
+        message = str(text)
+        if message.startswith("Local models:"):
+            message = "Model discovery finished"
+        elif count := re.fullmatch(r"Storyboard: (\d+/\d+) scenes", message):
+            units = count[1]
     s.update(stage=stage, units=units, updated=time.time())
-    s["log"] = [*s["log"][-39:], text[:240]]
+    s["log"] = [*s["log"][-39:], message[:240]]
+    return True
 
 
 class Records:

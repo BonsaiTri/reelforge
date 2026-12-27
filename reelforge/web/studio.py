@@ -107,6 +107,17 @@ class Studio(Records):
             if len(self.active) >= 20:
                 raise HTTPException(429, "Queue full")
             board = optional(path / "project.json")
+            if board and (path / 'project.review.json').is_file():
+                from ..review import Review
+
+                try:
+                    proposal = Review.open(path / 'project.json', studio=True)
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    raise HTTPException(409, 'Review unavailable. Check project.review.json.') from exc
+                for index, item in enumerate(proposal.data.items):
+                    if item.locked and (not job.project or index >= len(job.project.scenes)
+                                        or job.project.scenes[index] != item.value):
+                        raise HTTPException(409, 'A scene is locked. Reopen the project before editing.')
             if job.action in ("manual", "produce", "plan"):
                 if not job.brief:
                     raise HTTPException(422, "A brief is required")
@@ -122,7 +133,10 @@ class Studio(Records):
                         raise HTTPException(
                             409, "A master already exists for this brief — choose a new name for a new brief"
                         )
-                    (path / "project.json").unlink(missing_ok=True)
+                    if board and job.action != 'manual':
+                        # Keep the last editable version recoverable if planning fails.
+                        save(path / ('.board-' + digest(board) + '.json'), board)
+                        (path / 'project.json').unlink(missing_ok=True)
                 if job.action == "manual":
                     from ..studio.director import manual_board
 
@@ -203,24 +217,26 @@ class Studio(Records):
                     self.pending.task_done()
 
     def run(self, path, job, state):
+        from ..studio.events import Progress
+
         token = self.tokens[state["id"]]
 
         def log(message):
             with self.lock:
                 if token.is_set():
                     raise Stopped()
-                event(state, str(message))
-                save(path / "status.json", state)
+                if event(state, message):
+                    save(path / "status.json", state)
 
         try:
             with self.lock:
-                state.update(state="running", stage="Preflight")
-                log("Starting " + job.action)
+                state["state"] = "running"
+                log(Progress("Preflight", "Starting " + job.action))
             board = job.project
             if job.action in ("plan", "produce"):
                 from ..studio.director import plan
 
-                log("Model discovery and planning")
+                log(Progress("Planning", "Model discovery and planning"))
                 board = plan(path, job.brief, log=log)
                 board.voice = job.voice
                 save(path / "project.json", board)
@@ -229,7 +245,10 @@ class Studio(Records):
 
                 preview = job.action == "preview"
                 state["scenes"] = len(board.scenes)
-                log("Audio-only remix" if job.action == "remix" else "Ming: preparing narration")
+                if job.action == "remix":
+                    log(Progress("Audio", "Audio-only remix"))
+                else:
+                    log(Progress("Narration", "Ming: preparing narration"))
                 out = export(path, board, preview=preview, remix=job.action == "remix", log=log)
                 report = load(path / ("preview-release.json" if preview else "release.json"))
                 if (
@@ -259,8 +278,11 @@ class Studio(Records):
 
 
 def mount(app: FastAPI, root: Path):
+    from . import review
+
     studio = Studio(root / "studio", app.state.registry)
     app.state.studio = studio
+    review.mount(app)  # Register before the generic project asset route.
 
     @app.get("/studio/api")
     def dashboard():

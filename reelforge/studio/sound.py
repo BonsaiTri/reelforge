@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import Field
 
 from . import Placement, Record, digest, load, save
+from .events import Progress
 from .library import tokens
 
 
@@ -121,7 +122,7 @@ def direct(root, p, cuts, assets, log):
         record = load(path)
         selected = [Placement.model_validate(c) for c in record["clips"]]
         if all(assets.get(c.asset, {}).get("kind") == c.track and c.scene <= len(cuts) for c in selected):
-            log("Audio direction: cache hit")
+            log(Progress("Audio", "Audio direction: cache hit"))
             return manual + selected, record["decisions"], None
     selected, decisions = [], []
     team = None
@@ -149,7 +150,8 @@ def direct(root, p, cuts, assets, log):
                         decisions.append(dict(scene=index, track="sfx", skip="Left quiet in whole-film edit"))
             except RuntimeError:
                 failed = True
-                log("Whole-film spotting unavailable; applying spacing and density limits")
+                message = "Whole-film spotting unavailable; applying spacing and density limits"
+                log(Progress("Audio", message))
     for i, kind in [(-1, "music"), *((n, "sfx") for n in range(len(cuts)))]:
         if (i < 0 and not auto_music) or (
             i >= 0 and (not edit.auto_sfx or i + 1 in skip or fx_count >= limit)
@@ -193,7 +195,7 @@ def direct(root, p, cuts, assets, log):
                 )
                 query += " " + " ".join(search.terms)[:250]
             except RuntimeError:
-                log("Audio search expansion unavailable; ranking by storyboard terms")
+                log(Progress("Audio", "Audio search expansion unavailable; ranking by storyboard terms"))
         shortlist = rank(assets, kind, query, seconds, used)
         if not shortlist:
             continue
@@ -217,7 +219,7 @@ def direct(root, p, cuts, assets, log):
                 answer = team.ask("sound director", Choice, prompt, offset=(i + 1) % len(team.nodes))
             except RuntimeError:
                 failed = True
-                log(f"No validated {kind} direction; skipping")
+                log(Progress("Audio", f"No validated {kind} direction; skipping"))
                 continue
             if answer.asset not in opts:
                 decisions.append(
@@ -290,7 +292,8 @@ def direct(root, p, cuts, assets, log):
     if not failed and assets:
         save(path, dict(clips=[x.model_dump() for x in selected], decisions=decisions))
     if failed:
-        log("Local audio director unavailable or invalid response; no unverified IDs used")
+        message = "Local audio director unavailable or invalid response; no unverified IDs used"
+        log(Progress("Audio", message))
     return manual + selected, decisions, team
 
 
