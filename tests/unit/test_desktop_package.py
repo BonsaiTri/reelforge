@@ -528,12 +528,14 @@ def _ui_js() -> str:
 def test_ui_polls_one_job_at_a_time():
     """A stale in-flight poll must not clear the newly watched job's timer."""
     js = _ui_js()
-    assert "const timers = new Map()" in js
-    assert "if (id !== currentJob) return;" in js, "stale poll response overwrites the card"
-    assert "if (!res.ok)" in js, "a 404 (pruned job) would poll forever"
-    assert "for (const other of [...timers.keys()])" in js
-    # no leftover single-global interval
-    assert "clearInterval(timer)" not in js
+    poll = js.split('function watch(id, motion=false)', 1)[1].split('function paint(', 1)[0]
+    assert 'watches.set(view,watch)' in poll
+    assert 'if (watch !== watches.get(view)) return;' in poll.split('catch (e)')[1]
+    guard = 'if (watch !== watches.get(view) || id !== job.id) return;'
+    assert poll.index(guard) < poll.index('mPaint : paint'), 'stale response overwrites the card'
+    assert 'if (e.status!==404) setTimeout(update,' in poll, 'removed jobs must stop polling'
+    assert 'if (isLive(job)) setTimeout(update,' in poll
+    assert 'setInterval(' not in poll
 
 
 def test_ui_only_offers_a_video_when_one_exists():

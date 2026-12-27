@@ -353,13 +353,18 @@
       input,select,textarea { max-width:100%; }
       button:focus-visible, summary:focus-visible { outline:2px solid var(--teal); }
     }
+    #story-preview {background:linear-gradient(120deg,#0b2130,#13403e);border:1px solid #365563;border-radius:12px;padding:clamp(14px,3vw,36px);margin:14px 0;overflow-wrap:anywhere;color:#eefaf7}
+    #story-preview strong {display:block;font-size:clamp(20px,2.6vw,36px);line-height:1.18;margin:10px 0}
+    #story-preview small {color:#80ddc8;letter-spacing:.06em}
+    #scene-review {margin-block:16px;overflow-wrap:anywhere}
+    #projects {width:100%;margin-bottom:14px}
     </style>
     <div role="alert" id="notice"></div>
     <div class="workbench">
       <aside>
         <button id="new">＋ New project</button>
         <h2>Projects</h2>
-        <div id="projects"></div>
+        <select id="projects" aria-label="Open project"><option value="">New project</option></select>
         <details open>
           <summary>Production log</summary>
           <pre id="studio-log">No active project</pre>
@@ -493,6 +498,7 @@
           <video controls id="studio-player" preload="metadata" hidden></video>
           <div id="quality"></div>
           <div id="versions" class="row"></div>
+          <div id="story-preview" role="region" aria-label="Storyboard preview"></div>
           <div id="timeline"></div>
           <details id="mixPanel">
             <summary>Audio timeline &amp; mixer</summary>
@@ -523,9 +529,10 @@
         </section>
       </article>
       <aside>
-        <section id="editor" hidden>
+        <section id="editor" aria-label="Scene inspector" hidden>
           <h2 id="sceneTitle">Shot</h2>
           <div id="scene"></div>
+          <div id="scene-review"></div>
           <div class="row">
             <button id="left">← Earlier</button><button id="right">Later →</button
             ><button id="remove">Delete</button>
@@ -564,6 +571,13 @@
         waiting = "",
         loading = false;
       const url = () => api + "/p/" + encodeURIComponent(current);
+      let review = null, opening = 0, draftSaved = true;
+      const briefFields = ['name','topic','audience','seconds','notes','script','style','theme','design'];
+      RF.rememberFields($('brief'), 'brief', briefFields);
+      $('projects').onchange = () => {
+        if ($('projects').value) openProject($('projects').value);
+        else $('new').click();
+      };
       function el(tag, text, cls) {
         const e = document.createElement(tag);
         if (text !== undefined) e.textContent = text;
@@ -617,11 +631,9 @@
           voices = r.voices;
           if ([...$("narrator").options].map((o) => o.value).join() != voices.join())
             options($("narrator"), voices, $("narrator").value || "builtin");
-          $("projects").replaceChildren();
+          const choices = [new Option('New project','')];
           for (let [id, s] of Object.entries(r.projects)) {
-            const b = button(id, () => s.id && live(s.state) && !dirty ? follow(s.id) : openProject(id), id === current ? "selected" : "");
-            b.append(el("small", [s.action, s.state].filter(Boolean).join(" / ")));
-            $("projects").append(b);
+            choices.push(new Option([id,s.state].filter(Boolean).join(' · '),id));
             if (id === current) {
               showLog(s);
               if (waiting && waiting === s.id && !live(s.state)) {
@@ -631,7 +643,10 @@
               }
             }
           }
-          if (!$("projects").children.length) $("projects").textContent = "No projects yet.";
+          if (document.activeElement !== $('projects') || $('projects').options.length !== choices.length) {
+            $('projects').replaceChildren(...choices);
+            $('projects').value = current;
+          }
         } catch (e) {
           error(e);
         } finally {
@@ -645,14 +660,19 @@
         $("blank").hidden = $("guide").hidden = edit;
       }
       function unsaved() {
-        return dirty && !confirm("Discard unsaved edits?");
+        return dirty && !draftSaved && !confirm('Draft storage unavailable. Leave without saving?');
       }
       $("new").onclick = () => {
         if (unsaved()) return;
+        opening++;
+        RF.draft('current',null);
+        $('projects').value = '';
         current = waiting = "";
-        board = data = null;
+        board = data = review = null;
         dirty = false;
-        $("brief").reset();
+        $('brief').reset();
+        const saved = RF.draft('brief') || {};
+        for (const key of briefFields) if (Object.hasOwn(saved,key)) $(key).value=saved[key];
         $("player").pause();
         $("notice").textContent = "";
         $("log").textContent = "New project";
@@ -759,13 +779,29 @@
       async function openProject(id, force = false) {
         if (!force && unsaved()) return;
         try {
-          const r = await request(api + "/p/" + encodeURIComponent(id));
+          const version = ++opening;
+          const path = api + '/p/' + encodeURIComponent(id);
+          const r = await request(path);
+          let proposal = null, warning = '';
+          if (r.project && !live(r.status.state)) {
+            try { proposal = await RF.request(path+'/review'); }
+            catch (e) { warning = 'Review unavailable: ' + e.message; }
+          }
+          if (version !== opening) return;
           current = id;
+          $('projects').value=id;
+          RF.draft('current',id);
           data = r;
-          board = r.project;
-          dirty = false;
-          selected = 0;
-          $("notice").textContent = "";
+          review = proposal;
+          const saved = RF.draft('board:'+id);
+          const restore = !!saved && saved.revision === r.revision &&
+            (saved.structural || saved.review === proposal?.revision);
+          if (restore && saved.structural) review = null;
+          board = restore ? saved.board : structuredClone(proposal?.project || r.project);
+          dirty = restore && saved.dirty;
+          draftSaved = true;
+          selected = restore ? saved.selected : 0;
+          $('notice').textContent = saved && !restore ? 'The project changed. Showing the latest saved version.' : warning;
           $("player").pause();
           showLog(r.status);
           waiting = live(r.status.state) ? r.status.id : '';
@@ -779,7 +815,7 @@
           }
           $("projectId").textContent = id;
           $("title").textContent = board.brief.topic;
-          $("save").textContent = "Save edits";
+          $('save').textContent = dirty ? 'Save edits •' : 'Save edits';
           $("links").replaceChildren();
           for (let f of r.files) {
             const a = el("a", f);
@@ -813,8 +849,20 @@
           `${v.video} · ${v.verdict} · ${v.frames} frames${t ? " · " + t.actual.toFixed(2) + "s" : ""} · ${warnings} visual advisories` +
           (v.project !== data.revision ? " · different settings or earlier edit" : "");
       }
+      function rememberBoard() {
+        draftSaved = RF.draft('board:'+current,{revision:data.revision,review:review?.revision,
+          structural:!review && dirty,board,selected,dirty});
+      }
+      function previewScene() {
+        const s = board.scenes[selected];
+        if (!s) return;
+        $('story-preview').replaceChildren(el('small',`STORYBOARD · ${selected+1} / ${board.scenes.length} · ${s.graphic}`),
+          el('strong',s.title),el('p',s.narration));
+      }
       function changed() {
         dirty = true;
+        rememberBoard();
+        previewScene();
         $("save").textContent = "Save edits •";
         $("quality").textContent = "Edited · media and timing reflect the last render.";
       }
@@ -881,7 +929,9 @@
             fps = data.timeline?.fps;
           const jump = () => {
             selected = i;
+            rememberBoard();
             draw();
+            track.children[i].focus({preventScroll:true});
             if (c && !$("player").hidden) $("player").currentTime = c.start / fps;
           };
           let b = button(s.title, jump, i === selected ? "selected" : "");
@@ -891,6 +941,7 @@
           const line = el("div", undefined, "row"),
             e = el("textarea");
           e.value = s.narration;
+          e.disabled = !!review?.items[i]?.locked;
           e.maxLength = 250;
           e.setAttribute("aria-label", "Scene " + (i + 1) + " narration");
           e.oninput = () => {
@@ -916,11 +967,40 @@
         ])
           field(scene, board.scenes[selected], ...x);
         $("timeline").children[selected].scrollIntoView({ block: "nearest", inline: "nearest" });
-        $("remove").disabled = board.scenes.length === 1;
-        $("left").disabled = selected === 0;
-        $("right").disabled = selected === board.scenes.length - 1;
+        previewScene();
+        const item = review?.items[selected];
+        const locked = !!review?.items.some(x=>x.locked);
+        $('remove').disabled = locked || board.scenes.length === 1;
+        $('left').disabled = locked || selected === 0;
+        $('right').disabled = locked || selected === board.scenes.length - 1;
+        for (const control of scene.querySelectorAll('input,select')) control.disabled = !!item?.locked;
+        $('scene-review').replaceChildren();
+        if (item) RF.reviewControls($('scene-review'),item,submitReview);
+      }
+      async function submitReview(action) {
+        const index=selected, original=review, target=board;
+        const changes=structuredClone(board.scenes[index]);
+        if (action==='regenerate' && !confirm('Replace the selected scene direction using your configured planner?')) return;
+        if (['lock','accept'].includes(action) && JSON.stringify(changes)!==JSON.stringify(review.items[index].value)) {
+          error('Update the proposal before accepting or locking this edited scene.'); return;
+        }
+        $('editor').inert=true;
+        try {
+          const result=await RF.updateReview(url()+'/review',original,index,action,changes);
+          if (original!==review || target!==board) return;
+          review=result;
+          if (action==='regenerate' || action==='edit') {
+            board.scenes[index]=structuredClone(result.items[index].value);
+            changed();
+          }
+          rememberBoard();
+          draw();
+          $('notice').textContent='Proposal updated. Save edits to apply to the project.';
+        } catch (e) { error(e); }
+        finally { $('editor').inert=false; }
       }
       function move(delta) {
+        review = null;
         const s = board.scenes;
         for (const c of board.audio.clips) {
           if (c.scene === selected + 1) c.scene += delta;
@@ -935,9 +1015,11 @@
       $("left").onclick = () => move(-1);
       $("right").onclick = () => move(1);
       $("remove").onclick = () => {
+        if (!confirm('Delete this scene from the storyboard?')) return;
         const attached = board.audio.clips.filter((c) => c.scene === selected + 1);
         if (attached.length && !confirm("Remove the manual audio clips attached to this scene as well?"))
           return;
+        review = null;
         board.audio.clips = board.audio.clips.filter((c) => c.scene !== selected + 1);
         for (const c of board.audio.clips) if (c.scene > selected + 1) c.scene--;
         mixer();
@@ -1199,9 +1281,11 @@
             $("notice").textContent = "";
             const r = await request(url(), { action, project: board, revision: data.revision });
             dirty = false;
+            RF.draft('board:'+current,null);
             if (r.revision) {
               data.revision = r.revision;
-              $("save").textContent = "Saved";
+              await openProject(current,true);
+              $('save').textContent = 'Saved';
             } else {
               follow(r.id);
             }
@@ -1210,7 +1294,7 @@
           }
         };
       window.onbeforeunload = (e) => {
-        if (dirty) {
+        if (dirty && !draftSaved) {
           e.preventDefault();
           e.returnValue = "";
         }
@@ -1236,6 +1320,7 @@
         }
         stopTracking();
         const version=generation;
+        opening++;
         current=waiting='';
         for(const k of ['board','editor','blank','guide','cancelProduction','editProduction']) $(k).hidden=true;
         for(const k of ['jobName','jobStage','jobTimes','jobLast','events','connection']) $(k).textContent='';
@@ -1266,6 +1351,8 @@
               $('editProduction').hidden=false;
               $('editProduction').textContent=j.status==='completed'?'Open project':'Review project & retry';
               $('editProduction').onclick=()=>openProject(j.name);
+              if(!j.release && j.status==='completed' && ['plan','manual'].includes(j.args.mode))
+                $('result').append(el('p','Plan only · open the project to review and render.'));
               if(j.release && j.status==='completed'){
                 const a=el('a','Download verified '+j.release.video), v=el('video');
                 a.download=j.release.video;
@@ -1289,6 +1376,8 @@
       window.addEventListener('hashchange',track);
       track();
       poll();
+      const lastProject=RF.draft('current');
+      if (lastProject && !location.hash.startsWith('#job=')) openProject(lastProject);
       setInterval(()=>{ if (!document.hidden && !$('view-studio').classList.contains('hidden')) poll(); }, 2200);
     });
     </script>

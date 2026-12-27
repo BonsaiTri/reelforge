@@ -520,16 +520,64 @@ nav .nlabel,nav .nav-badge:not(.hidden) {display:block;}
 .forge-grid .toggle input:checked ~ .switch {background:var(--emerald-25);}
 @media(max-width:940px){.forge-grid {grid-template-columns:minmax(0,1fr);} .forge-grid .config-col {max-width:none;} .forge-grid .empty-card{display:none;}}
 footer .badge-local {font:12px system-ui;letter-spacing:0;text-transform:none;border:0;background:transparent;color:var(--dim);}
-body:not([data-view=forge]):not([data-view=motion]) .foot-job {display:none;}
+/* The job strip stays mounted while workspaces change. */
+:root {color-scheme:dark;--faint:#a2adbc;--line-2:#566170;}
+:focus-visible,.toggle input:focus-visible ~ .switch {outline:2px solid var(--bronze-light) !important;outline-offset:2px;}
+:where(input,select,textarea,button,summary,a) {scroll-margin-block:12px 78px;}
+::-webkit-scrollbar-thumb {background:var(--line-2);}
+header #emblem {padding:0;}
+nav .nav-btn {border-radius:7px;min-height:40px;}
+nav .active {font-weight:650;}
+.job-row,.jact,.dl-row {flex-wrap:wrap;}
+.jact {max-width:100%;}
+.jmeta {white-space:normal;overflow-wrap:anywhere;}
+.job-row .jstat {font-size:11px;}
+#view-jobs,#view-env,.forge-grid {overflow-wrap:anywhere;}
+.forge-grid .col {max-width:100%;}
+.forge-grid .card {min-width:0;}
+.forge-grid .seg button.on small {color:var(--bronze-light);}
+#toasts {max-width:min(380px,92vw);pointer-events:none;}
+footer {height:auto;min-height:46px;gap:10px;}
+footer [hidden] {display:none;}
+#foot-stage {font:600 13px var(--font-body);max-width:none;}
+#foot-open,#foot-action {flex:none;min-height:32px;}
+#foot-env {margin-left:auto;}
+#foot-bar {min-width:40px;flex:0 1 150px;}
+#foot-prog {background:var(--emerald);}
+footer:has(.foot-job:not([hidden])) .badge-local {display:none;}
+.media-state {font-size:13px;color:var(--bronze);margin-top:12px;}
+.media-state:empty {display:none;}
+.media-state.draft {color:#ffcb89;}
+@media(max-width:700px){
+  header {padding:8px 12px;}
+  footer {padding:6px 10px;}
+  footer:has(.foot-job:not([hidden])) #foot-env,#foot-bar {display:none;}
+  .job-row .jact {width:100%;}
+  .forge-grid .card:not(.adv) {padding:14px;}
+  .forge-grid .row2 {grid-template-columns:minmax(0,1fr);}
+  .forge-grid .forge-btn {position:static;}
+  .filepick,.src-chip {flex-wrap:wrap;}
+  .forge-grid .seg {grid-template-columns:repeat(2,minmax(0,1fr));}
+  .btn,button.pill,nav .nav-btn,.forge-grid .chip {min-height:44px;}
+  .forge-grid :is(input[type=text],input[type=number],textarea,select) {font-size:16px;}
+}
+.review-actions {display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+.evidence {overflow-wrap:anywhere;line-height:1.55;font-size:13px;margin-top:8px}
+.warnings {color:var(--amber)}
+#cuts {padding:16px;min-width:0}
+#cuts input {display:block;max-width:100%;margin:5px 0 10px}
+@media(prefers-reduced-motion: reduce){
+  *,*::before,*::after {animation:none!important;transition:none!important;scroll-behavior:auto!important;}
+}
 @media(max-width:850px){nav {padding:6px;} nav .nav-btn {padding:8px;} nav .nav-btn svg,header .pill:not(button),footer .badge-local {display:none;} header{padding:10px;}}
-@media(max-width:620px){.wordmark,#env-pill {display:none;} nav .nav-btn {font-size:12px;} .checks{grid-template-columns:1fr;} #shell>main>.view:not(#view-studio){padding:12px;} }
+@media(max-width:620px){.wordmark {font-size:18px;} #env-pill {display:none;} nav .nav-btn {font-size:12px;} .checks{grid-template-columns:1fr;} #shell>main>.view:not(#view-studio){padding:12px;} }
 </style>
 </head>
 <body>
 <header>
-  <div class="emblem" id="emblem" title="ReelForge Studio" role="button" tabindex="0">
+  <button class="emblem" id="emblem" aria-label="Open Motion Studio" type="button">
     <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>
-  </div>
+  </button>
   <h1 class="wordmark">ReelForge</h1>
   <span class="hspace"></span>
   <button class="pill" id="env-pill" type="button" title="Open Settings">
@@ -539,7 +587,7 @@ body:not([data-view=forge]):not([data-view=motion]) .foot-job {display:none;}
 </header>
 
 <div id="shell">
-<nav>
+<nav aria-label="Workspaces">
   <button class="nav-btn active" id="nav-studio" type="button">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="5" width="20" height="15" rx="3"/><path d="M10 10v5l4-2.5z"/></svg>
     <span class="nlabel">Motion Studio</span>
@@ -610,7 +658,8 @@ body:not([data-view=forge]):not([data-view=motion]) .foot-job {display:none;}
             <span class="elapsed" id="elapsed">0:00</span>
           </div>
           <div class="err-banner hidden" id="err-banner"></div>
-          <video id="player" class="hidden" controls preload="metadata"></video>
+          <p class="media-state" id="media-state" role="status"></p>
+          <video aria-label="Rendered video" id="player" class="hidden" controls preload="metadata"></video>
           <div class="dl-row hidden" id="dl-row">
             <a class="btn" id="dl-video" download>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
@@ -621,6 +670,15 @@ body:not([data-view=forge]):not([data-view=motion]) .foot-job {display:none;}
               EDL (JSON)
             </a>
           </div>
+          <section id="cuts" hidden aria-label="Cut inspector">
+            <h3>Review cuts</h3>
+            <div id="cut-list" class="review-actions"></div>
+            <label>Start (s)<input type="number" min="0" step="any" id="cut-start"></label>
+            <label>End (s)<input type="number" min="0" step="any" id="cut-end"></label>
+            <label>Reason<input id="cut-why" maxlength="500"></label>
+            <div id="cut-review"></div>
+            <a id="review-edl" class="btn sm" download>Download reviewed EDL</a>
+          </section>
           <div class="log" id="log" aria-live="polite"></div>
         </div>
 
@@ -731,7 +789,7 @@ body:not([data-view=forge]):not([data-view=motion]) .foot-job {display:none;}
         </div>
 
         <div class="card adv" id="adv">
-          <button class="adv-head" id="adv-head" type="button">
+          <button class="adv-head" id="adv-head" type="button" aria-expanded="false" aria-controls="adv-body">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="21" y1="4" x2="14" y2="4"/><line x1="10" y1="4" x2="3" y2="4"/><line x1="21" y1="12" x2="12" y2="12"/><line x1="8" y1="12" x2="3" y2="12"/><line x1="21" y1="20" x2="16" y2="20"/><line x1="12" y1="20" x2="3" y2="20"/><line x1="14" y1="2" x2="14" y2="6"/><line x1="8" y1="10" x2="8" y2="14"/><line x1="16" y1="18" x2="16" y2="22"/></svg>
             Advanced
             <span class="chev"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
@@ -786,7 +844,8 @@ body:not([data-view=forge]):not([data-view=motion]) .foot-job {display:none;}
           </div>
           <p class="muted" id="m-llm-status" style="margin-top:6px"></p>
           <div class="err-banner hidden" id="m-err-banner"></div>
-          <video id="m-player" class="hidden" controls preload="metadata"></video>
+          <p class="media-state" id="m-media-state" role="status"></p>
+          <video aria-label="Rendered video" id="m-player" class="hidden" controls preload="metadata"></video>
           <div class="dl-row hidden" id="m-dl-row">
             <a class="btn" id="m-dl-video" download>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
@@ -974,23 +1033,25 @@ body:not([data-view=forge]):not([data-view=motion]) .foot-job {display:none;}
 </div>
 
 <footer>
-  <div class="foot-job">
-    <span id="foot-stage">idle</span>
+  <div class="foot-job" hidden>
+    <button class="btn sm ghost" id="foot-open">Open job</button>
+    <span id="foot-stage" role="status"></span>
     <div id="foot-bar"><i id="foot-prog"></i></div>
     <span id="foot-pct">0%</span>
     <span id="foot-el">0:00</span>
+    <button class="btn sm ghost" id="foot-action" hidden></button>
   </div>
   <span id="foot-env" class="muted">checking environment…</span>
   <span class="badge-local">Local API; configured providers may receive text or reference audio.</span>
 </footer>
 
-<div id="toasts"></div>
+<div id="toasts" role="status"></div>
+<script src="/dashboard.js"></script>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-const timers = new Map();          // one polling timer per watched job
+const watches = new Map();         // one independent job card per editor
 let selected = null;               // the chosen source File
-let currentJob = null;             // job id owning the job card
 let doctorCache = null;
 let activeView = "studio";
 let submitting = false;
@@ -1106,16 +1167,22 @@ function buildAspects(aspects) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "chip" + (a === currentAspect ? " on" : "");
+    b.setAttribute('aria-pressed', b.classList.contains('on'));
     b.innerHTML = '<span class="glyph g-' + a.replace(":", "") + '"></span>' + esc(a);
     b.addEventListener("click", () => {
       currentAspect = a;
-      for (const c of box.children) c.classList.toggle("on", c === b);
+      for (const c of box.children) {
+        c.classList.toggle("on", c === b);
+        c.setAttribute('aria-pressed', c === b);
+      }
     });
     box.appendChild(b);
   }
 }
 function setMode(m) {
   mode = m;
+  $('seg-short').setAttribute('aria-pressed', m==='short');
+  $('seg-long').setAttribute('aria-pressed', m==='longform');
   $("seg-short").classList.toggle("on", m === "short");
   $("seg-long").classList.toggle("on", m === "longform");
   $("f-target").classList.toggle("hidden", m !== "short");
@@ -1128,10 +1195,20 @@ $("seg-long").addEventListener("click", () => setMode("longform"));
 $("adv-head").addEventListener("click", () => {
   const open = !$("adv-body").classList.toggle("hidden");
   $("adv").classList.toggle("open", open);
+  $("adv-head").setAttribute("aria-expanded", open);
 });
 
 /* file pick labels */
 function wireFilePick(inputId, nameId) {
+  const label = $(inputId).labels[0];
+  label.tabIndex = 0;
+  label.setAttribute('role','button');
+  label.onkeydown = event => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      $(inputId).click();
+    }
+  };
   $(inputId).addEventListener("change", () => {
     $(nameId).textContent = $(inputId).files[0] ? $(inputId).files[0].name : "";
   });
@@ -1258,57 +1335,97 @@ function paintStepper(j) {
 }
 
 /* ================= job polling ================= */
-function stopWatch(id) {
-  const t = timers.get(id);
-  if (t) { clearInterval(t); timers.delete(id); }
+const isLive = job => ['queued','running','cancelling'].includes(job.status);
+function mediaState(job) {
+  if (job.status !== 'completed') return '';
+  if (job.release) return `Verified media · QA: ${job.release.qa}`;
+  if (!job.has_video) return job.edl || job.args?.dry_run || job.args?.mode === 'plan'
+    ? 'Plan only · no video rendered' : 'Media unavailable';
+  if (job.qa_disposition === 'no-ship') return 'Draft only · QA failed · not for release';
+  if (job.qa_disposition === 'ship') return 'Verified media · QA passed';
+  return 'Rendered video · QA not verified';
+}
+function openJob(job) {
+  if (job.args?.kind === 'studio') location.hash='job='+job.id;
+  else watch(job.id, job.args?.kind === 'motion');
+}
+async function resumeJob(job) {
+  try {
+    await RF.request(`/jobs/${job.id}/resume`,{method:'POST'});
+    openJob(job);
+  } catch (e) { toast('err','Resume refused',e.message); }
+}
+function showActivity(j) {
+  const strip = document.querySelector('.foot-job');
+  strip.hidden = !j;
+  if (!j) return;
+  const status = [j.name || j.args?.mode, j.status, isLive(j) ? j.stage : mediaState(j), j.units]
+    .filter(Boolean).join(' · ');
+  if ($('foot-stage').textContent !== status) $('foot-stage').textContent = status;
+  $('foot-stage').title = status;
+  $('foot-el').textContent = fmtDur(j.elapsed);
+  const pct = Math.round(j.progress * 100) + '%';
+  $('foot-bar').hidden = $('foot-pct').hidden = !isLive(j) || !Number.isFinite(j.progress);
+  $('foot-prog').style.width = $('foot-pct').textContent = pct;
+  $('foot-open').onclick = () => openJob(j);
+  const action = $('foot-action');
+  const canCancel = ['running','queued'].includes(j.status);
+  const retryStudio = j.args?.kind==='studio' && !isLive(j) && j.status!=='completed';
+  action.hidden = !(canCancel || retryStudio || (j.resumable && j.manifest));
+  action.textContent = canCancel ? 'Cancel' : retryStudio ? 'Review & retry' : 'Resume';
+  action.onclick = () => canCancel ? cancelJob(j.id) : retryStudio ? openJob(j) : resumeJob(j);
 }
 function setBar(pct) {
-  $("prog").style.width = pct + "%";
-  $("pct").textContent = pct + "%";
-  $("foot-prog").style.width = pct + "%";
-  $("foot-pct").textContent = pct + "%";
+  $('prog').style.width = $('pct').textContent = pct + '%';
 }
-function setFootIdle() {
-  $("foot-stage").textContent = "idle";
-  $("foot-pct").textContent = "";
-  $("foot-el").textContent = "";
-}
-function watch(id) {
-  for (const other of [...timers.keys()]) if (other !== id) stopWatch(other);
-  currentJob = id;
-  setView("forge");
-  $("jobcard").classList.remove("hidden");
-  $("forge-empty").classList.add("hidden");
-  $("jobid").textContent = id;
-  const s = $("job-status"); s.textContent = "QUEUED"; s.className = "status-pill queued";
-  $("cancel").disabled = false;
-  const p = $("player"); p.pause(); p.removeAttribute("src"); p.classList.add("hidden");
-  $("dl-row").classList.add("hidden");
-  $("err-banner").classList.add("hidden"); $("err-banner").textContent = "";
-  $("log").textContent = "";
-  $("elapsed").textContent = "0:00";
-  setFootIdle();
-  setBar(0);
-  stopWatch(id);
-  timers.set(id, setInterval(() => poll(id), 900));
-  poll(id);
-}
-async function poll(id) {
-  let j;
-  try {
-    const res = await fetch("/jobs/" + id);
-    if (!res.ok) {
-      if (id === currentJob) {
-        stopWatch(id);
-        const s = $("job-status"); s.textContent = "GONE"; s.className = "status-pill cancelled";
-        toast("info", "Job gone", "The server no longer knows this job (it may have restarted).");
-      }
+function watch(id, motion=false) {
+  const prefix = motion ? 'm-' : '';
+  const field = key => $(prefix + key);
+  const view = motion ? 'motion' : 'forge';
+  setView(view);
+  const watch = {id};
+  watches.set(view,watch);
+  if (!motion) $('cuts').hidden = true;
+  RF.draft('job',id);
+  field('jobcard').classList.remove('hidden');
+  $(motion ? 'm-empty' : 'forge-empty').classList.add('hidden');
+  field('jobid').textContent = id;
+  const status = field('job-status');
+  status.textContent = 'CONNECTING';
+  status.className = 'status-pill queued';
+  field('cancel').disabled = true;
+  const player = field('player');
+  player.pause();
+  player.removeAttribute('src');
+  player.classList.add('hidden');
+  field('dl-row').classList.add('hidden');
+  field('err-banner').classList.add('hidden');
+  field('log').textContent = field('media-state').textContent = '';
+  field('elapsed').textContent = '0:00';
+  field('prog').style.width = field('pct').textContent = '0%';
+  if (motion) $('m-llm-status').textContent = '';
+  // Never overlap polls or apply a delayed response to a newly opened card.
+  async function update() {
+    if (watch !== watches.get(view)) return;
+    let job;
+    try { job = await RF.request('/jobs/'+id); }
+    catch (e) {
+      if (watch !== watches.get(view)) return;
+      status.textContent = e.status===404 ? 'JOB REMOVED' : 'RECONNECTING…';
+      if (e.status!==404) setTimeout(update,2000);
       return;
     }
-    j = await res.json();
-  } catch { return; }
-  if (id !== currentJob) return;
-  paint(id, j);
+    if (watch !== watches.get(view) || id !== job.id) return;
+    if (RF.draft('job')===id) showActivity(job);
+    field('media-state').textContent = mediaState(job);
+    field('media-state').classList.toggle('draft',job.qa_disposition==='no-ship');
+    (motion ? mPaint : paint)(id,job);
+    if (!motion && job.status === 'completed' && job.edl) {
+      RF.inspectCuts(id, () => watch === watches.get(view), e => toast('err','Review unavailable',e.message));
+    }
+    if (isLive(job)) setTimeout(update,900);
+  }
+  update();
 }
 function paint(id, j) {
   const s = $("job-status");
@@ -1317,8 +1434,6 @@ function paint(id, j) {
   $("cancel").disabled = !["queued", "running"].includes(j.status);
   const pct = Math.round((j.progress || 0) * 100);
   setBar(pct);
-  $("foot-stage").textContent = j.stage || j.status;
-  $("foot-el").textContent = fmtDur(j.elapsed);
   $("elapsed").textContent = fmtDur(j.elapsed);
   paintStepper(j);
 
@@ -1340,9 +1455,7 @@ function paint(id, j) {
   if (atBottom) log.scrollTop = log.scrollHeight;
 
   if (j.status === "completed") {
-    stopWatch(id);
     setBar(100);
-    $("foot-stage").textContent = "done";
     $("dl-edl").href = "/edl/" + id;
     $("dl-edl").classList.toggle("hidden", !j.edl);
     if (j.has_video) {
@@ -1356,12 +1469,9 @@ function paint(id, j) {
     }
     $("dl-row").classList.remove("hidden");
     const dry = j.args && j.args.dry_run;
-    toast("ok", dry ? "Plan ready (dry run)" : "Reel forged",
-      j.has_video ? "Preview and downloads are ready." : "EDL written — no render was requested.");
+    toast(j.qa_disposition==='no-ship' ? 'info' : 'ok', dry ? 'Plan ready' : 'Job complete', mediaState(j));
     refreshJobs();
   } else if (j.status === "failed" || j.status === "cancelled" || j.status === "interrupted") {
-    stopWatch(id);
-    $("foot-stage").textContent = j.status;
     const b = $("err-banner");
     b.textContent = j.error || "Job " + j.status + ".";
     b.classList.remove("hidden");
@@ -1411,9 +1521,9 @@ $("go").addEventListener("click", async () => {
     setGoBusy(false);
   }
 });
-$("cancel").addEventListener("click", () => cancelJob(currentJob));
+$("cancel").addEventListener("click", () => cancelJob(watches.get('forge')?.id));
 async function cancelJob(id) {
-  if (!id) return;
+  if (!id || !confirm("Cancel this job at the next safe checkpoint?")) return;
   try {
     const res = await fetch("/jobs/" + id + "/cancel", { method: "POST" });
     if (!res.ok) {
@@ -1446,10 +1556,14 @@ function buildMotionAspects() {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "chip" + (a === motionAspect ? " on" : "");
+    b.setAttribute('aria-pressed', b.classList.contains('on'));
     b.innerHTML = '<span class="glyph g-' + a.replace(":", "") + '"></span>' + esc(a);
     b.addEventListener("click", () => {
       motionAspect = a;
-      for (const c of box.children) c.classList.toggle("on", c === b);
+      for (const c of box.children) {
+        c.classList.toggle("on", c === b);
+        c.setAttribute('aria-pressed', c === b);
+      }
     });
     box.appendChild(b);
   }
@@ -1484,43 +1598,6 @@ function mPaintStepper(j) {
     else if (allSkipped) el.classList.add("skip");
   }
 }
-function mWatch(id) {
-  for (const other of [...timers.keys()]) if (other !== id) stopWatch(other);
-  currentJob = id;
-  setView("motion");
-  $("m-jobcard").classList.remove("hidden");
-  $("m-empty").classList.add("hidden");
-  $("m-jobid").textContent = id;
-  const s = $("m-job-status"); s.textContent = "QUEUED"; s.className = "status-pill queued";
-  $("m-cancel").disabled = false;
-  const p = $("m-player"); p.pause(); p.removeAttribute("src"); p.classList.add("hidden");
-  $("m-dl-row").classList.add("hidden");
-  $("m-err-banner").classList.add("hidden"); $("m-err-banner").textContent = "";
-  $("m-log").textContent = "";
-  $("m-elapsed").textContent = "0:00";
-  $("m-llm-status").textContent = "";
-  setFootIdle();
-  $("m-prog").style.width = "0%"; $("m-pct").textContent = "0%";
-  stopWatch(id);
-  timers.set(id, setInterval(() => mPoll(id), 900));
-  mPoll(id);
-}
-async function mPoll(id) {
-  let j;
-  try {
-    const res = await fetch("/jobs/" + id);
-    if (!res.ok) {
-      if (id === currentJob) {
-        stopWatch(id);
-        const s = $("m-job-status"); s.textContent = "GONE"; s.className = "status-pill cancelled";
-      }
-      return;
-    }
-    j = await res.json();
-  } catch { return; }
-  if (id !== currentJob) return;
-  mPaint(id, j);
-}
 function mPaint(id, j) {
   const s = $("m-job-status");
   s.textContent = j.status.toUpperCase();
@@ -1529,8 +1606,6 @@ function mPaint(id, j) {
   const pct = Math.round((j.progress || 0) * 100);
   $("m-prog").style.width = pct + "%";
   $("m-pct").textContent = pct + "%";
-  $("foot-stage").textContent = j.stage || j.status;
-  $("foot-el").textContent = fmtDur(j.elapsed);
   $("m-elapsed").textContent = fmtDur(j.elapsed);
   mPaintStepper(j);
   const llmStatus = $("m-llm-status");
@@ -1562,10 +1637,7 @@ function mPaint(id, j) {
   if (atBottom) log.scrollTop = log.scrollHeight;
 
   if (j.status === "completed") {
-    stopWatch(id);
     $("m-prog").style.width = "100%"; $("m-pct").textContent = "100%";
-    $("foot-stage").textContent = "done";
-    $("foot-pct").textContent = "100%";
     const dry = j.args && j.args.dry_run;
     if (j.has_video) {
       $("m-dl-video").classList.remove("hidden");
@@ -1577,12 +1649,9 @@ function mPaint(id, j) {
       $("m-dl-video").classList.add("hidden");
     }
     $("m-dl-row").classList.toggle("hidden", !!dry);
-    toast("ok", dry ? "Plan ready (dry run)" : "Motion ready",
-      j.has_video ? "Preview and download are ready." : "Script written — no render was requested.");
+    toast('info', dry ? 'Plan ready' : 'Motion complete', mediaState(j));
     refreshJobs();
   } else if (j.status === "failed" || j.status === "cancelled" || j.status === "interrupted") {
-    stopWatch(id);
-    $("foot-stage").textContent = j.status;
     const b = $("m-err-banner");
     b.textContent = j.error || "Job " + j.status + ".";
     b.classList.remove("hidden");
@@ -1600,6 +1669,7 @@ function motionUsesCloningControls() {
 }
 function setMotionInputMode(m) {
   motionInputMode = m;
+  RF.draft("motion-mode",m);
   $("m-seg-prompt").classList.toggle("on", m === "prompt");
   $("m-seg-script").classList.toggle("on", m === "script");
   $("m-seg-prompt").setAttribute("aria-pressed", m === "prompt" ? "true" : "false");
@@ -1670,7 +1740,7 @@ $("m-go").addEventListener("click", async () => {
     }
     const job = await res.json();
     toast("ok", "Job queued", isScript ? "Rendering your script…" : "Writing the script…");
-    mWatch(job.id);
+    watch(job.id,true);
   } catch (e) {
     toast("err", "Could not start job", e.message);
   } finally {
@@ -1679,7 +1749,7 @@ $("m-go").addEventListener("click", async () => {
     $("m-fb-label").textContent = "Generate motion";
   }
 });
-$("m-cancel").addEventListener("click", () => cancelJob(currentJob));
+$("m-cancel").addEventListener("click", () => cancelJob(watches.get('motion')?.id));
 $("m-adv-head").addEventListener("click", () => {
   const open = !$("m-adv-body").classList.toggle("hidden");
   $("m-adv").classList.toggle("open", open);
@@ -1726,10 +1796,20 @@ $('remove-selected').onclick=()=>removeHistory(checkedJobs());
 $('jobs-list').onchange=()=>{const n=checkedJobs().length; $('remove-selected').disabled=!n || n>100; $('remove-selected').textContent=`Delete selected (${n}/100)`;};
 async function refreshJobs() {
   const version=++jobsVersion;
-  let jobs = [];
-  try { ({ jobs } = await (await fetch("/jobs")).json()); } catch { return; }
+  let jobs;
+  try { ({ jobs } = await RF.request('/jobs')); }
+  catch {
+    if (version === jobsVersion && !document.querySelector('.foot-job').hidden)
+      $('foot-stage').textContent = 'Jobs disconnected · reconnecting…';
+    return;
+  }
   if (version !== jobsVersion) return;
-  const live=j=>['queued','running','cancelling'].includes(j.status);
+  const live = isLive;
+  const tracked = jobs.find(j=>j.id===RF.draft('job'));
+  const activeJob = jobs.find(live);
+  const current = tracked && live(tracked) ? tracked : activeJob || tracked;
+  if (current && !tracked) RF.draft('job',current.id);
+  showActivity(current);
   jobs.sort((a,b)=>Number(live(b))-Number(live(a)));
   const active = jobs.filter(live).length;
   const badge = $("nav-jobs-badge");
@@ -1738,26 +1818,30 @@ async function refreshJobs() {
   $("jobs-count").textContent = jobs.length ? jobs.length + " job" + (jobs.length > 1 ? "s" : "") : "";
   $("jobs-empty").classList.toggle("hidden", jobs.length > 0);
   const box = $("jobs-list");
+  if (activeView !== 'jobs') return;
+  const focus = box.contains(document.activeElement) ? document.activeElement : null;
+  const focusId = focus?.closest('.job-row')?.dataset.id;
   const selected = new Set(checkedJobs());
   box.innerHTML = active ? '<h3>Active & queued</h3>' : '';
   for (const [index,j] of jobs.entries()) {
     if (index===active) box.insertAdjacentHTML('beforeend','<h3>Finished history</h3>');
     const studio = j.args?.kind==='studio';
-    const open = ()=>studio ? (location.hash='job='+j.id) : j.args?.kind==='motion' ? mWatch(j.id) : watch(j.id);
     const cls = { completed: "ok", running: "run", queued: "q", failed: "fail", cancelled: "canc", interrupted: "canc" }[j.status] || "q";
     const row = document.createElement("div");
     row.className = "job-row";
+    row.dataset.id = j.id;
     row.innerHTML =
       (live(j) ? '' : `<input aria-label="Select ${esc(j.id)}" type="checkbox" style="width:auto" value="${esc(j.id)}" ${selected.has(j.id)?'checked':''}>`) +
       '<span class="jstat ' + cls + '">'  + esc(j.status).toUpperCase() + "</span>" +
       '<div class="jmeta"><span class="jid">' + esc(j.id) + "</span> · " +
       esc((j.name ? j.name+' · ' : '') + (j.args?.mode || '—')) + ' · ' + esc(j.stage || '') +
-      (j.elapsed ? " · " + fmtDur(j.elapsed) : "") + "</div>" +
+      (j.elapsed ? " · " + fmtDur(j.elapsed) : "") + (mediaState(j) ? " · " + esc(mediaState(j)) : "") + "</div>" +
       '<span class="jact">' +
       '<button class="btn sm ghost" data-act="open" type="button">Open</button>' +
       (live(j) ? '' : '<button class="btn sm ghost danger" data-act="delete">Delete</button>') +
       (j.resumable && j.manifest ? '<button class="btn sm ghost" data-act="resume">Resume</button>' : '') +
-      (j.status === "completed" && j.has_video ? '<a class="btn sm" href="/preview/' + esc(j.id) + '" download>Video</a>' : "") +
+      (j.status === "completed" && j.has_video ? '<a class="btn sm" href="/preview/' + esc(j.id) + '" download>' + (j.qa_disposition==='no-ship'?'Draft':'Video') + '</a>' : "") +
+      (studio && j.release ? '<a class="btn sm" href="/jobs/' + esc(j.id) + '/artifact" download>Export</a>' : '') +
       (j.status === "completed" && j.edl ? '<a class="btn sm" href="/edl/' + esc(j.id) + '" download>EDL</a>' : "") +
       ((j.status === "running" || j.status === "queued") ? '<button class="btn sm ghost danger" data-act="cancel" type="button">Cancel</button>' : "") +
       "</span>";
@@ -1766,10 +1850,15 @@ async function refreshJobs() {
       const act = e.target.closest('[data-act]')?.dataset.act;
       if (act==='cancel') cancelJob(j.id).then(refreshJobs);
       else if (act==='delete') removeHistory([j.id]);
-      else if (act==='resume') fetch(`/jobs/${j.id}/resume`,{method:'POST'}).then(async r=>r.ok?open():toast('err','Resume refused',(await r.json()).detail));
-      else open();
+      else if (act==='resume') resumeJob(j);
+      else openJob(j);
     });
     box.appendChild(row);
+    if (j.id === focusId) {
+      const target = [...row.querySelectorAll('button,input,a')].find(el =>
+        el.tagName === focus.tagName && el.dataset.act === focus.dataset.act && el.href === focus.href);
+      (target || row.querySelector('button')).focus({preventScroll:true});
+    }
   }
   if (active===jobs.length && active) box.insertAdjacentHTML('beforeend','<p>No finished jobs.</p>');
   box.onchange();
@@ -1781,14 +1870,16 @@ function route(){
 window.addEventListener('hashchange',route);
 if(location.pathname==='/studio') history.replaceState(null,'','/'+location.hash);
 route();
-setInterval(()=>{if(!$('view-jobs').classList.contains('hidden') && !document.hidden) refreshJobs()},3200);
+setInterval(()=>{if(!document.hidden && (activeView==='jobs' || !$('nav-jobs-badge').classList.contains('hidden') || RF.draft('job'))) refreshJobs()},3200);
 $("jobs-refresh").addEventListener("click", refreshJobs);
 
 /* ================= boot ================= */
 buildStepper();
 buildMotionAspects();
 buildMotionStyles();
-setMotionInputMode("prompt");
+RF.rememberFields($('view-motion'), 'motion-text', ['m-prompt','m-script_text','m-theme','m-target']);
+RF.rememberFields($('view-forge'), 'footage-text', ['note','target','retain']);
+setMotionInputMode(RF.draft('motion-mode') === 'script' ? 'script' : 'prompt');
 buildMStepper();
 loadOptions();
 loadDoctor();
@@ -1798,6 +1889,5 @@ fetch("/health")
   .then((d) => { $("ver").textContent = (d.app || "reelforge") + " · local"; })
   .catch(() => { $("ver").textContent = "offline"; });
 </script>
-<script src="/dashboard.js"></script>
 </body>
 </html>
