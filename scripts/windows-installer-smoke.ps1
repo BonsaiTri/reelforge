@@ -44,8 +44,8 @@ $startUninstall = Join-Path (Split-Path $startLink) 'Uninstall ReelForge.lnk'
 foreach ($p in @($app, $data, $registry, $startLink, $desktopLink, $startUninstall)) {
     Require (-not (Test-Path -LiteralPath $p)) "Profile is not clean: $p"
 }
-Require (-not (Get-Command ffprobe,ffmpeg,node,uv -ErrorAction SilentlyContinue)) 'Developer tools unexpectedly resolve on the smoke test PATH.'
-Pass 'clean profile, standard user, no external rendering tools on PATH'
+Require (-not (Get-Command git,ffprobe,ffmpeg,node,uv -ErrorAction SilentlyContinue)) 'Developer tools unexpectedly resolve on the smoke test PATH.'
+Pass 'clean profile, standard user, no Git or external rendering tools on PATH'
 
 function Check-Digest([string]$Path, [string]$Digest) {
     $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash
