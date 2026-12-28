@@ -63,6 +63,7 @@ class DiarizationReport:
     engine: str = DEFAULT_ENGINE
     reason: str = ""
     speakers: tuple[str, ...] = ()
+    runtime: str = ''
 
     @property
     def ok(self) -> bool:
@@ -79,6 +80,7 @@ class DiarizationReport:
             "reason": self.reason,
             "speakers": list(self.speakers),
             "turns": [t.as_dict() for t in self.turns],
+            **({'runtime': self.runtime} if self.runtime else {}),
         }
 
 
@@ -113,7 +115,7 @@ def normalise_turns(raw: Iterable) -> tuple[Turn, ...]:
     return tuple(merged)
 
 
-def speaker_at(turns: Sequence[Turn], start: float, end: float) -> str | None:
+def speaker_at(turns: Sequence[Turn], start: float, end: float, *, nearest_gap=True) -> str | None:
     """Speaker whose segment overlaps [start, end] the most, else the nearest."""
     if not turns:
         return None
@@ -124,12 +126,14 @@ def speaker_at(turns: Sequence[Turn], start: float, end: float) -> str | None:
             best = (overlap, turn.speaker)
     if best[0] > 0:
         return best[1]
+    if not nearest_gap:
+        return None
     mid = (start + end) / 2.0
     nearest = min(turns, key=lambda t: abs((t.start + t.end) / 2.0 - mid))
     return nearest.speaker
 
 
-def assign_speakers(words: Sequence[Word], turns: Sequence[Turn]) -> tuple[Word, ...]:
+def assign_speakers(words: Sequence[Word], turns: Sequence[Turn], *, nearest_gap=True) -> tuple[Word, ...]:
     """Attach a speaker per word, carrying `provenance` forward.
 
     Speaker identity rides on the word's `provenance` suffix so the frozen
@@ -140,7 +144,7 @@ def assign_speakers(words: Sequence[Word], turns: Sequence[Turn]) -> tuple[Word,
         return tuple(words)
     out: list[Word] = []
     for w in words:
-        spk = speaker_at(turns, w.start, w.end)
+        spk = speaker_at(turns, w.start, w.end, nearest_gap=nearest_gap)
         if spk is None:
             out.append(w)
         else:
@@ -172,7 +176,7 @@ def with_speakers(transcript: Transcript, report: DiarizationReport) -> Transcri
         return transcript
     return replace(
         transcript,
-        words=assign_speakers(transcript.words, report.turns),
+        words=assign_speakers(transcript.words, report.turns, nearest_gap=report.engine != 'sortformer'),
         alignment={**(transcript.alignment or {}), "diarization": report.as_dict()},
     )
 
@@ -183,6 +187,17 @@ def with_speakers(transcript: Transcript, report: DiarizationReport) -> Transcri
 def diarizer_available(engine: str = DEFAULT_ENGINE) -> tuple[bool, str]:
     if engine == "none":
         return False, "diarization disabled"
+    if engine == 'sortformer':
+        from ..model_store import status
+
+        model = status(engine)
+        if not model['runtime']:
+            return False, 'Sortformer requires the portable ONNX stack (Profile C)'
+        if not model['installed']:
+            return False, 'Install Sortformer via Settings or import a verified local snapshot'
+        return True, ''
+    if engine not in ('whisperx', 'pyannote'):
+        return False, f'Unknown diarization engine: {engine}'
     module = "whisperx" if engine == "whisperx" else "pyannote.audio"
     try:
         __import__(module.split(".")[0])
@@ -231,8 +246,15 @@ def diarize(
             reason=reason,
         )
 
+    runtime = ''
     try:
-        if engine == "whisperx":  # pragma: no cover - optional dependency
+        if engine == 'sortformer':
+            from .sortformer import infer
+
+            if min_speakers is not None or max_speakers is not None:
+                raise DiarizationError('Sortformer detects up to four speakers; count hints are unsupported')
+            rows, runtime = infer(audio)
+        elif engine == "whisperx":  # pragma: no cover - optional dependency
             import whisperx
 
             # DiarizationPipeline loads its own ASR internally - the old
@@ -287,7 +309,7 @@ def diarize(
     if not turns:
         return DiarizationReport(STATUS_FAILED, engine=engine, reason="diarizer returned no segments")
     speakers = tuple(sorted({t.speaker for t in turns if t.speaker}))
-    return DiarizationReport(STATUS_OK, turns, engine=engine, speakers=speakers)
+    return DiarizationReport(STATUS_OK, turns, engine=engine, speakers=speakers, runtime=runtime)
 
 
 def diarize_stage(
@@ -313,9 +335,14 @@ def diarize_stage(
             STATUS_NO_AUDIO, engine=engine, reason=f"audio not found: {audio_path}"
         ).as_dict()
 
+    cache_engine = engine
+    if engine == 'sortformer':
+        from .sortformer import identity
+
+        cache_engine = identity()
     d = cache.dir_for(
         "diarize",
-        {"src": cache.digest_file(audio_path), "engine": engine,
+        {"src": cache.digest_file(audio_path), "engine": cache_engine,
          "min": min_speakers, "max": max_speakers, "v": 1},
     )
     out = d / "diarization.json"
@@ -331,6 +358,7 @@ def diarize_stage(
                 engine=payload.get("engine", engine),
                 reason=payload.get("reason", ""),
                 speakers=tuple(payload.get("speakers") or ()),
+                runtime=payload.get('runtime', ''),
             )
         except (OSError, ValueError, TypeError):
             report = None  # a truncated write is a cache miss, not a crash
@@ -353,7 +381,4 @@ def diarize_stage(
 
     if not report.ok:
         return transcript, report.as_dict()
-    words = assign_speakers(transcript.words, report.turns)
-    return (replace(transcript, words=words,
-                    alignment={**(transcript.alignment or {}), "diarization": report.as_dict()}),
-            report.as_dict())
+    return with_speakers(transcript, report), report.as_dict()

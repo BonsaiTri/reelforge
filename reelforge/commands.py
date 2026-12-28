@@ -84,12 +84,12 @@ def _rel(p: Path) -> str:
         return str(p)
 
 
-def _tick(label: str):
+def _tick(label: str, *, diagnostics=False):
     t0 = time.perf_counter()
 
     def done(extra: str = "") -> None:
         dt = time.perf_counter() - t0
-        print(f"  {label:<22} {dt:6.2f}s  {extra}")
+        print(f"  {label:<22} {dt:6.2f}s  {extra}", file=sys.stderr if diagnostics else sys.stdout)
 
     return done
 
@@ -137,11 +137,11 @@ def cmd_transcribe(args) -> int:
     from .engine import transcribe as stt
 
     cache = Cache.default()
-    t = _tick("probe")
+    t = _tick("probe", diagnostics=args.json)
     media = probe.load(args.file, cache)
     t(_rel(media.path))
 
-    t = _tick("extract 16k audio")
+    t = _tick("extract 16k audio", diagnostics=args.json)
     audio = stt.extract_audio(media, cache)
     t(_rel(audio))
 
@@ -149,7 +149,8 @@ def cmd_transcribe(args) -> int:
     backend = stt.make_backend_for_quality(
         args.model, backend_name=settings.asr_backend, quality=settings.asr_quality
     )
-    t = _tick(f"asr {getattr(backend, 'name', args.model)} ({settings.asr_quality})")
+    label = f"asr {getattr(backend, 'name', args.model)} ({settings.asr_quality})"
+    t = _tick(label, diagnostics=args.json)
     align = settings.needs_fine_alignment()
     tr = stt.transcribe_stage(
         media=media,
@@ -162,16 +163,32 @@ def cmd_transcribe(args) -> int:
     )
     stt.purge_vram()
     t(f"{len(tr.words)} words, lang={tr.language}")
+    if settings.diarize:
+        from .engine.diarization import diarize_stage
+
+        tr, report = diarize_stage(tr, audio, cache=cache, engine=settings.diarization_engine)
+        print(f"Diarization: {report['engine']} · {report['status']} {report['reason']}", file=sys.stderr)
 
     if args.json:
         print(json.dumps(
             {"language": tr.language, "words": [
-                {"text": w.text, "start": round(w.start, 3), "end": round(w.end, 3)} for w in tr.words
+                {"text": w.text, "start": round(w.start, 3), "end": round(w.end, 3),
+                 **({'speaker': w.provenance.partition('@')[2] or None} if settings.diarize else {})}
+                for w in tr.words
             ]}, indent=1, ensure_ascii=False))
+    elif settings.diarize:
+        previous = None
+        for word in tr.words:
+            speaker = word.provenance.partition('@')[2] or 'Unassigned'
+            if speaker != previous:
+                print(f'\n[{word.start:.2f}] {speaker}:', end='')
+                previous = speaker
+            print(' ' + word.text, end='')
+        print()
     else:
         print()
         print(tr.text)
-    print(f"\ntranscript: {_rel(tr.path)}")
+    print(f"\ntranscript: {_rel(tr.path)}", file=sys.stderr if args.json else sys.stdout)
     return 0
 
 
@@ -232,6 +249,14 @@ def cmd_caption(args) -> int:
     )
     stt.purge_vram()
     t(f"{len(tr.words)} words")
+    if settings.diarize:
+        from .engine.diarization import diarize_stage
+
+        tr, report = diarize_stage(tr, audio, cache=cache, engine=settings.diarization_engine)
+        print(f"Diarization: {report['engine']} · {report['status']} {report['reason']}", file=sys.stderr)
+        if report['status'] == 'ok':
+            for turn in report['turns']:
+                print(f"  {turn['speaker']}  {turn['start']:.2f}–{turn['end']:.2f}s")
 
     play_res = (media.width, media.height)
     from .engine.captions import layout_for
@@ -1109,6 +1134,7 @@ def cmd_config(args) -> int:
         ALIGNMENT_PRECISIONS,
         ASR_BACKENDS,
         ASR_QUALITIES,
+        DIARIZATION_ENGINES,
         SUBTITLE_ENGINES,
         FeatureSettings,
         load_user_settings,
@@ -1116,13 +1142,12 @@ def cmd_config(args) -> int:
         user_settings_path,
     )
 
-    DIAR_ENGINES = ("whisperx", "pyannote", "none")
     SPEC = {
         "asr_backend": ("choice", ASR_BACKENDS),
         "asr_quality": ("choice", ASR_QUALITIES),
         "subtitle_engine": ("choice", SUBTITLE_ENGINES),
         "alignment_precision": ("choice", ALIGNMENT_PRECISIONS),
-        "diarization_engine": ("choice", DIAR_ENGINES),
+        "diarization_engine": ("choice", DIARIZATION_ENGINES),
         "clean_audio": ("bool", None),
         "diarize": ("bool", None),
         "auto_reframe": ("bool", None),

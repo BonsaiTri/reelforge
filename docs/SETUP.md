@@ -12,13 +12,30 @@ On macOS see [Finder setup](MAC_SETUP.md). On Windows and Linux, install [uv](ht
 
 - **A:** Dashboard, HyperFrames and Whisper Base. Start here on constrained systems.
 - **B:** A plus optional Parakeet INT8, Wav2Vec2, Ming, YOLO and DeepFilterNet. Large Python and model downloads. The isolated Ming environment is separate from the editor.
-- **C:** B plus Whisper Small, WhisperX and diarization code. Gated pyannote models need separate authorization and potentially `HF_TOKEN`. Planning still needs your own configured local server.
+- **C:** B plus Whisper Small, WhisperX, optional local Sortformer and diarization code. Gated pyannote models need separate authorization and potentially `HF_TOKEN`. Planning still needs your own configured local server.
 
 The locked Torch extras are skipped on Intel Macs. Windows ARM, Linux ARM and older macOS or glibc versions may lack binary wheels. A fresh B/C setup first creates and verifies a separate lightweight A environment. If an enhanced dependency fails, Start can still launch A. On upgrades setup retains your existing profile selection until the target verifies. Setup records a profile only after verification. Repair reuses the profile and shared cache. Never move virtual environments between computers.
 
+## Speaker diarization
+
+Enable **Diarize speakers** and select **Speaker engine → sortformer** under advanced settings. It works independently of the transcription choice, requires no token and runs offline. Labels are anonymous and local to each input, not voice identification. Turn reports allow overlapping speech; a word gets the speaker with most overlap, or no label in a gap. This does not add speaker names to the burned-in subtitle text. Existing WhisperX/pyannote choices remain available. For larger groups choose another engine: this model has four channels.
+
+Fresh C setup attempts the 492 MB download. Existing installations can use Settings → Managed model → Sortformer to inspect and verify it. Allow space for both hub and managed copies. Download requires external mode, or import the pinned file's parent directory offline. From the profile environment:
+
+```sh
+python -m reelforge.model_store import /path/to/snapshot --model sortformer
+python -m reelforge.model_store verify --model sortformer
+python -m reelforge.model_store benchmark sample.wav --model sortformer
+python -m reelforge transcribe conversation.mp4 --asr-backend parakeet --diarize --diarization-engine sortformer --json > words.json
+```
+
+Default `REELFORGE_SORTFORMER_PROVIDER=cpu`. Optional provider names are the same as Parakeet below, with the same `REELFORGE_CPU_FALLBACK` retry policy. The job report records the session provider and fallback, not each individual operator. Non-CPU runtimes need compatible drivers and ONNX builds. Test locally before relying on them. The CPU path uses the existing Profile B/C `onnx-asr` feature extractor and bounded speaker memory. No NeMo install or remote inference is required.
+
+[NVIDIA Streaming Sortformer v2.1](https://huggingface.co/nvidia/diar_streaming_sortformer_4spk-v2.1) · [community ONNX export and revision](https://huggingface.co/cgus/diar_streaming_sortformer_4spk-v2.1-onnx/tree/6418561696a11506e38eb0babd64d7d1081554d5). Licensed by NVIDIA Corporation under the [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/). Weights are not distributed in the wheel. Review the agreement, including license and Notice requirements, before redistribution.
+
 ## Parakeet and model management
 
-Use Settings → **Inspect models & hardware**. Provider presence is not proof of accelerated inference. Verify checks the five SHA-256 digests. The dashboard can explicitly download in external network mode only; it never uploads footage. Removing Parakeet leaves projects, shared Hugging Face downloads and Whisper intact. This first manager handles Parakeet only. Setup attempts its download on B/C; a missing snapshot does not switch the default or block Whisper.
+Use Settings → **Inspect models & hardware**. Provider presence is not proof of accelerated inference. Verify checks the five SHA-256 digests. The dashboard can explicitly download in external network mode only; it never uploads footage. Removing Parakeet leaves projects, shared Hugging Face downloads and Whisper intact. The manager handles Parakeet and Sortformer separately. Setup attempts its download on B/C; a missing snapshot does not switch the default or block Whisper.
 
 Run commands from the checkout with the installed Python, e.g. `.venv-reelforge/C/bin/python` or `.venv-reelforge\C\Scripts\python.exe` in place of `python`:
 

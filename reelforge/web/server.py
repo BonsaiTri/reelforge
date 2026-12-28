@@ -382,6 +382,7 @@ def _validate_form(
     vo_mode: str | None = None,
     llm_url: str | None = None,
     tts_url: str | None = None,
+    diarization_engine: str | None = None,
 ) -> None:
     if mode not in (None, "short", "longform"):
         raise HTTPException(400, f"mode must be short or longform, got {mode!r}")
@@ -411,7 +412,7 @@ def _validate_form(
     # Enum-typed fields: reject unknown values here with a 400 instead of
     # letting a bogus backend/engine/profile fail deep inside the pipeline.
     from ..cli import ASPECTS, PROFILES
-    from ..config import ASR_BACKENDS, ASR_QUALITIES, SUBTITLE_ENGINES
+    from ..config import ASR_BACKENDS, ASR_QUALITIES, DIARIZATION_ENGINES, SUBTITLE_ENGINES
     from ..engine.render import VO_MODES
 
     for name, value, allowed in (
@@ -419,6 +420,7 @@ def _validate_form(
         ("aspect", aspect, ASPECTS),
         ("subtitle_engine", subtitle_engine, SUBTITLE_ENGINES),
         ("asr_backend", asr_backend, ASR_BACKENDS),
+        ('diarization_engine', diarization_engine, DIARIZATION_ENGINES),
         ("asr_quality", asr_quality, ASR_QUALITIES),
         ("vo_mode", vo_mode, VO_MODES),
     ):
@@ -672,7 +674,13 @@ def create_app(
         backend rejects.
         """
         from ..cli import PROFILES
-        from ..config import ASR_BACKENDS, ASR_QUALITIES, SUBTITLE_ENGINES, FeatureSettings
+        from ..config import (
+            ASR_BACKENDS,
+            ASR_QUALITIES,
+            DIARIZATION_ENGINES,
+            SUBTITLE_ENGINES,
+            FeatureSettings,
+        )
         from ..engine.captions import PRESET_DIR
         from ..engine.render import VO_MODES
         from ..format import FORMATS
@@ -687,6 +695,8 @@ def create_app(
             "subtitle_engines": list(SUBTITLE_ENGINES),
             "asr_backends": list(ASR_BACKENDS),
             "default_asr_backend": settings.asr_backend,
+            'diarization_engines': list(DIARIZATION_ENGINES),
+            'default_diarization_engine': settings.diarization_engine,
             "asr_qualities": list(ASR_QUALITIES),
             "framings": sorted(FORMATS),
             "features": {
@@ -751,6 +761,7 @@ def create_app(
         auto_reframe: str | None = Form(None),
         clean_audio: str | None = Form(None),
         diarize: str | None = Form(None),
+        diarization_engine: str | None = Form(None),
         vo_script: UploadFile | None = Form(None),
         vo_ref: UploadFile | None = Form(None),
         vo_mode: str | None = Form(None),
@@ -763,7 +774,7 @@ def create_app(
             mode, target, retain, crf, preset,
             profile, aspect, subtitle_engine, asr_backend, asr_quality,
             no_captions, dry_run, auto_reframe, clean_audio, diarize,
-            vo_mode=vo_mode,
+            diarization_engine=diarization_engine, vo_mode=vo_mode,
             llm_url=llm_url,
             tts_url=tts_url,
         )
@@ -870,6 +881,7 @@ def create_app(
                 "auto_reframe": None if auto_reframe is None else auto_reframe in _TRUE,
                 "clean_audio": None if clean_audio is None else clean_audio in _TRUE,
                 "diarize": None if diarize is None else diarize in _TRUE,
+                'diarization_engine': diarization_engine or None,
                 # Voice over: script text + optional cloning reference, stored
                 # in the job dir. Endpoints default to env / tts.json / LLM
                 # settings; per-job overrides win when the GUI sends them.

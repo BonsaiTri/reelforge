@@ -212,7 +212,11 @@ def check_asr() -> list[Check]:
             )
     # diarize: whisperx is importable, but the pyannote speaker model is
     # GATED on the Hugging Face hub — without a token it can never run.
-    if _module("whisperx"):
+    from .model_store import status as model_status
+
+    if _module('onnx_asr') and _module('onnxruntime') and model_status('sortformer')['installed']:
+        out.append(Check('diarize', OK, 'Local Sortformer v2.1 files present; up to four speakers, no token'))
+    elif _module("whisperx"):
         if os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_TOKEN"):
             out.append(Check("diarize", OK, "whisperx + HF token (pyannote speaker-diarization-3.1)"))
         else:

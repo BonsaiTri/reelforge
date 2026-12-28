@@ -30,6 +30,8 @@ audit](docs/v2-audit.md) for behavior, measurements and unverified platforms.
 [Choose A, B or C on Windows, macOS or Linux](docs/SETUP.md). Windows and Linux
 source launchers are experimental pending native qualification. B and C add
 optional offline Parakeet INT8 transcription. Whisper remains the default.
+Profile C also offers [offline Sortformer speaker labeling](docs/SETUP.md#speaker-diarization)
+for up to four speakers, with no Hugging Face token required.
 
 ### Mac · one-click setup from a source checkout
 

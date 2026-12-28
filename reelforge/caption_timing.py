@@ -36,6 +36,11 @@ def request_fingerprint(
         from .engine.parakeet import Parakeet
 
         model = Parakeet().model_id
+    diarizer = settings.diarization_engine if speakers else None
+    if diarizer == 'sortformer':
+        from .engine.sortformer import identity
+
+        diarizer = identity()
     return hash_config({
         "model": model or DEFAULT_ASR_MODEL,
         "language": language,
@@ -43,7 +48,7 @@ def request_fingerprint(
         "quality": quality or settings.asr_quality,
         "fine_alignment": settings.needs_fine_alignment(),
         "clean_audio": settings.clean_audio if clean_audio is None else clean_audio,
-        "diarization": settings.diarization_engine if speakers else None,
+        "diarization": diarizer,
     })
 
 

@@ -801,6 +801,7 @@ footer:has(.foot-job:not([hidden])) .badge-local {display:none;}
             </div>
             <div class="row2">
               <div class="field"><label class="lbl" for="asr_backend">ASR backend</label><select id="asr_backend"></select></div>
+              <div class="field"><label class="lbl" for="diarization_engine">Speaker engine</label><select id="diarization_engine"></select><small>Enable Diarize speakers. Sortformer runs locally for up to four speakers.</small></div>
               <div class="field"><label class="lbl" for="asr_quality">ASR quality</label><select id="asr_quality"></select></div>
             </div>
             <div class="field"><label class="lbl" for="subtitle_engine">Subtitle engine</label><select id="subtitle_engine"></select></div>
@@ -1011,6 +1012,8 @@ footer:has(.foot-job:not([hidden])) .badge-local {display:none;}
     <div class="card" style="padding:18px;line-height:1.6">
       <h3>Local models · speech recognition</h3>
       <p>Whisper remains the default. Parakeet supports 25 European languages. Choose it under ASR backend for a new job.</p>
+      <label class="lbl" for="managed-model">Managed model</label>
+      <select id="managed-model"><option value="parakeet">Parakeet · transcription</option><option value="sortformer">Sortformer · speakers</option></select>
       <button type="button" class="btn sm ghost" id="model-check">Inspect models &amp; hardware</button>
       <p id="model-info" style="white-space:pre-line;overflow-wrap:anywhere"></p>
       <div id="model-controls" hidden>
@@ -1145,6 +1148,8 @@ async function loadOptions() {
     fillSelect($("profile"), o.profiles);
     $("profile").value = o.profiles[0] || "gaming";
     fillSelect($("asr_backend"), o.asr_backends);
+    fillSelect($('diarization_engine'), o.diarization_engines || ['whisperx','pyannote','sortformer']);
+    $('diarization_engine').value = o.default_diarization_engine || 'whisperx';
     if (o.default_asr_backend && o.asr_backends.includes(o.default_asr_backend)) {
       $("asr_backend").value = o.default_asr_backend;
     }
@@ -1507,7 +1512,7 @@ $("go").addEventListener("click", async () => {
   fd.append("file", selected);
   fd.append("mode", mode);
   fd.append("aspect", currentAspect);
-  for (const id of ["preset", "profile", "target", "retain", "note", "crf", "subtitle_engine", "asr_backend", "asr_quality", "llm_url", "tts_url"]) {
+  for (const id of ["preset", "profile", "target", "retain", "note", "crf", "subtitle_engine", "asr_backend", "asr_quality", "diarization_engine", "llm_url", "tts_url"]) {
     const v = $(id).value.trim();
     if (v) fd.append(id, v);
   }
@@ -1770,12 +1775,15 @@ wireFilePick("m-vo-ref_f", "m-vo-ref-name");
 
 /* ================= jobs list ================= */
 async function inspectModels() {
-  const {hardware:h,model:m,download,busy}=await RF.request('/api/models');
+  const {hardware:h,model,sortformer,download,busy}=await RF.request('/api/models');
+  const m=$('managed-model').value==='sortformer'?sortformer:model;
+  $('model-install').textContent=`Download · ${Math.round(m.bytes/1e6)} MB`;
   $('model-info').textContent=[
     `${h.system} ${h.architecture} · ${h.cores} logical cores${h.ram_gb?' · '+h.ram_gb+' GiB RAM':''} · ${h.free_gb} GiB free`,
     `ONNX providers (not benchmarked): ${h.providers.join(', ')||'none detected'}`,
     `${m.name} · ${m.installed?'files present':'not installed'} · ${m.runtime?'runtime detected':'install Profile B or C for the runtime'}`,
     `${m.repo} · ${m.revision.slice(0,10)}`,
+    m.id==='sortformer'?'NVIDIA Open Model License · local CPU · up to four speakers':'CC BY 4.0 · speech recognition',
     download?'':'Network downloads disabled. Use Setup or import from disk.'
   ].join('\n');
   $('model-controls').hidden=busy;
@@ -1783,16 +1791,20 @@ async function inspectModels() {
   $('model-install').disabled=!download||!m.runtime||m.installed;
 }
 $('model-check').onclick=()=>inspectModels().catch(e=>{$('model-message').textContent=e.message;});
+$('managed-model').onchange=()=>{$('model-message').textContent='';$('model-check').click();};
 for (const action of ['verify','install','remove']) {
   $('model-'+action).onclick=async()=>{
-    if (action==='remove'&&!confirm('Remove the managed Parakeet copy? Projects and the shared download cache will be kept.')) return;
+    const key=$('managed-model').value;
+    if (action==='remove'&&!confirm(`Remove the managed ${key} copy? Projects and the shared download cache will be kept.`)) return;
+    $('managed-model').disabled=true;
     const status=$('model-message');
     $('model-controls').hidden=true;
     status.textContent=action==='install'?'Downloading and verifying model files…':'Checking local files…';
     try {
-      await RF.command('/api/models/'+action,{},action==='install'?3600000:30000);
-      status.textContent=action==='remove'?'Local copy removed.':'All five model checksums match.';
+      await RF.command('/api/models/'+action+'?model='+encodeURIComponent(key),{},action==='install'?3600000:30000);
+      status.textContent=action==='remove'?'Local copy removed.':'All model checksums match.';
     } catch(e){status.textContent=e.message;}
+    finally {$('managed-model').disabled=false;}
     await inspectModels().catch(e=>{status.textContent=e.message;});
   };
 }

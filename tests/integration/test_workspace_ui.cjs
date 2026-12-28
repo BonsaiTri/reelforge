@@ -97,6 +97,9 @@ async function exercise(browser) {
   await page.click('#model-check');
   await page.waitForFunction(() => document.querySelector('#model-info').textContent.includes('Parakeet'));
   assert(await page.isVisible('#model-verify'));
+  await page.selectOption('#managed-model','sortformer');
+  await page.waitForFunction(() => document.querySelector('#model-info').textContent.includes('Sortformer'));
+  assert(await page.locator('#diarization_engine option[value="sortformer"]').count());
   for (const width of [1440,768,375,320]) {
     await page.setViewportSize({width,height:800});
     for (const mode of ['studio','motion','forge','jobs','env']) {

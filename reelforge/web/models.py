@@ -36,13 +36,16 @@ def mount(app):
 
     @app.get('/api/models')
     def inventory():
-        return dict(model=model_store.status(), hardware=hardware(app.state.work_root),
+        return dict(model=model_store.status(), sortformer=model_store.status('sortformer'),
+                    hardware=hardware(app.state.work_root),
                     download=network.current_mode() is network.NetworkMode.EXTERNAL,
                     busy=running.locked())
 
     @app.post('/api/models/{action}')
-    def manage(action: str, request: Request):
+    def manage(action: str, request: Request, model: str = 'parakeet'):
         authorize(request)
+        if model not in ('parakeet', 'sortformer'):
+            raise HTTPException(404, 'Unknown managed model')
         if action not in ('install', 'remove', 'verify'):
             raise HTTPException(404, 'Unknown model action')
         if action == 'install' and network.current_mode() is not network.NetworkMode.EXTERNAL:
@@ -58,12 +61,12 @@ def mount(app):
                     if app.state.studio.tokens or any(j.busy or j.status in ACTIVE
                                                       for j in registry.jobs.values()):
                         raise HTTPException(409, 'Wait for jobs to finish before removing a model')
-                model_store.remove('parakeet')
+                model_store.remove(model)
             elif action == 'install':
-                model_store.provision('parakeet')
+                model_store.provision(model)
             else:
-                model_store.verify('parakeet')
-            return model_store.status()
+                model_store.verify(model)
+            return model_store.status(model)
         except HTTPException:
             raise
         except Exception as exc:

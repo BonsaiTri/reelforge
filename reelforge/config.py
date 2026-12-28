@@ -248,7 +248,7 @@ ASR_QUALITIES = ("high", "balanced", "fast")
 ASR_BACKENDS = ("auto", "faster-whisper", "whisperx", "parakeet")
 SUBTITLE_ENGINES = ("ass", "hyperframes")
 ALIGNMENT_PRECISIONS = ("auto", "fine", "coarse")
-DIARIZATION_ENGINES = ("whisperx", "pyannote", "none")
+DIARIZATION_ENGINES = ("whisperx", "pyannote", "sortformer", "none")
 
 
 def _env_bool(name: str, default: bool = False) -> bool:

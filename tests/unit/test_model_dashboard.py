@@ -17,3 +17,7 @@ def test_model_management_requires_session_and_respects_offline(tmp_path, monkey
         assert c.post('/api/models/verify', headers=headers).status_code == 409
         assert c.post('/api/models/unknown', headers=headers).status_code == 404
         assert 'parakeet' in c.get('/api/options').json()['asr_backends']
+        assert 'sortformer' in c.get('/api/options').json()['diarization_engines']
+        assert info['sortformer']['id'] == 'sortformer'
+        assert c.post('/api/models/install?model=sortformer', headers=headers).status_code == 403
+        assert c.post('/api/models/remove?model=other', headers=headers).status_code == 404

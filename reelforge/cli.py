@@ -17,7 +17,7 @@ import importlib
 import os
 import sys
 
-from .config import ASR_BACKENDS, DEFAULT_ASR_MODEL
+from .config import ASR_BACKENDS, DEFAULT_ASR_MODEL, DIARIZATION_ENGINES
 
 ASPECTS = ("source", "16:9", "9:16", "1:1", "4:5", "4:3")
 MODES = ("short", "longform")
@@ -66,7 +66,7 @@ def _add_features(p: argparse.ArgumentParser, *, audio: bool = True) -> None:
     p.add_argument("--diarize", action=argparse.BooleanOptionalAction, default=None,
                    help="speaker diarization: --diarize / --no-diarize (default: env)")
     p.add_argument("--diarization-engine", default=None,
-                   choices=("whisperx", "pyannote", "none"),
+                   choices=DIARIZATION_ENGINES,
                    help="diarization engine (default: env or whisperx)")
     p.add_argument("--auto-reframe", action=argparse.BooleanOptionalAction, default=None,
                    help="track the subject and crop per frame (YOLO); --auto-reframe / --no-auto-reframe")
@@ -188,6 +188,8 @@ def build_parser() -> argparse.ArgumentParser:
                     choices=ASR_BACKENDS)
     st.add_argument("--asr-quality", default=None, choices=("high", "balanced", "fast"))
     st.add_argument("--alignment", default="auto", choices=("auto", "fine", "coarse"))
+    st.add_argument('--diarize', action=argparse.BooleanOptionalAction, default=None)
+    st.add_argument('--diarization-engine', choices=DIARIZATION_ENGINES)
     st.set_defaults(func="cmd_transcribe")
 
     sc = sub.add_parser("caption", help="word-level captions, styled and burned in")

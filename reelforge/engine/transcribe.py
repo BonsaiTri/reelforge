@@ -482,7 +482,7 @@ def transcribe_stage(
         model=model_id,
     )
     log(f"{len(tr.words)} words ({tr.language}, backend={tr.backend or getattr(backend, 'name', '?')})")
-    return tr
+    return replace(tr, path=out)
 
 
 # --------------------------------------------------------------------------

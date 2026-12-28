@@ -2007,12 +2007,17 @@ def run(
     llm_url: str | None = None,
     run_qa: bool = True,
     job_dir: str | Path | None = None,
+    diarization_engine: str | None = None,
 ):
     """Dispatch by mode. Returns (Edl, Job) for run pipelines, Path for renders."""
     # None = "not given": resolve against the feature-settings layer
     # (user settings file < env < explicit value) so CLI, web and API agree.
     if settings is None:
         settings = FeatureSettings.from_env()
+    if diarization_engine is not None:
+        from dataclasses import replace
+
+        settings = replace(settings, diarization_engine=diarization_engine)
     if subtitle_engine is None:
         subtitle_engine = settings.subtitle_engine
     if auto_reframe is None:

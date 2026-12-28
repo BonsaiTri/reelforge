@@ -185,10 +185,12 @@ def models(profile, root):
     if profile != 'A':
         from reelforge.model_store import provision as install_model
 
-        try:
-            install_model('parakeet', setup=True)
-        except Exception as exc:
-            print(f'Optional Parakeet unavailable ({type(exc).__name__}); Whisper remains available.')
+        for key in (['parakeet', 'sortformer'] if profile == 'C' else ['parakeet']):
+            print('Provisioning', key, flush=True)
+            try:
+                install_model(key, setup=True)
+            except Exception as exc:
+                print(f'Optional {key} unavailable ({type(exc).__name__}); Whisper remains available.')
 
 
 def run(*args, **kwargs):
@@ -381,7 +383,7 @@ def main(argv=None):
             install(choice, ROOT)
             print('Setup verified. Profile saved:', choice)
             if choice == 'C':
-                print('Diarization needs authorized pyannote weights and HF_TOKEN. See docs/SETUP.md.')
+                print('Sortformer needs no token. Pyannote requires authorized weights and HF_TOKEN.')
         if not args.no_launch:
             start(choice, ROOT)
     return 0
