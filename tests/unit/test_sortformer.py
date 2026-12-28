@@ -74,6 +74,24 @@ def test_history_resolves_channel_permutation():
     assert sf.match_channels(previous, next_decode)[-1].argmax() == 2
 
 
+def test_silence_cannot_outvote_speech_in_history():
+    before = np.zeros((188,4), np.float32)
+    after = before.copy()
+    before[:8,0] = after[:8,0] = .9
+    before[8:,0] = after[8:,1] = .2
+    assert sf.match_channels(before, after)[0,0] == pytest.approx(.9)
+
+
+def test_speaker_anchors_survive_louder_recent_voice():
+    emb = np.arange(376)[None,:,None]
+    scores = np.zeros((376,4), np.float32)
+    scores[:188,0] = .8
+    scores[188:,0] = .99
+    retained, _ = sf._history(emb, scores)
+    assert retained[0,0,0] == 0 and retained[0,-1,0] == 375
+    assert (np.diff(retained[0,:,0]) > 0).all()
+
+
 def test_stream_carries_bounded_state(tmp_path):
     path = tmp_path/'long.wav'
     with wave.open(str(path), 'wb') as f:

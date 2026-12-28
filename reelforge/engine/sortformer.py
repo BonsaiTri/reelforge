@@ -28,7 +28,7 @@ def _policy():
 
 def identity() -> str:
     provider, fallback = _policy()
-    return f'sortformer-v2.1:{model_store.SORT_REVISION}:{provider}:fallback={fallback}:2'
+    return f'sortformer-v2.1:{model_store.SORT_REVISION}:{provider}:fallback={fallback}:3'
 
 
 def segments(scores, duration):
@@ -65,7 +65,9 @@ def match_channels(previous, decoded):
 
     if not len(previous):
         return decoded
-    shared = previous.T @ decoded[:len(previous)]
+    history = decoded[:len(previous)]
+    speech = (previous.max(axis=1) >= .55) & (history.max(axis=1) >= .55)
+    shared = previous[speech].T @ history[speech]
     # Four speakers: evaluate all 24 assignments. Prefer identity on ties.
     def score(order):
         return sum(shared[i, j] for i, j in enumerate(order)), sum(i == j for i,j in enumerate(order))
@@ -75,19 +77,20 @@ def match_channels(previous, decoded):
 
 
 def _history(embeddings, scores):
-    """Keep confident single-speaker exemplars in channel order, plus recent context."""
+    """Keep stable first-voice anchors in time order, plus a moving recent tail."""
     import numpy as np
 
     if len(scores) <= HISTORY:
         return embeddings, scores
     selected = []
-    recent = 28
+    recent = 36
+    per_speaker = (HISTORY-recent)//4
     for channel in range(4):
         own = scores[:-recent, channel]
         other = np.delete(scores[:-recent], channel, axis=1).max(axis=1)
-        eligible = np.flatnonzero((own > .55) & (other < .4))
-        rank = np.argsort((own-other)[eligible], kind='stable')
-        selected.extend(sorted(eligible[rank[-40:]]))
+        eligible = np.flatnonzero((own > .6) & (other < .35))
+        selected.extend(eligible[:per_speaker])
+    selected.sort()
     selected.extend(range(len(scores)-recent, len(scores)))
     return embeddings[:, selected, :].copy(), scores[selected].copy()
 
