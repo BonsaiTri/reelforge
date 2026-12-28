@@ -93,6 +93,10 @@ async function exercise(browser) {
   assert.equal(next.items[1].value.why,'New ending');
   const download = await page.request.get(origin+await page.getAttribute('#review-edl','href'));
   assert.deepEqual((await download.json()).clips,next.edl.clips);
+  await page.click('#nav-env');
+  await page.click('#model-check');
+  await page.waitForFunction(() => document.querySelector('#model-info').textContent.includes('Parakeet'));
+  assert(await page.isVisible('#model-verify'));
   for (const width of [1440,768,375,320]) {
     await page.setViewportSize({width,height:800});
     for (const mode of ['studio','motion','forge','jobs','env']) {

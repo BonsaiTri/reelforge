@@ -496,15 +496,18 @@ def transcribe(
     language: str | None = None,
     backend: TranscribeBackend | None = None,
 ) -> Transcript:
+    backend = backend or make_backend(model)
+    if backend.name == 'parakeet':
+        model = getattr(backend, 'model_id', model)
     d = cache.dir_for(
         "transcribe",
         {"src": cache.digest_file(audio), "model": model, "language": language,
-         "backend": (backend or make_backend(model)).name, "v": 2},
+         "backend": backend.name, "v": 2},
     )
     out = d / "transcript.json"
     if cache.stage_complete(d, {"transcript.json": out}, min_bytes={"transcript.json": 20}):
         return _from_payload(json.loads(out.read_text(encoding="utf-8")), out)
-    tr = (backend or make_backend(model)).transcribe(audio, language=language)
+    tr = backend.transcribe(audio, language=language)
     cache.write_atomic_text(out, json.dumps(_payload(tr), indent=1) + "\n")
     cache.complete_stage(
         d,
