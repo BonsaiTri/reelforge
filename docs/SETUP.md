@@ -14,7 +14,7 @@ On macOS see [Finder setup](MAC_SETUP.md). On Windows and Linux, install [uv](ht
 - **B:** A plus optional Parakeet INT8, Wav2Vec2, Ming, YOLO and DeepFilterNet. Large Python and model downloads. The isolated Ming environment is separate from the editor.
 - **C:** B plus Whisper Small, WhisperX and diarization code. Gated pyannote models need separate authorization and potentially `HF_TOKEN`. Planning still needs your own configured local server.
 
-The locked Torch extras are skipped on Intel Macs. Windows ARM, Linux ARM and older macOS or glibc versions may lack binary wheels. A missing prerequisite or required package can stop setup; use A if B/C are incompatible. Setup records a profile only after verification. Repair reuses the profile and shared cache. Never move virtual environments between computers.
+The locked Torch extras are skipped on Intel Macs. Windows ARM, Linux ARM and older macOS or glibc versions may lack binary wheels. A fresh B/C setup first creates and verifies a separate lightweight A environment. If an enhanced dependency fails, Start can still launch A. On upgrades setup retains your existing profile selection until the target verifies. Setup records a profile only after verification. Repair reuses the profile and shared cache. Never move virtual environments between computers.
 
 ## Parakeet and model management
 

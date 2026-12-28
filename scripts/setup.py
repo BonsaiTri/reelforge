@@ -309,7 +309,18 @@ def verify(profile):
 
 
 def install(profile, root):
-    provision(profile, root)
+    # A separate verified core survives a failed optional wheel or model download.
+    # Never change an existing selection until the requested profile verifies.
+    if profile != 'A' and selected(root) is None:
+        print('Checking the lightweight fallback before installing optional engines.')
+        provision('A', root)
+        remember('A', root)
+    try:
+        provision(profile, root)
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError):
+        if selected(root) and selected(root) != profile:
+            print(f'Profile {profile} incomplete. Start still uses profile {selected(root)}.')
+        raise
     remember(profile, root)
 
 

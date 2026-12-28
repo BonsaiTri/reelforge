@@ -12,6 +12,21 @@ from reelforge.engine.parakeet import Parakeet
 def test_offline_parakeet_speech_and_silence(tmp_path, monkeypatch):
     monkeypatch.setenv('HF_HUB_OFFLINE', '1')
     monkeypatch.setenv('REELFORGE_ONNX_PROVIDER', 'cpu')
+    from onnx_asr import model_specs
+
+    from reelforge import model_store
+    from reelforge.engine.cache_lock import FileLock, LockBusy
+
+    original = model_specs.create_asr_resolver
+
+    def local_only(*args, **kwargs):
+        assert kwargs['offline'] is True
+        with pytest.raises(LockBusy), FileLock(model_store.location('parakeet').with_suffix('.lock'),
+                                               timeout=0):
+            pytest.fail('Model removal was allowed during session construction')
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(model_specs, 'create_asr_resolver', local_only)
     engine = Parakeet()
     tr = engine.transcribe(Path(os.environ['REELFORGE_PARAKEET_WAV']))
     assert tr.words and tr.backend == 'parakeet' and tr.model.endswith(':cpu')

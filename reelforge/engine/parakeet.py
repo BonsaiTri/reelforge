@@ -24,20 +24,24 @@ MODEL = 'parakeet-tdt-v3-int8@' + model_store.REVISION
 
 def load(provider: str):
     try:
-        import onnx_asr
         import onnxruntime as ort
+        from onnx_asr.manager import Manager
+        from onnx_asr.model_specs import create_asr_resolver
     except ImportError as exc:
         raise TranscribeError('Install reelforge[parakeet] with Python 3.11+ or choose Whisper') from exc
     name = PROVIDERS[provider]
     if name not in ort.get_available_providers():
         raise RuntimeError(f'{name} is not installed')
-    root = model_store.verify('parakeet')
+    root = model_store.location('parakeet')
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = min(8, os.cpu_count() or 1)
     if provider == 'directml':
         opts.enable_mem_pattern = False
-    model = onnx_asr.load_model('nemo-parakeet-tdt-0.6b-v3', path=root, quantization='int8',
-                                providers=[name], sess_options=opts).with_timestamps()
+    with model_store.FileLock(root.with_suffix('.lock'), timeout=5, shared=True):
+        model_store.verify('parakeet')
+        resolver = create_asr_resolver('nemo-parakeet-tdt-0.6b-v3', local_dir=root, offline=True)
+        manager = Manager(onnx_config={'providers': [name], 'sess_options': opts})
+        model = manager.create_asr(resolver, quantization='int8').with_timestamps()
     # onnx-asr 0.13.0 exposes the two TDT sessions here. Reject ORT's implicit
     # session downgrade; retry the whole file only through the explicit policy.
     for session in (model.asr._encoder, model.asr._decoder_joint):
@@ -62,7 +66,8 @@ def words(result, offset: float, duration: float) -> list[Word]:
         if (not math.isfinite(starts[i]) or not 0 <= starts[i] <= duration + .08
                 or (i and starts[i] < starts[i-1])):
             raise TranscribeError('Invalid Parakeet start time')
-        if ends is not None and (not math.isfinite(ends[i]) or ends[i] < starts[i]):
+        if ends is not None and (not math.isfinite(ends[i]) or not starts[i] <= ends[i] <= duration + .08
+                                 or (i and ends[i] < ends[i-1])):
             raise TranscribeError('Invalid Parakeet end time')
         token = token.replace('▁', ' ')
         if token.strip():
@@ -72,12 +77,26 @@ def words(result, offset: float, duration: float) -> list[Word]:
                 text, first, _ = groups[-1]
                 groups[-1] = (text + token.strip(), first, i)
         boundary = not token or token[-1].isspace()
+    # TDT may emit several word starts without advancing a frame. Divide only
+    # that tied span, not the rest of the sentence, and label it as estimated.
+    bounds = [starts[first] for _, first, _ in groups] + [duration]
+    tied = set()
+    i = 0
+    while i < len(groups):
+        j = i + 1
+        while j < len(groups) and bounds[j] == bounds[i]:
+            j += 1
+        if j > i + 1:
+            tied.update(range(i, j))
+            step = (bounds[j] - bounds[i]) / (j-i)
+            for k in range(i+1, j):
+                bounds[k] = bounds[i] + (k-i)*step
+        i = j
     out = []
     for j, (text, first, last) in enumerate(groups):
-        start = starts[first]
-        limit = min(duration, starts[groups[j+1][1]]) if j+1 < len(groups) else duration
+        start, limit = bounds[j:j+2]
         end = ends[last] if ends is not None else None
-        measured = end is not None and start < end <= limit
+        measured = j not in tied and end is not None and start < end <= limit
         if limit <= start:
             raise TranscribeError('Overlapping Parakeet word boundaries')
         prob = 1.0
@@ -89,6 +108,36 @@ def words(result, offset: float, duration: float) -> list[Word]:
         out.append(Word(text, offset+start, offset+(end if measured else limit), prob,
                         'measured' if measured else 'estimated'))
     return out
+
+
+def stitch(left: list[Word], right: list[Word], seam: float) -> list[Word]:
+    """Anchor on a common word near the seam before deciding which decode owns it."""
+    matches = []
+    for i in range(len(left)-1, -1, -1):
+        a = left[i]
+        if a.end < seam-CONTEXT:
+            break
+        for j, b in enumerate(right):
+            if b.start > seam+CONTEXT:
+                break
+            if (a.text.casefold().strip('.,!?') == b.text.casefold().strip('.,!?')
+                    and abs(a.start-b.start) < .4 and a.start < b.end and b.start < a.end):
+                matches.append((abs(a.start-seam) + abs(b.start-seam), i, j))
+    if matches:
+        _, i, j = min(matches)
+        del left[i+1:]
+        right = right[j+1:]
+    else:
+        while left and (left[-1].start+left[-1].end)/2 >= seam:
+            left.pop()
+        right = [w for w in right if (w.start+w.end)/2 >= seam]
+    for w in right:
+        if left and w.start < left[-1].end:
+            if w.end <= left[-1].end:
+                continue
+            w = replace(w, start=left[-1].end, provenance='estimated')
+        left.append(w)
+    return left
 
 
 class Parakeet:
@@ -150,20 +199,12 @@ class Parakeet:
             except Exception as exc:
                 raise _ProviderFailure(f'Parakeet inference failed on {provider}: {exc}') from exc
             self.check()
-            chunk = []
-            for w in words(output, left/RATE, len(samples)/RATE):
-                # Each overlapping decode owns only words centered in its core interval.
-                if not pos/RATE <= (w.start+w.end)/2 < pos/RATE+WINDOW:
-                    continue
-                if items and w.start < items[-1].end:
-                    if w.end <= items[-1].end or w.text.casefold() == items[-1].text.casefold():
-                        continue
-                    w = replace(w, start=items[-1].end, provenance='estimated')
-                items.append(w)
-                chunk.append(w)
-            if chunk:
-                segments.append(dict(start=chunk[0].start, end=chunk[-1].end,
-                                     text=' '.join(w.text for w in chunk)))
+            chunk = words(output, left/RATE, len(samples)/RATE)
+            items = stitch(items, chunk, pos/RATE) if pos else chunk
+        for i in range(0, len(items), 32):
+            chunk = items[i:i+32]
+            segments.append(dict(start=chunk[0].start, end=chunk[-1].end,
+                                 text=' '.join(w.text for w in chunk)))
         label = f'{MODEL}:{provider}'
         if provider != self.provider:
             label += f':fallback-from-{self.provider}'

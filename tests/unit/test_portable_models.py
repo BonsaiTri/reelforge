@@ -48,6 +48,9 @@ def test_words_and_offset():
     words = pk.words(result, 10, 1)
     assert [(w.text,w.start,w.end) for w in words] == [('Hello,',10,10.24),('world!',10.32,10.48)]
     assert all(w.provenance == 'measured' for w in words)
+    result.end_timestamps[-1] = 999
+    with pytest.raises(TranscribeError):
+        pk.words(result, 0, 1)
     result.timestamps = [0]
     with pytest.raises(TranscribeError):
         pk.words(result, 0, 1)
@@ -59,6 +62,18 @@ def test_missing_end_estimated_and_invalid_start_rejected():
     result.timestamps = [0,float('nan')]
     with pytest.raises(TranscribeError):
         pk.words(result,0,1)
+
+
+def test_same_frame_and_drifting_seam():
+    result = SimpleNamespace(tokens=[' I', ' am', ' here'], timestamps=[0, 0, .24],
+                             end_timestamps=[0, .24, .48])
+    tied = pk.words(result, 0, 1)
+    assert [(w.start, w.end) for w in tied] == [(0, .12), (.12, .24), (.24, .48)]
+    assert tied[0].provenance == tied[1].provenance == 'estimated'
+    for a, b in [(29.9, 29.7), (29.7, 29.9)]:
+        left = [pk.Word('first', 28, 29), pk.Word('bridge', a, a+.4)]
+        right = [pk.Word('bridge', b, b+.4), pk.Word('last', 31, 32)]
+        assert [w.text for w in pk.stitch(left, right, 30)] == ['first', 'bridge', 'last']
 
 
 def test_overlap_and_cancellation(tmp_path, monkeypatch):

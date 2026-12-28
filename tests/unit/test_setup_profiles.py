@@ -33,6 +33,20 @@ def test_portable_profiles(tmp_path, platform, exe):
             assert 'web' in cmd and 'whisper' in cmd
 
 
+def test_first_full_install_has_a_verified_fallback(tmp_path, monkeypatch):
+    calls = []
+
+    def provision(profile, root):
+        calls.append(profile)
+        if profile != 'A':
+            raise RuntimeError('optional dependency missing')
+
+    monkeypatch.setattr(setup, 'provision', provision)
+    with pytest.raises(RuntimeError, match='optional dependency'):
+        setup.install('C', tmp_path)
+    assert calls == ['A', 'C'] and setup.selected(tmp_path) == 'A'
+
+
 def test_failed_repair_does_not_switch_profile(tmp_path, monkeypatch):
     setup.remember('A', tmp_path)
     monkeypatch.setattr(setup, 'provision', lambda *args: (_ for _ in ()).throw(RuntimeError('failed')))
@@ -82,7 +96,7 @@ def test_menu_switch_repair_and_quit(tmp_path, monkeypatch):
     monkeypatch.setattr(setup, 'provision', lambda p, root: installs.append(p))
     for action in ['setup', 'repair', 'setup', 'setup']:
         assert setup.main([action, '--no-launch']) == 0
-    assert installs == ['B', 'B', 'C']
+    assert installs == ['A', 'B', 'B', 'C']
     assert setup.selected(tmp_path) == 'C'
 
 
