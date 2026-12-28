@@ -64,6 +64,16 @@ def bundled_ming():
     return pack() / "ming"
 
 
+def ming_installed(root: Path | None) -> bool:
+    """Check the same prerequisites as the launcher without starting a child."""
+    return bool(root and speech_python(root).is_file() and all(
+        (root / name).is_file() for name in (
+            'server.py', 'src/ming_tts.py', 'model/config.json', 'model/model.safetensors',
+            'model/campplus.onnx',
+        )
+    ))
+
+
 class SpeechWorker:
     """One lazy, CPU-only child. Never attach to, stop or reconfigure an external service."""
 
@@ -87,15 +97,7 @@ class SpeechWorker:
             if self.child is not None and self.child.poll() is None:
                 return self.connection
             exe = speech_python(root)
-            if not exe.is_file() or not all(
-                (root / name).is_file()
-                for name in (
-                    "server.py",
-                    "src/ming_tts.py",
-                    "model/model.safetensors",
-                    "model/campplus.onnx",
-                )
-            ):
+            if not ming_installed(root):
                 raise RuntimeError("Incomplete local Ming pack. Repair with the full offline installer.")
             # Do not pass provider credentials, external Python paths or user-site packages.
             allowed = {

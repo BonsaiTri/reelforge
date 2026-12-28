@@ -383,6 +383,17 @@ def check_tts() -> Check:
     settings = load_tts_config()
     base = (settings.base_url or "").strip().rstrip("/")
     if not base:
+        from .local_pack import bundled_ming, ming_installed, speech
+
+        root = bundled_ming()
+        if root is not None:
+            if not ming_installed(root):
+                return Check('tts', MISSING, 'Incomplete local Ming installation. Run Repair ReelForge.')
+            child = speech.child
+            running = child is not None and child.poll() is None and speech.connection is not None
+            detail = 'running locally' if running else 'installed locally · starts on demand'
+            return Check('tts', OK, f'Ming 3.0 · {detail}',
+                         {'provider': 'ming-local', 'running': running})
         return Check("tts", MISSING, "no TTS endpoint configured")
     req = urllib.request.Request(
         base + "/v1/models",

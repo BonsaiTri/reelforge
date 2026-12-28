@@ -684,7 +684,7 @@ def create_app(
         from ..engine.captions import PRESET_DIR
         from ..engine.render import VO_MODES
         from ..format import FORMATS
-        from ..local_pack import asset, bundled_ming, denoiser
+        from ..local_pack import asset, bundled_ming, denoiser, ming_installed
 
         settings = FeatureSettings.from_env()
         return {
@@ -708,7 +708,7 @@ def create_app(
             "packaged": {
                 "reframe": bool(asset('yolov8n.pt')),
                 "denoise": bool(denoiser()),
-                "ming": bool(bundled_ming() and asset('ming/model/model.safetensors')),
+                "ming": ming_installed(bundled_ming()),
             },
             "vo_modes": list(VO_MODES),
             "work_dir": str(work_root),

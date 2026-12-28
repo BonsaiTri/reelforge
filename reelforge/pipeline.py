@@ -1610,11 +1610,24 @@ def run_motion(
         raise PipelineError("prompt or script_text is required")
 
     # ---- ming-local backend constraints (before dirs) ----------------------------
+    from .local_pack import bundled_ming
+
     _use_ming_local = voice_backend == "ming-local" or (
         voice_backend in (None, "auto")
         and not tts_url
         and os.environ.get("REELFORGE_MOTION_VOICE") == "ming"
     )
+    if (voice_backend in (None, 'auto') and not tts_url and not _use_ming_local
+            and bundled_ming() is not None
+            and (os.name != 'nt' or not (_has_script or _has_script_obj) or vo_ref)):
+        defaults = tts_mod.load_tts_config()
+        if not defaults.base_url:
+            if instructions or defaults.instructions or defaults.voice not in (None, '', 'default'):
+                raise PipelineError('Custom voice or instructions require a configured TTS endpoint.')
+            _use_ming_local = True
+            if not vo_ref and defaults.ref_audio:
+                vo_ref = defaults.ref_audio
+                ref_text = ref_text or defaults.ref_text
     if voice_backend == "ming-local":
         if tts_url:
             raise PipelineError(

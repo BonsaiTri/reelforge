@@ -67,7 +67,7 @@ def profile(root):
         any(p.is_file() for p in candidates),
         "Provide Chrome/Chromium or the HyperFrames browser cache. Preview to verify.",
     )
-    from ..local_pack import asset, bundled_ming, denoiser, edge_available, speech_python
+    from ..local_pack import asset, bundled_ming, denoiser, edge_available, ming_installed
 
     windows = sys.platform == 'win32'
     ming = bundled_ming()
@@ -92,8 +92,7 @@ def profile(root):
     )
     add(
         "Local narration",
-        ming and asset('ming/model/model.safetensors') and asset('ming/model/campplus.onnx')
-        and asset('ming/src/ming_tts.py') and speech_python(ming).is_file(),
+        ming_installed(ming),
         "External service or missing pack · test connections.",
         "Ming 3.0 · CPU · loads on demand",
     )

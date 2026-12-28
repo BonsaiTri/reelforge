@@ -113,6 +113,41 @@ def test_assign_script_long_script_spills_into_last_clip():
 # plan(): synthesis + placement + cache
 # --------------------------------------------------------------------------
 
+def test_bundled_voice_is_detected_and_speaks_without_endpoint(monkeypatch, tmp_path):
+    from reelforge import doctor, local_pack
+    from reelforge.engine import tts as engine
+
+    root = tmp_path / 'local' / 'ming'
+    monkeypatch.setenv('REELFORGE_LOCAL_PACK', str(root.parent))
+    monkeypatch.delenv('REELFORGE_LOCAL_MING_PORT', raising=False)
+    monkeypatch.setattr(engine, 'load_tts_config', lambda: TtsSettings())
+    for path in [local_pack.speech_python(root), root/'server.py', root/'src/ming_tts.py',
+                 root/'model/model.safetensors', root/'model/campplus.onnx', root/'model/config.json']:
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.touch()
+    calls = []
+    monkeypatch.setattr(local_pack.speech, 'start', lambda _: (calls.append('start') or (12345, 'private')))
+    check = doctor.check_tts()
+    assert check.status == doctor.OK and 'on demand' in check.detail and not calls
+    assert 'private' not in str(check.as_dict())
+
+    def synth(self, text, out, **kwargs):
+        calls.append((text, kwargs['reference'], kwargs['ref_text']))
+        return _fake_wav(out)
+
+    monkeypatch.setattr(engine.LocalMingTTS, 'synthesize', synth)
+    ref = tmp_path / 'reference.wav'
+    ref.write_bytes(b'voice')
+    cache = Cache(tmp_path / 'work')
+    for _ in range(2):
+        result = plan(_edl([(0, 3)]), 'Hello.', cache=cache,
+                      settings=TtsSettings(ref_audio=ref, ref_text='Example'))
+        assert result.tracks[0].duration == 1.0
+    assert calls == ['start', ('Hello.', b'voice', 'Example')]
+    (root/'model/campplus.onnx').unlink()
+    assert doctor.check_tts().status != doctor.OK
+
+
 def test_plan_places_segments_and_caches(monkeypatch, tmp_path: Path):
     cache = Cache(tmp_path / "work")
     calls: list[str] = []

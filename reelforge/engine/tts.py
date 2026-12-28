@@ -577,8 +577,19 @@ def plan(
     sentences = split_sentences(script_text)
     if not sentences:
         raise TtsError("voice-over script has no speakable text")
+    from ..local_pack import bundled_ming
+
     settings = settings or load_tts_config()
-    tts = tts or TTS(settings)
+    local = tts is None and not settings.base_url and bundled_ming() is not None
+    if local:
+        if settings.instructions or settings.voice not in (None, '', 'default'):
+            raise TtsError('Bundled Ming uses the default voice or a WAV reference. '
+                           'Remove custom voice/instructions or configure a compatible endpoint.')
+        # Never key cached speech on an ephemeral port or the worker's bearer token.
+        fingerprint = 'ming-local:3.0:UK_George:' + settings.fingerprint()
+    else:
+        tts = tts or TTS(settings)
+        fingerprint = tts.settings.fingerprint()
 
     chunks = assign_script(edl, sentences, chars_per_sec=chars_per_sec)
     if not chunks:
@@ -594,7 +605,7 @@ def plan(
             "tts",
             {
                 "text": text,
-                "fp": tts.settings.fingerprint(),
+                "fp": fingerprint,
                 "chars_per_sec": chars_per_sec,
                 "v": 1,
                 "norm": NORM_VERSION,
@@ -603,7 +614,14 @@ def plan(
         wav = d / "speech.wav"
         if not (wav.is_file() and wav.stat().st_size >= 1000):
             log(f"tts chunk {i + 1}/{len(chunks)} ({len(text)} chars)")
-            tts.synthesize(text, wav, cancel_event=cancel_event)
+            if local:
+                client = LocalMingTTS(log=log)
+                reference = settings.ref_audio.read_bytes() if settings.ref_audio else None
+                client.synthesize(text, wav, reference=reference, ref_text=settings.ref_text,
+                                  cancel_event=cancel_event)
+            else:
+                assert tts is not None
+                tts.synthesize(text, wav, cancel_event=cancel_event)
         dur = wav_duration(wav)
         if dur <= 0:
             raise TtsError(
