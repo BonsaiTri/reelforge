@@ -1,4 +1,4 @@
-"""macOS source checkout installer. Only setup/repair may provision software."""
+"""Shared source checkout installer. Only setup/repair may provision software."""
 from __future__ import annotations
 
 import argparse
@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = {
     'A': 'Lightweight — desktop, captions, Whisper base, FFmpeg, Chrome and HyperFrames',
-    'B': 'Full local AI — A + Ming narration, alignment, auto-reframe and noise suppression',
+    'B': 'Full local AI — A + Parakeet, Ming narration, alignment, auto-reframe and noise suppression',
     'C': 'Maximum — B + Whisper small, WhisperX and diarization libraries',
 }
 MING = 'c88c023ea6ccc08fd1e7a1d289cb6246c21deff1'
@@ -48,12 +48,18 @@ def remember(profile, root):
     Path(tmp.name).replace(state)
 
 
-def sync_command(profile):
+def python_exe(venv, host=sys.platform):
+    return venv / ('Scripts/python.exe' if host == 'win32' else 'bin/python')
+
+
+def sync_command(profile, host=sys.platform):
     # DeepFilterLib 0.5.6 ships Apple Silicon wheels for 3.11 but not 3.12.
-    extras = ['desktop']
+    extras = ['web', 'whisper'] if host == 'linux' else ['desktop']
     if profile in ('B', 'C'):
-        extras.extend(['align', 'clean', 'reframe'])
-    if profile == 'C':
+        extras.append('parakeet')
+        if host != 'darwin' or platform.machine() == 'arm64':
+            extras.extend(['align', 'clean', 'reframe'])
+    if profile == 'C' and 'align' in extras:
         extras.append('diarize')
     return ['uv', 'sync', '--frozen', '--python', '3.11', *[v for x in extras for v in ('--extra', x)]]
 
@@ -62,6 +68,14 @@ def chrome():
     for name in ('PUPPETEER_EXECUTABLE_PATH', 'HYPERFRAMES_CHROME', 'CHROME_PATH'):
         if os.getenv(name) and Path(os.environ[name]).is_file():
             return Path(os.environ[name])
+    for name in ('google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'chrome'):
+        if path := shutil.which(name):
+            return Path(path)
+    for key in ('PROGRAMFILES', 'PROGRAMFILES(X86)', 'LOCALAPPDATA'):
+        if os.getenv(key):
+            path = Path(os.environ[key]) / 'Google/Chrome/Application/chrome.exe'
+            if path.is_file():
+                return path
     for base in (Path('/Applications'), Path.home() / 'Applications'):
         for app in ('Google Chrome', 'Chromium'):
             path = base / f'{app}.app/Contents/MacOS/{app}'
@@ -75,7 +89,7 @@ def runtime_env(profile, root):
     runtime = environment(profile, root).parent / 'runtime'
     pkg = runtime / 'hyperframes-pkg/node_modules/hyperframes'
     env.setdefault('REELFORGE_MOTION_HYPERFRAMES_DIR', str(pkg))
-    env['PATH'] = os.pathsep.join([str(environment(profile, root) / 'bin'),
+    env['PATH'] = os.pathsep.join([str(python_exe(environment(profile, root)).parent),
                                   str(pkg.parent / '.bin'), env['PATH']])
     if profile != 'A':
         env['REELFORGE_LOCAL_PACK'] = str(runtime / 'local')
@@ -153,7 +167,7 @@ def models(profile, root):
 
     cache = default_hf_cache()
     repos = ['Systran/faster-whisper-base']
-    if profile != 'A':
+    if 'align' in sync_command(profile):
         repos.append(DEFAULT_ALIGNMENT_MODEL)
     if profile == 'C':
         repos.append('Systran/faster-whisper-small')
@@ -166,8 +180,15 @@ def models(profile, root):
         weight = 'model.bin' if repo.startswith('Systran/') else 'model.safetensors'
         if not (folder / 'config.json').is_file() or not (folder / weight).is_file():
             raise RuntimeError(f'Incomplete snapshot: {repo}')
-    if profile != 'A':
+    if 'align' in sync_command(profile):
         local_assets(root, Path(os.environ['REELFORGE_LOCAL_PACK']), cache)
+    if profile != 'A':
+        from reelforge.model_store import provision as install_model
+
+        try:
+            install_model('parakeet', setup=True)
+        except Exception as exc:
+            print(f'Optional Parakeet unavailable ({type(exc).__name__}); Whisper remains available.')
 
 
 def run(*args, **kwargs):
@@ -188,22 +209,27 @@ def setup_ming(root, pack):
             run('git', '-C', temp, 'checkout', '--detach', MING)
             shutil.copytree(temp, src, dirs_exist_ok=True, ignore=shutil.ignore_patterns('.git'))
             (src / '.revision').write_text(MING)
-    exe = ming / 'python/bin/python'
+    exe = python_exe(ming / 'python')
     if not exe.exists():
         run('uv', 'venv', '--python', '3.12', ming / 'python')
-    # Use the project's isolated speech stack, without Windows-only packages.
+    # Reuse the isolated speech pins, filtering Windows-only packages on Unix.
     pins = (root / 'packaging/windows/ming-cpu.txt').read_text().splitlines()
-    run('uv', 'pip', 'install', '--python', exe, *[p for p in pins if not p.startswith('win32_setctime')])
+    if os.name != 'nt':
+        pins = [p for p in pins if not p.startswith('win32_setctime')]
+    run('uv', 'pip', 'install', '--python', exe, *pins)
     shutil.copyfile(root / 'tools/ming_local_server.py', ming / 'server.py')
     run(exe, '-I', '-c', 'import torch, torchaudio, onnxruntime, transformers, soundfile')
 
 
 def tools(profile):
-    if sys.platform != 'darwin':
-        raise RuntimeError('These launchers are for macOS source installations.')
-    if profile != 'A' and platform.machine() != 'arm64':
-        raise RuntimeError('The locked PyTorch stack requires Apple Silicon. Use A on an Intel Mac.')
+    if sys.platform not in ('win32', 'darwin', 'linux'):
+        raise RuntimeError('Supported hosts: Windows, macOS and Linux.')
+    if profile != 'A' and 'align' not in sync_command(profile):
+        print('No compatible PyTorch stack: skipping alignment, Ming, enhancement and diarization.')
+
     def install_tool(name):
+        if sys.platform != 'darwin':
+            raise RuntimeError(f'Install {name} and add it to PATH. See docs/SETUP.md.')
         if not shutil.which('brew'):
             raise RuntimeError(f'Install Homebrew from https://brew.sh to provision {name}.')
         run('brew', 'install', name)
@@ -222,11 +248,11 @@ def tools(profile):
             raise RuntimeError('FFmpeg needs the libass subtitle filter.')
     if not shutil.which('node') or not shutil.which('npm') or not node_ok():
         install_tool('node@22')
-    if not chrome():
+    if not chrome() and sys.platform == 'darwin' and shutil.which('brew'):
         run('brew', 'install', '--cask', 'google-chrome')
     if not chrome() or not node_ok():
         raise RuntimeError('Chrome and Node.js 22.19+ are required.')
-    if profile != 'A':
+    if 'align' in sync_command(profile):
         run('git', '--version')
 
 
@@ -242,15 +268,15 @@ def provision(profile, root):
     env['UV_PROJECT_ENVIRONMENT'] = str(target)
     env.pop('VIRTUAL_ENV', None)
     run(*sync_command(profile), env=env, cwd=root)
-    python = target / 'bin/python'
+    python = python_exe(target)
     pkg = target.parent / 'runtime/hyperframes-pkg'
     pkg.mkdir(parents=True, exist_ok=True)
-    run('npm', 'install', '--prefix', pkg, '--no-audit', '--no-fund', '--save-exact',
+    run(shutil.which('npm') or 'npm', 'install', '--prefix', pkg, '--no-audit', '--no-fund', '--save-exact',
         'hyperframes@' + HF_VERSION, env={**env, 'PUPPETEER_SKIP_DOWNLOAD': 'true'})
-    if profile != 'A':
+    if 'align' in sync_command(profile):
         setup_ming(root, Path(env['REELFORGE_LOCAL_PACK']))
-    run(python, '-m', 'scripts.mac_setup', 'models', '--profile', profile, cwd=root, env=env)
-    run(python, '-m', 'scripts.mac_setup', 'verify', '--profile', profile, cwd=root, env=env)
+    run(python, '-m', 'scripts.setup', 'models', '--profile', profile, cwd=root, env=env)
+    run(python, '-m', 'scripts.setup', 'verify', '--profile', profile, cwd=root, env=env)
 
 
 def verify(profile):
@@ -261,20 +287,20 @@ def verify(profile):
     run('ffprobe', '-version', stdout=subprocess.DEVNULL)
     node, cli, _ = runtime()
     run(node, cli, '--version')
-    run(sys.executable, '-c', 'import fastapi, webview, faster_whisper, av')
+    run(sys.executable, '-c', 'import fastapi, faster_whisper, av')
     from faster_whisper import WhisperModel
     WhisperModel('base', device='cpu', compute_type='int8', local_files_only=True,
                  download_root=str(default_hf_cache()))
-    if profile != 'A':
+    if 'align' in sync_command(profile):
         run(sys.executable, '-c', 'import torch, transformers, ultralytics, df.enhance')
-    if profile == 'C':
+    if 'diarize' in sync_command(profile):
         run(sys.executable, '-c', 'import whisperx')
     with tempfile.TemporaryDirectory() as tmp:
         rows = checks(Path(tmp))['checks']
     for row in rows:
         print('Detected:' if row['detected'] else 'Not detected:', row['name'], '—', row['detail'])
-    required = {'Workspace', 'Studio renderer', 'Chrome', 'Desktop window'}
-    if profile != 'A':
+    required = {'Workspace', 'Studio renderer', 'Chrome'}
+    if 'align' in sync_command(profile):
         required.update(['Auto-reframe', 'Noise suppression', 'Local narration',
                          'Alignment code', 'Alignment weights'])
     missing = [r['name'] for r in rows if r['name'] in required and not r['detected']]
@@ -289,9 +315,9 @@ def install(profile, root):
 
 def start(profile, root):
     env = runtime_env(profile, root)
-    python = environment(profile, root) / 'bin/python'
+    python = python_exe(environment(profile, root))
     if not python.is_file():
-        raise RuntimeError('Run Setup ReelForge.command first.')
+        raise RuntimeError('Run the setup launcher first.')
     # Use a running loopback LM Studio only if no planner has already been chosen.
     probe = 'from reelforge.config import FeatureSettings; print(FeatureSettings.from_env().llm_url or "")'
     configured = subprocess.check_output([python, '-c', probe], cwd=root, env=env, text=True).strip()
@@ -320,11 +346,11 @@ def main(argv=None):
     choice = args.profile or (selected(ROOT) if args.action != 'setup' else None)
     if not choice:
         if args.action != 'setup':
-            raise RuntimeError('No installed profile. Double-click Setup ReelForge.command first.')
+            raise RuntimeError('No installed profile. Run the setup launcher first.')
         print('\nReelForge · Choose a profile\n')
         for key, label in PROFILES.items():
             print(f'  {key}   {label}')
-        print('\nDownloads software and model weights. B and C require Apple Silicon.\n'
+        print('\nDownloads software and model weights. Some features depend on available hardware.\n'
               'B and C require several GB. Gated models need separate access.\n'
               'Planning uses your own local model server. No account settings will be changed.')
         while choice not in PROFILES:
@@ -344,7 +370,7 @@ def main(argv=None):
             install(choice, ROOT)
             print('Setup verified. Profile saved:', choice)
             if choice == 'C':
-                print('Diarization needs authorized pyannote weights and HF_TOKEN. See docs/MAC_SETUP.md.')
+                print('Diarization needs authorized pyannote weights and HF_TOKEN. See docs/SETUP.md.')
         if not args.no_launch:
             start(choice, ROOT)
     return 0
@@ -356,4 +382,4 @@ if __name__ == '__main__':
     except (EOFError, KeyboardInterrupt):
         raise SystemExit('Cancelled.') from None
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
-        raise SystemExit(f'ReelForge: {exc}\nSee docs/MAC_SETUP.md and retry Setup.') from None
+        raise SystemExit(f'ReelForge: {exc}\nSee docs/SETUP.md and retry Setup.') from None

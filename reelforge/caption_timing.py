@@ -32,6 +32,10 @@ def request_fingerprint(
 ) -> str:
     """Match the ASR request without initializing a backend on the render machine."""
     speakers = settings.diarize if diarize is None else diarize
+    if (backend or settings.asr_backend) == 'parakeet':
+        from .engine.parakeet import Parakeet
+
+        model = Parakeet().model_id
     return hash_config({
         "model": model or DEFAULT_ASR_MODEL,
         "language": language,

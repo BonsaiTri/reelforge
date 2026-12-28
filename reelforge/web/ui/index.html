@@ -1009,6 +1009,18 @@ footer:has(.foot-job:not([hidden])) .badge-local {display:none;}
     </div>
     <div class="card env-sum" id="env-summary"></div>
     <div class="card" style="padding:18px;line-height:1.6">
+      <h3>Local models · speech recognition</h3>
+      <p>Whisper remains the default. Parakeet supports 25 European languages. Choose it under ASR backend for a new job.</p>
+      <button type="button" class="btn sm ghost" id="model-check">Inspect models &amp; hardware</button>
+      <p id="model-info" style="white-space:pre-line;overflow-wrap:anywhere"></p>
+      <div id="model-controls" hidden>
+        <button type="button" class="btn sm ghost" id="model-verify">Verify files</button>
+        <button type="button" class="btn sm ghost" id="model-install">Download Parakeet · 660 MB</button>
+        <button type="button" class="btn sm ghost" id="model-remove">Remove local copy</button>
+      </div>
+      <p id="model-message" role="status"></p>
+    </div>
+    <div class="card" style="padding:18px;line-height:1.6">
       <h3>Motion Studio · local setup</h3>
       <p>Manual storyboards work without a provider. Plan needs a local model; narrated animation also needs local Ming, alignment and the renderer. No downloads or service changes.</p>
       <button type="button" id="profile-check" class="btn sm ghost">Check local components</button>
@@ -1757,6 +1769,33 @@ $("m-adv-head").addEventListener("click", () => {
 wireFilePick("m-vo-ref_f", "m-vo-ref-name");
 
 /* ================= jobs list ================= */
+async function inspectModels() {
+  const {hardware:h,model:m,download,busy}=await RF.request('/api/models');
+  $('model-info').textContent=[
+    `${h.system} ${h.architecture} · ${h.cores} logical cores${h.ram_gb?' · '+h.ram_gb+' GiB RAM':''} · ${h.free_gb} GiB free`,
+    `ONNX providers (not benchmarked): ${h.providers.join(', ')||'none detected'}`,
+    `${m.name} · ${m.installed?'files present':'not installed'} · ${m.runtime?'runtime detected':'install Profile B or C for the runtime'}`,
+    `${m.repo} · ${m.revision.slice(0,10)}`,
+    download?'':'Network downloads disabled. Use Setup or import from disk.'
+  ].join('\n');
+  $('model-controls').hidden=busy;
+  $('model-verify').disabled=$('model-remove').disabled=!m.installed;
+  $('model-install').disabled=!download||!m.runtime||m.installed;
+}
+$('model-check').onclick=()=>inspectModels().catch(e=>{$('model-message').textContent=e.message;});
+for (const action of ['verify','install','remove']) {
+  $('model-'+action).onclick=async()=>{
+    if (action==='remove'&&!confirm('Remove the managed Parakeet copy? Projects and the shared download cache will be kept.')) return;
+    const status=$('model-message');
+    $('model-controls').hidden=true;
+    status.textContent=action==='install'?'Downloading and verifying model files…':'Checking local files…';
+    try {
+      await RF.command('/api/models/'+action,{},action==='install'?3600000:30000);
+      status.textContent=action==='remove'?'Local copy removed.':'All five model checksums match.';
+    } catch(e){status.textContent=e.message;}
+    await inspectModels().catch(e=>{status.textContent=e.message;});
+  };
+}
 $('profile-check').onclick=async()=>{
   const out=$('profile-report'); out.textContent='Checking local components…';
   try {

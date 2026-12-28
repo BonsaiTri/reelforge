@@ -20,6 +20,9 @@ def pack() -> Path | None:
 
 
 def speech_python(root: Path) -> Path:
+    source = root / 'python/Scripts/python.exe'
+    if os.name == 'nt' and not getattr(sys, 'frozen', False) and source.is_file():
+        return source
     return root / ('python/python.exe' if os.name == 'nt' else 'python/bin/python')
 
 

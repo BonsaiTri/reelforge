@@ -149,7 +149,7 @@ def cmd_transcribe(args) -> int:
     backend = stt.make_backend_for_quality(
         args.model, backend_name=settings.asr_backend, quality=settings.asr_quality
     )
-    t = _tick(f"asr {args.model.split('/')[-1]} ({settings.asr_quality})")
+    t = _tick(f"asr {getattr(backend, 'name', args.model)} ({settings.asr_quality})")
     align = settings.needs_fine_alignment()
     tr = stt.transcribe_stage(
         media=media,
@@ -220,7 +220,7 @@ def cmd_caption(args) -> int:
     backend = stt.make_backend_for_quality(
         args.model, backend_name=settings.asr_backend, quality=settings.asr_quality
     )
-    t = _tick(f"asr {args.model.split('/')[-1]} ({settings.asr_quality})")
+    t = _tick(f"asr {getattr(backend, 'name', args.model)} ({settings.asr_quality})")
     tr = stt.transcribe_stage(
         media=media,
         cache=cache,

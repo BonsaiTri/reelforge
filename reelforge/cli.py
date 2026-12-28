@@ -57,7 +57,7 @@ def _add_features(p: argparse.ArgumentParser, *, audio: bool = True) -> None:
                    help="ASR quality and alignment profile (default: env or balanced)")
     p.add_argument("--asr-backend", default=None,
                    choices=ASR_BACKENDS,
-                   help="transcription backend (default auto: first one that can run; "
+                   help="transcription backend (auto: faster-whisper unless an MLX model is requested; "
                         "env REELFORGE_ASR_BACKEND)")
     p.add_argument("--subtitle-engine", default=None, choices=("ass", "hyperframes"),
                    help="ass (libass, default) or hyperframes (Node + Chrome WebM overlays)")

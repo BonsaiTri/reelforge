@@ -24,4 +24,4 @@ else
     python=$(uv python find 3.11)
   }
 fi
-"$python" -m scripts.mac_setup "$@" || fail 'ReelForge stopped. See the error above and docs/MAC_SETUP.md.'
+"$python" -m scripts.setup "$@" || fail 'ReelForge stopped. See the error above and docs/SETUP.md.'

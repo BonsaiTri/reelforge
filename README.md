@@ -25,7 +25,11 @@ the original render is unchanged. For caption reuse with a renamed EDL, copy
 the matching sidecar to the new filename as well. See the [compatibility
 audit](docs/v2-audit.md) for behavior, measurements and unverified platforms.
 
-Works on Windows, macOS (Apple Silicon and Intel), and Linux.
+### Install from source
+
+[Choose A, B or C on Windows, macOS or Linux](docs/SETUP.md). Windows and Linux
+source launchers are experimental pending native qualification. B and C add
+optional offline Parakeet INT8 transcription. Whisper remains the default.
 
 ### Mac · one-click setup from a source checkout
 

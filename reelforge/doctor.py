@@ -166,6 +166,11 @@ def check_asr() -> list[Check]:
         backends.append("faster-whisper")
     if _module("whisperx"):
         backends.append("whisperx")
+    if _module('onnx_asr') and _module('onnxruntime'):
+        from .model_store import status
+
+        if status()['installed']:
+            backends.append('parakeet')
     if backends:
         out.append(Check("asr", OK, ", ".join(backends) + " available", {"backends": backends}))
     else:

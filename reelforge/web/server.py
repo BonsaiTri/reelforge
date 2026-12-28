@@ -1121,9 +1121,11 @@ def create_app(
     from .studio import mount
 
     mount(app, work_root)
-    from . import lifecycle, queue_api
+    from . import lifecycle, models, queue_api
+
     queue_api.mount(app)
     lifecycle.mount(app)
+    models.mount(app)
     return app
 
 

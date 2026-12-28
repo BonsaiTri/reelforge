@@ -430,14 +430,20 @@ def _resolve_media(src: Media | str | Path) -> Media:
     return m
 
 
-def _backend_for(transcriber, model: str | None, backend_name: str | None = None):
+def _backend_for(transcriber, model: str | None, backend_name: str | None = None, cancel=None):
     """Injected backend wins; otherwise build one from the model name.
 
     Forward the CLI or GUI backend selection independently of the model size.
     """
     if transcriber is not None:
         return transcriber
-    return stt.make_backend_for_quality(model, backend_name=backend_name)
+    backend = stt.make_backend_for_quality(model, backend_name=backend_name)
+    if cancel is not None and getattr(backend, 'name', '') == 'parakeet':
+        from .engine.parakeet import Parakeet
+
+        if isinstance(backend, Parakeet):
+            backend.check = cancel.check
+    return backend
 
 
 def _transcribe(
@@ -1069,7 +1075,7 @@ def run_short(
     with CancelController(cancel_event) as cancel:
         try:
             tr, prepared = _transcribe(
-                m, cache, backend=_backend_for(transcriber, model, asr_backend),
+                m, cache, backend=_backend_for(transcriber, model, asr_backend, cancel),
                 model=model, language=language,
                 settings=settings, backend_name=asr_backend, quality=asr_quality,
                 clean_audio=clean_audio, diarize=diarize, log=log
@@ -1308,7 +1314,7 @@ def run_longform(
     with CancelController(cancel_event) as cancel:
         try:
             tr, prepared = _transcribe(
-                m, cache, backend=_backend_for(transcriber, model, asr_backend),
+                m, cache, backend=_backend_for(transcriber, model, asr_backend, cancel),
                 model=model, language=language,
                 settings=settings, backend_name=asr_backend, quality=asr_quality,
                 clean_audio=clean_audio, diarize=diarize, log=log

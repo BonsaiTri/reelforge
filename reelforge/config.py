@@ -245,7 +245,7 @@ def asr_quiet() -> bool:
 # --------------------------------------------------------------------------
 ASR_QUALITIES = ("high", "balanced", "fast")
 # "auto" lets the engine pick the first backend that can run here.
-ASR_BACKENDS = ("auto", "faster-whisper", "whisperx")
+ASR_BACKENDS = ("auto", "faster-whisper", "whisperx", "parakeet")
 SUBTITLE_ENGINES = ("ass", "hyperframes")
 ALIGNMENT_PRECISIONS = ("auto", "fine", "coarse")
 DIARIZATION_ENGINES = ("whisperx", "pyannote", "none")

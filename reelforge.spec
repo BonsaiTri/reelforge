@@ -38,6 +38,7 @@ _binaries, _hidden = [], []
 # build fails every run with "style preset not found".
 _datas = [(_ROOT + "/reelforge/presets", "reelforge/presets")]
 for _pkg in ("scenedetect", "cv2", "torch", "transformers", "faster_whisper", "ctranslate2",
+             "onnx_asr", "onnxruntime",
              "av", "whisperx", "soundfile", "safetensors"):
     if _installed(_pkg):
         print(f"[reelforge.spec] collecting {_pkg}")

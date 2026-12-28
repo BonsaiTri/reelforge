@@ -262,6 +262,10 @@ def make_backend_for_quality(
         return MLXTranscriber(model, log=log)
     if name == 'auto':
         name = 'faster-whisper'
+    if name == 'parakeet':
+        from .parakeet import Parakeet
+
+        return Parakeet(log=log)
     if name not in ('faster-whisper', 'whisperx'):
         raise TranscribeError(f'Unsupported ASR backend {name!r}; select faster-whisper or whisperx')
     model_id, remapped = _whisper_model_id(model, 'small' if name == 'whisperx' else DEFAULT_MODEL)
@@ -430,7 +434,7 @@ def transcribe_stage(
     # the cleaner produced a file, the manifest recorded it, and ASR still read
     # the noisy one.
     audio = Path(audio_path).expanduser() if audio_path else extract_audio(media, cache)
-    model_id = model or (getattr(backend, "model_id", None) or _config.DEFAULT_ASR_MODEL)
+    model_id = getattr(backend, 'model_id', None) or model or _config.DEFAULT_ASR_MODEL
     s = _config.FeatureSettings.from_env()
     q = (quality or getattr(backend, "quality", None) or s.asr_quality or "balanced").lower()
     # the key records what the run actually did, not just what was asked for
@@ -456,7 +460,9 @@ def transcribe_stage(
     tr = backend.transcribe(audio, language=language)
     words = list(tr.words)
     report = None
-    if align:
+    if align and tr.backend == 'parakeet' and tr.language != 'en':
+        log('Keeping Parakeet timings; English alignment requires an explicit English language')
+    elif align:
         from . import alignment as aln
 
         words, report = aln.refine_words(words, audio, aligner=aligner, log=log)

@@ -44,6 +44,14 @@ jobs:
             Windows) choco install ffmpeg -y --no-progress ;;
           esac
 
+      - name: Check all three installer profiles and portable CPU runtime (no models)
+        shell: bash
+        run: |
+          for profile in A B C; do
+            python -m scripts.setup setup --profile "$profile" --dry-run
+          done
+          uv run --isolated --frozen --python 3.11 --extra parakeet python -c "import onnx_asr, onnxruntime as ort; assert 'CPUExecutionProvider' in ort.get_available_providers()"
+
       - name: Sync dependencies (dev + web; no ASR stack)
         run: uv sync --no-install-project --extra dev --extra web
 

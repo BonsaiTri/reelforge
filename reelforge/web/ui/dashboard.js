@@ -9,9 +9,9 @@ const RF = (() => {
     }
     return body;
   }
-  async function command(path,body) {
+  async function command(path,body,timeout=10000) {
     const {token} = await request('/api/session');
-    return request(path,{method:'POST',headers:{'Content-Type':'application/json','X-ReelForge-Session':token},body:JSON.stringify(body)});
+    return request(path,{method:'POST',signal:AbortSignal.timeout(timeout),headers:{'Content-Type':'application/json','X-ReelForge-Session':token},body:JSON.stringify(body)});
   }
   // Drafts live only in this tab. Keep navigation usable in private windows
   // where session storage may be blocked or full.

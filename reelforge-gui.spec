@@ -156,6 +156,8 @@ for _pkg in (
     "safetensors",
     "ctranslate2",
     "faster_whisper",
+    "onnx_asr",
+    "onnxruntime",
     "whisperx",
     "pyannote.audio",
     "pyannote.core",

@@ -5,19 +5,32 @@ import subprocess
 import pytest
 
 from reelforge import local_pack
-from scripts import mac_setup as setup
+from scripts import setup
 
 
 @pytest.mark.parametrize('profile', 'ABC')
 def test_profile_isolation_and_extras(profile, tmp_path):
     cmd = setup.sync_command(profile)
-    assert '--frozen' in cmd and 'desktop' in cmd
-    assert ('align' in cmd) == (profile != 'A')
-    assert ('diarize' in cmd) == (profile == 'C')
+    assert '--frozen' in cmd and ('desktop' in cmd or {'web', 'whisper'} <= set(cmd))
+    full = setup.sys.platform != 'darwin' or setup.platform.machine() == 'arm64'
+    assert ('align' in cmd) == (profile != 'A' and full)
+    assert ('diarize' in cmd) == (profile == 'C' and full)
     assert 'asr' not in cmd  # Desktop already includes faster-whisper.
     assert setup.environment(profile, tmp_path).is_relative_to(tmp_path)
     assert setup.environment(profile, tmp_path) != tmp_path / '.venv'
     assert len({setup.environment(p, tmp_path) for p in 'ABC'}) == 3
+
+
+@pytest.mark.parametrize('platform,exe', [('win32', 'Scripts/python.exe'),
+                                          ('linux', 'bin/python'), ('darwin', 'bin/python')])
+def test_portable_profiles(tmp_path, platform, exe):
+    assert setup.python_exe(tmp_path, platform) == tmp_path / exe
+    for profile in 'ABC':
+        cmd = setup.sync_command(profile, platform)
+        assert ('parakeet' in cmd) == (profile != 'A')
+        assert ('desktop' in cmd) == (platform != 'linux')
+        if platform == 'linux':
+            assert 'web' in cmd and 'whisper' in cmd
 
 
 def test_failed_repair_does_not_switch_profile(tmp_path, monkeypatch):

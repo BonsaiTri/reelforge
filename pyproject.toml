@@ -16,6 +16,8 @@ dependencies = [
 [project.optional-dependencies]
 # Keep the public ASR extra as an alias for the default Whisper backend.
 asr = ["reelforge[whisper]"]
+# Portable CPU inference. Hardware-specific runtimes are optional replacements.
+parakeet = ["onnx-asr[cpu,hub]==0.13.0; python_version >= '3.11'"]
 # Stage-2 forced alignment (Rev-18 Phase C). ~1 GB of weights, CPU is fine.
 align = [
     "transformers>=5.11",
@@ -29,6 +31,9 @@ align = [
 # so it is capped until faster-whisper catches up.
 whisper = [
     "faster-whisper>=1.0",
+    # Keep the current Apple Silicon build; 1.23.2 is the last with Intel macOS wheels.
+    "onnxruntime>=1.31.1; sys_platform == 'darwin' and platform_machine == 'arm64' and python_version == '3.11'",
+    "onnxruntime==1.23.2; sys_platform == 'darwin' and platform_machine == 'x86_64' and python_version == '3.11'",
     "av>=12,<16",
 ]
 diarize = [
@@ -64,7 +69,7 @@ desktop = [
 ]
 # Everything optional, for local full-feature runs and the integration job.
 all = [
-    "reelforge[align,web,desktop,whisper,diarize,clean,reframe]",
+    "reelforge[align,web,desktop,whisper,diarize,clean,reframe,parakeet]",
 ]
 # Building the one-click installers (not a runtime dependency).
 package = [
